@@ -120,6 +120,9 @@ export interface DataSource {
   is_active: boolean
   last_run_at: string | null
   last_status: 'ok' | 'failed' | null
+  /** 받아서 **적용까지 성공한** 마지막 실행이 끝난 때(최종 수집 시각). 비면 아직 한 번도
+   *  성공하지 않았다 — 「최종 실행」(`last_run_at`)은 실패해도 옮겨 간다. */
+  last_success_at?: string | null
   created_at: string
 }
 
@@ -191,6 +194,9 @@ export interface Run {
   rows_seen: number
   counts: Record<string, number>
   errors: string[]
+  /** 받기가 실패한 종류 — `connect`(연결 오류 · 짧게 다시 시도) · `auth`(인증 거절 — 비밀을
+   *  고쳐야 한다) · `source`(주소 · 응답 오류). 대응 · 행 오류는 비어 있다. */
+  error_kind?: 'connect' | 'auth' | 'source' | null
   started_at: string
   finished_at: string | null
 }

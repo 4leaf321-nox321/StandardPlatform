@@ -35,7 +35,7 @@ from app.modules.graph.models import (
 from app.modules.objects.models import ObjectInstance
 from app.modules.ontology.models import ObjectType
 from app.shared.errors import Forbidden, NotFound, code
-from app.shared.permissions import sees_every_department, visible_owner_clause
+from app.shared.permissions import sees_everything, visible_owner_clause
 
 log = logging.getLogger(__name__)
 
@@ -436,7 +436,7 @@ def schedule(db: Session, now: datetime | None = None) -> str | None:
 
 def require_visible(user: User) -> None:
     """부서로 좁힌 설치에서는 모든 부서를 보는 사람에게만."""
-    if not sees_every_department(user):
+    if not sees_everything(user):
         raise Forbidden(
             code("GRAPH", 40),
             "그래프 계산 값은 모든 부서를 보는 사람에게만 보입니다 — 수가 남의 부서 객체를 "

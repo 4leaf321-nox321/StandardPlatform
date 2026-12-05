@@ -39,6 +39,13 @@ MCP 의 기본 20줄에서 빠지면 AI 는 「없다」 고 답한다. 꼭 맞�
 「BT-2041」 을 친 사람이 찾던 부품이 기록 줄 사이에 묻힌다. 섞어 볼 때는 기록을 **건수로만**
 보이고(`records`), 그 타입으로 좁히면 줄이 나온다.
 
+## 뺄 타입 · 묶음
+
+「스마트폰 군만 빼고」 처럼 **어디를 빼고** 찾을 수 있다(`exclude_types` — 타입 · 인터페이스,
+`exclude_groups` — 메뉴 묶음). 수 · 줄 · 첫 쪽의 부서 · 계정 · 뜻이 가까운 것에서 함께
+빠진다. 모르는 이름은 거절한다 — 조용히 무시하면 「뺐다」 고 믿은 사람이 뺀 것이 섞인 답을
+받는다.
+
 ## 투영 타입도 찾는다
 
 부서와 계정은 `objects` 에 행이 없지만 **사람이 찾는 것은 그 둘이 가장 많다.** 원 표가
@@ -66,8 +73,9 @@ from app.modules.objects.services import (
     word_patterns,
 )
 from app.modules.ontology import interfaces
-from app.modules.ontology.models import ObjectType
+from app.modules.ontology.models import NavGroup, ObjectType
 from app.shared import system_sources
+from app.shared.errors import AppError, code
 from app.shared.permissions import visible_owner_clause
 from app.shared.text import search_words
 
@@ -108,11 +116,94 @@ class TypeCount:
 @dataclass
 class Result:
     total: int = 0
-    """줄로 볼 수 있는 수 — 섞어 볼 때는 기록을 뺀 수."""
+    """**쪽을 넘겨 닿는** 줄의 수 — 섞어 볼 때는 기록(`records`)과 투영 타입(`projected`)을 뺀
+    수다. 좁혔으면 그 타입(인터페이스면 구현 타입들)의 수."""
     types: list[TypeCount] = field(default_factory=list)
     hits: list[Hit] = field(default_factory=list)
     records: int = 0
     """섞어 볼 때 줄에 안 섞은 기록의 수 — 그 타입으로 좁히면 나온다."""
+    projected: int = 0
+    """섞어 볼 때 **첫 쪽에만 몇 개씩**(`SYSTEM_PEEK`) 얹은 투영 타입(부서 · 계정 같은 원 표)의
+    수 — 쪽 넘기기로는 닿지 않고, 그 타입으로 좁히면 원 표가 쪽을 넘겨 다 나온다."""
+
+
+@dataclass
+class Excluded:
+    """뺀 것 하나 — 무엇을(`kind`: type · interface · group) 빼서 어느 타입들이 빠졌나."""
+
+    slug: str
+    label: str
+    kind: str
+    type_ids: set[uuid.UUID] = field(default_factory=set)
+
+
+def excluded(
+    db: Session, exclude_types: list[str], exclude_groups: list[str]
+) -> list[Excluded]:
+    """뺄 것 — 타입 slug · 인터페이스 slug(구현 타입 전부) · 메뉴 묶음 slug(그 묶음의 타입
+    전부).
+
+    **모르는 이름은 422(SEARCH-0001)** — 틀린 이름을 무시하면 뺀 줄 아는 것이 그대로 섞여
+    나오고, 그 답이 맞는 것처럼 읽힌다. 같은 것을 두 번 적으면 한 번으로 본다."""
+    wanted_types = list(dict.fromkeys(one.strip() for one in exclude_types if one.strip()))
+    wanted_groups = list(dict.fromkeys(one.strip() for one in exclude_groups if one.strip()))
+    if not wanted_types and not wanted_groups:
+        return []
+    types = {row.slug: row for row in db.scalars(select(ObjectType))}
+    out: list[Excluded] = []
+    unknown: list[str] = []
+    catalog = interfaces.load(db) if any(one not in types for one in wanted_types) else None
+    for slug in wanted_types:
+        if slug in types:
+            row = types[slug]
+            out.append(Excluded(slug, row.label, "type", {row.id}))
+        elif catalog is not None and slug in catalog.interfaces:
+            ids = {
+                types[one].id for one in interfaces.implementers(catalog, slug) if one in types
+            }
+            label = catalog.interfaces[slug].label or slug
+            out.append(Excluded(slug, label, "interface", ids))
+        else:
+            unknown.append(slug)
+    if wanted_groups:
+        groups = list(db.scalars(select(NavGroup)))
+        by_slug = {row.slug: row for row in groups}
+        for slug in wanted_groups:
+            group = by_slug.get(slug)
+            if group is None:
+                unknown.append(f"묶음 {slug}")
+                continue
+            # **그 아래 묶음까지**(묶음은 두 단계다) — 「모바일」 을 빼면 그 아래
+            # 「액세서리」 의 타입도 빠진다. 사이드바에서 그 아래에 서는 것을 사람은 그
+            # 묶음으로 읽는다.
+            under = {group.id} | {row.id for row in groups if row.parent_id == group.id}
+            ids = {row.id for row in types.values() if row.nav_group_id in under}
+            out.append(Excluded(slug, group.label, "group", ids))
+    if unknown:
+        raise AppError(
+            code("SEARCH", 1),
+            "모르는 타입 · 묶음이라 뺄 수 없습니다: " + ", ".join(unknown),
+            status=422,
+            details={"unknown": unknown},
+        )
+    return out
+
+
+def excluded_ids(found: list[Excluded]) -> set[uuid.UUID]:
+    return {one_id for one in found for one_id in one.type_ids}
+
+
+def meaning_among(
+    db: Session, type_slug: str | None, exclude: set[uuid.UUID]
+) -> set[uuid.UUID] | None:
+    """뜻이 가까운 것을 찾을 타입 — 좁힌 타입(`type_ids_for`)에서 뺀 것을 덜어 낸다. 안 좁히고
+    안 뺐으면 None(전부)."""
+    among = type_ids_for(db, type_slug)
+    if not exclude:
+        return among
+    if among is None:
+        among = set(db.scalars(select(ObjectType.id)))
+    return among - exclude
 
 
 def _seen(user: User) -> tuple[Any, ...]:
@@ -187,7 +278,9 @@ def _aliases_of(db: Session, ids: list[uuid.UUID]) -> dict[uuid.UUID, list[Objec
     return out
 
 
-def counts(db: Session, user: User, q: str) -> list[TypeCount]:
+def counts(
+    db: Session, user: User, q: str, skip: set[uuid.UUID] | frozenset[uuid.UUID] = frozenset()
+) -> list[TypeCount]:
     """타입마다 몇 건. **0 건인 타입은 안 넣는다** — 빈 줄이 늘어서면 있는 쪽이 묻힌다.
 
     (id, 타입) 쌍을 **모으는 길에서** 센다(`containing_ids(with_type=True)`) — 걸린 것을 id 로
@@ -204,11 +297,11 @@ def counts(db: Session, user: User, q: str) -> list[TypeCount]:
     out: list[TypeCount] = []
     for type_id, count in rows:
         object_type = types.get(type_id)
-        if object_type is not None:
+        if object_type is not None and type_id not in skip:
             out.append(_count_of(object_type, int(count)))
     for object_type in types.values():
         source = _projection(object_type)
-        if source is None:
+        if source is None or object_type.id in skip:
             continue
         _refs, total = source.search(db, user, q.strip(), 1, 0)
         if total:
@@ -269,8 +362,10 @@ def search(
     type_slug: str | None = None,
     limit: int = 50,
     offset: int = 0,
+    exclude: set[uuid.UUID] | frozenset[uuid.UUID] = frozenset(),
 ) -> Result:
-    """한 타입으로 좁혔으면 그 타입만, 아니면 전부 섞어서.
+    """한 타입으로 좁혔으면 그 타입만, 아니면 전부 섞어서. `exclude` 의 타입은 어디서나 빠진다
+    (`excluded`).
 
     **너무 짧은 말에는 빈 결과를 준다.** 한 글자로 거의 모든 행을 돌려주면 그것은 찾기가
     아니라 목록이고, 사람은 그 안에서 또 찾아야 한다.
@@ -287,19 +382,37 @@ def search(
     if type_slug and type_slug not in types:
         catalog = interfaces.load(db)
         if type_slug in catalog.interfaces:
-            among = set(interfaces.implementers(catalog, type_slug))
+            among = {
+                one
+                for one in interfaces.implementers(catalog, type_slug)
+                if one not in types or types[one].id not in exclude
+            }
 
-    found.types = counts(db, user, q)
+    found.types = counts(db, user, q, skip=exclude)
     if among is not None:
         found.types = [one for one in found.types if one.type_slug in among]
     elif type_slug:
         found.types = [one for one in found.types if one.type_slug == type_slug]
     mixed = not type_slug
-    found.total = sum(one.count for one in found.types if not (mixed and one.usage == "log"))
+    # **`total` 은 쪽을 넘겨 닿는 수다.** 섞어 볼 때 쪽을 넘기는 것은 객체 줄뿐이다 — 기록은
+    # 안 섞고(`records`), 투영 타입(부서 · 계정)은 첫 쪽에만 타입마다 다섯까지
+    # 얹는다(`projected`). 예전에는 투영 타입의 수까지 `total` 에 넣어, 「계정」 이 30건
+    # 걸리면 쪽 수가 그만큼 늘었고 뒤쪽은 빈 쪽이었다 — `total` 로 쪽을 넘기는 쪽(MCP · 키트)은
+    # 없는 줄을 찾아 끝까지 물었다(2026-12-05 점검).
+    projected = {slug for slug, one in types.items() if mixed and _projection(one) is not None}
+    found.total = sum(
+        one.count
+        for one in found.types
+        if not (mixed and (one.usage == "log" or one.type_slug in projected))
+    )
     found.records = sum(one.count for one in found.types if mixed and one.usage == "log")
+    found.projected = sum(one.count for one in found.types if one.type_slug in projected)
 
     target = types.get(type_slug) if type_slug else None
     if type_slug and target is None and among is None:
+        return found
+    if target is not None and target.id in exclude:
+        # 좁힌 타입을 뺐다 — 남는 것이 없다(수도 위에서 빠졌다).
         return found
 
     # 투영 타입으로 좁혔으면 원 표가 자기 쪽 넘김을 한다.
@@ -314,13 +427,15 @@ def search(
     if target is not None:
         narrow = ObjectInstance.type_id == target.id
     elif among is not None:
-        narrow = ObjectInstance.type_id.in_([types[one].id for one in among])
+        narrow = ObjectInstance.type_id.in_([types[one].id for one in among if one in types])
     else:
-        logs = [one.id for one in types.values() if one.usage == "log"]
+        logs = {one.id for one in types.values() if one.usage == "log"} | set(exclude)
         if logs:
-            narrow = ObjectInstance.type_id.not_in(logs)
+            narrow = ObjectInstance.type_id.not_in(sorted(logs))
     where = _where(db, user, q, narrow)
-    narrowed = [target] if target is not None else [types[one] for one in among or ()]
+    narrowed = (
+        [target] if target is not None else [types[one] for one in among or () if one in types]
+    )
     if any(one.usage == "log" for one in narrowed):
         # 기록으로 좁혔다 — 걸린 줄이 수백만일 수 있어 이름 순 그대로(모듈 설명).
         order: list[Any] = [ObjectInstance.label, ObjectInstance.id]
@@ -355,7 +470,7 @@ def search(
     if target is None and among is None and offset == 0:
         for object_type in types.values():
             source = _projection(object_type)
-            if source is None:
+            if source is None or object_type.id in exclude:
                 continue
             refs, _total = source.search(db, user, q, SYSTEM_PEEK, 0)
             found.hits.extend(_hit_of(object_type, ref, q) for ref in refs)

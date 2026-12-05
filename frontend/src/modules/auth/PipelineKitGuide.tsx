@@ -22,6 +22,7 @@ import { ClipboardCopy, Download } from 'lucide-react'
 
 import { Snippet } from '@/modules/auth/McpSetupGuide'
 import { api, downloadFile } from '@/shared/api/client'
+import type { Pat } from '@/shared/api/types'
 import { useAuth } from '@/shared/auth/AuthContext'
 import { PUBLIC_PATH } from '@/shared/base'
 import { APP_SLUG } from '@/shared/branding'
@@ -29,6 +30,18 @@ import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { Button } from '@/shared/components/ui/button'
 import { useResource } from '@/shared/hooks/useResource'
 import { copyText } from '@/shared/lib/clipboard'
+import { shownDate } from '@/shared/lib/datetime'
+
+/**
+ * `POST /auth/tokens` 의 답 — 생성 타입(`schema.d.ts`)은 커밋하지 않아 CI 빌드에 없으므로
+ * 손으로 적는다.
+ */
+interface PatCreated {
+  token: string
+  pat: Pat
+  /** 이번 발급으로 폐기한 앞선 키트 토큰의 수(`purpose: pipeline_kit`). */
+  replaced: number
+}
 
 const TOKEN_PLACEHOLDER = '‹발급받은_토큰›'
 /** 클립보드에 넣는 등록 정보의 머리 — 키트의 `sp_setup.REGISTRATION` 과 같아야 한다. */
@@ -68,6 +81,15 @@ export function setupCommand(
   )
 }
 
+/** 발급한 키트 토큰의 만료 · 폐기한 앞선 키트 토큰 — 등록 단추 아래에 표시한다. */
+export function issuedNote({ expiresAt, replaced }: { expiresAt: string | null; replaced: number }) {
+  const until = expiresAt
+    ? `이 토큰은 ${shownDate(expiresAt)} 에 만료됩니다 — ` +
+      '그 뒤에는 이 화면에서 다시 등록합니다.'
+    : '이 토큰은 만료가 없습니다.'
+  return replaced > 0 ? `${until} 앞서 등록한 키트 토큰 ${replaced}개를 폐기했습니다.` : until
+}
+
 function megabytes(bytes: number): string {
   return `${(bytes / 1024 / 1024).toFixed(0)}MB`
 }
@@ -87,6 +109,10 @@ export function PipelineKitGuide({
   /** 정의(타입 · 속성)까지 넣을 수 있게 — **시스템 관리자만** 고를 수 있다. */
   const [definitions, setDefinitions] = useState(false)
   const [copied, setCopied] = useState<'ok' | 'fail' | null>(null)
+  /** 방금 발급한 키트 토큰의 만료와, 그 발급으로 폐기한 앞선 키트 토큰 수 — 서버가 정한다. */
+  const [issued, setIssued] = useState<{ expiresAt: string | null; replaced: number } | null>(
+    null,
+  )
   const server = appUrlFrom(typeof window === 'undefined' ? '' : window.location.origin)
 
   async function download(filename: string) {
@@ -101,18 +127,26 @@ export function PipelineKitGuide({
     }
   }
 
-  /** 이 플랫폼용 토큰을 하나 발급해 등록 정보로 복사한다 — 사람이 범위를 고를 일이 없다. */
+  /**
+   * 이 플랫폼용 토큰을 하나 발급해 등록 정보로 복사한다 — 사람이 범위를 고를 일이 없다.
+   *
+   * **만료는 서버가 정한다**(`purpose: 'pipeline_kit'` — 180일). 만료 없이 내던 때는 다시
+   * 등록할 때마다 끝나지 않는 토큰이 하나씩 쌓였다. 같은 발급이 그 사람의 앞선 키트 토큰을
+   * 폐기한다 — 다른 PC 의 키트도 그 PC 에서 다시 등록해야 한다(화면이 그렇게 말한다).
+   */
   async function register() {
     setBusy(true)
     setError(null)
     setCopied(null)
+    setIssued(null)
     try {
       const scopes = ['read', 'objects:write', ...(definitions ? ['ontology:write'] : [])]
-      const made = await api.post<{ token: string }>('/auth/tokens', {
+      const made = await api.post<PatCreated>('/auth/tokens', {
         name: `정제 도구 키트 · ${APP_SLUG}`,
         scopes,
-        expires_in_days: null,
+        purpose: 'pipeline_kit',
       })
+      setIssued({ expiresAt: made.pat?.expires_at ?? null, replaced: made.replaced ?? 0 })
       onIssued?.()
       await copyText(registrationLine(APP_SLUG, server, made.token))
         .then(() => setCopied('ok'))
@@ -167,7 +201,9 @@ export function PipelineKitGuide({
             <li className="space-y-1.5">
               <p>
                 <b>이 플랫폼을 PC 에 등록합니다.</b> 아래를 누르면 이 플랫폼용 토큰이 하나 생기고,
-                등록 정보가 복사됩니다.
+                등록 정보가 복사됩니다. 토큰에는 만료일이 있고(발급하면 표시합니다), 다시 등록하면{' '}
+                <b>앞서 등록한 키트 토큰은 폐기됩니다</b> — 다른 PC 에도 등록해 두었다면 그 PC
+                에서도 다시 등록합니다.
               </p>
               {user?.is_system_admin && (
                 <label className="flex items-center gap-2">
@@ -193,6 +229,7 @@ export function PipelineKitGuide({
                   </span>
                 )}
               </div>
+              {issued && <p className="text-muted-foreground text-xs">{issuedNote(issued)}</p>}
             </li>
             <li>
               푼 폴더의 <b className="font-mono">install.cmd</b> 를 <b>더블클릭</b>합니다. 처음이면
@@ -217,7 +254,8 @@ export function PipelineKitGuide({
             이름이 이미 다른 주소로 있으면 — 개발판 · 운영판처럼 — 덮지 않고 주소를 붙인 이름으로 따로).
             작업을 만들 때 어느 플랫폼에 넣을지 AI 가 묻습니다. <b>적용은 그 플랫폼 화면의 「작업」 에서</b>{' '}
             사람이 「적용」 을 눌러 합니다 — AI 가 미리 보기 뒤에 그 링크를 줍니다. 「이 PC 에 등록」
-            을 누를 때마다 토큰이 하나씩 생기니, 안 쓰는 것은 아래 토큰 목록에서 지웁니다.
+            을 클릭하면 새 토큰이 생기고 앞서 등록한 키트 토큰은 폐기됩니다 — 아래 토큰 목록에서
+            만료일을 확인합니다.
           </p>
 
           <details className="text-xs">

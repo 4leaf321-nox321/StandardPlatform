@@ -1,4 +1,4 @@
-"""도메인이 공통 화면에 자기를 끼우는 자리 — **여섯.**
+"""도메인이 공통 화면에 자기를 끼우는 자리 — **일곱.**
 
 공통 틀에는 도메인을 모르는 화면이 있고, 그것들은 도메인이 무엇인지 모른다.
 
@@ -8,6 +8,7 @@
     부서 자료 옮기기     -> contents        이 부서가 가진 것을 어떻게 옮기나
     객체의 연도 추론     -> temporal_source  이 객체가 언제 쓰였나
     첨부 올리기 · 떼기   -> attachment_owner 그 자리가 있나 · 고칠 수 있나 · 무엇만 받나
+    객체 병합           -> object_merge     진 쪽을 가리키던 이 모듈의 행을 이긴 쪽으로
 
 ## 왜 레지스트리인가
 
@@ -196,6 +197,9 @@ _attachment_owners: dict[str, AttachmentOwnerProvider] = {}
 _profile: list[Callable[[Session], list[ProfileFact]]] = []
 #: 확장이 코드 · 설정에서 slug · 키를 글자로 쓰는 타입 — slug → 까닭(ADR 0093).
 _type_guards: list[Callable[[Session], dict[str, str]]] = []
+#: (db, 진 쪽 id, 이긴 쪽 id) -> 옮긴 행 수. 객체를 병합할 때 부른다(ADR 0106).
+ObjectMergeProvider = Callable[[Session, uuid.UUID, uuid.UUID], int]
+_object_merges: list[ObjectMergeProvider] = []
 
 
 # 셋 다 **같은 것을 두 번 넣어도 안전하다.** `create_app()` 은 시험에서 두 번
@@ -227,6 +231,21 @@ def register_type_guard(provider: Callable[[Session], dict[str, str]]) -> None:
     바꾸면, 확장은 다음 부름에서야 빈 칸을 읽고 그 까닭은 아무 데도 안 남는다."""
     if provider not in _type_guards:
         _type_guards.append(provider)
+
+
+def register_object_merge(provider: ObjectMergeProvider) -> None:
+    """객체를 **병합할 때 진 쪽을 가리키던 이 모듈의 행을 이긴 쪽으로** 옮기는 길(ADR 0106).
+
+    객체 모듈은 장표의 주제 같은 남의 표를 모른다 — 등록하지 않으면 그 행은 지운 진 쪽을
+    가리킨 채 남고, 화면은 「주제가 없습니다」 를 말한다. **커밋하지 않는다** — 병합과 같은
+    트랜잭션이다."""
+    if provider not in _object_merges:
+        _object_merges.append(provider)
+
+
+def object_merged(db: Session, loser_id: uuid.UUID, winner_id: uuid.UUID) -> int:
+    """등록된 모듈마다 옮기고, 옮긴 행 수의 합."""
+    return sum(provider(db, loser_id, winner_id) for provider in _object_merges)
 
 
 def guarded_types(db: Session) -> dict[str, str]:

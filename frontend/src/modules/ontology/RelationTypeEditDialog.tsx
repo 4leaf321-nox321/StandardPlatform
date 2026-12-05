@@ -28,6 +28,7 @@ import type {
   RelationType,
 } from '@/modules/ontology/api'
 import { endLabel } from '@/modules/ontology/interfaces'
+import { RenameDialog } from '@/modules/ontology/RenameDialog'
 import { ConfirmDialog } from '@/shared/components/ConfirmDialog'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { Button } from '@/shared/components/ui/button'
@@ -110,6 +111,8 @@ export function RelationTypeEditDialog({
   const [error, setError] = useState<Error | null>(null)
   const [saving, setSaving] = useState(false)
   const [removing, setRemoving] = useState(false)
+  /** 이름 바꾸기 창(ADR 0108) — 관계 종류 slug(`null` 키) 또는 관계 속성 키. */
+  const [renaming, setRenaming] = useState<{ key: string | null } | null>(null)
 
   async function save() {
     setError(null)
@@ -181,22 +184,63 @@ export function RelationTypeEditDialog({
                 </h3>
                 <div className="space-y-1.5">
                   <Label htmlFor="rel-slug">slug</Label>
-                  <Input
-                    id="rel-slug"
-                    value={editing ? relation!.slug : slug}
-                    readOnly={editing}
-                    disabled={editing}
-                    placeholder="part_of"
-                    className="font-mono"
-                    onChange={(event) => setSlug(event.target.value)}
-                  />
+                  <div className="flex gap-2">
+                    <Input
+                      id="rel-slug"
+                      value={editing ? relation!.slug : slug}
+                      readOnly={editing}
+                      disabled={editing}
+                      placeholder="part_of"
+                      className="font-mono"
+                      onChange={(event) => setSlug(event.target.value)}
+                    />
+                    {editing && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        disabled={Boolean(relation?.managed_by)}
+                        title={
+                          relation?.managed_by
+                            ? `${relation.managed_by} 가 관리하는 정의라 여기서 변경하지 않습니다.`
+                            : undefined
+                        }
+                        onClick={() => setRenaming({ key: null })}
+                      >
+                        slug 변경
+                      </Button>
+                    )}
+                  </div>
                   {editing && (
                     <p className="text-muted-foreground text-xs">
-                      <b>바꿀 수 없습니다.</b> 이미 맺힌 관계가 이 값을 문자열로 들고 있어서, 바꾸면
-                      그 관계들이 통째로 고아가 됩니다.
+                      저장으로 바뀌지 않습니다. 맺은 관계와 관계 주소(
+                      <code>out.{relation!.slug}</code>) · MCP 인자가 이 값을 쥐고 있어 — 「slug
+                      변경」 이 바뀌는 자리를 먼저 보여 줍니다.
                     </p>
                   )}
                 </div>
+                {editing && (relation?.properties ?? []).length > 0 && (
+                  <div className="space-y-1.5">
+                    <Label>관계 속성</Label>
+                    <ul className="space-y-1">
+                      {(relation?.properties ?? []).map((one) => (
+                        <li key={one.key} className="flex items-center gap-2 text-sm">
+                          <span className="font-mono">{one.key}</span>
+                          <span className="text-muted-foreground">{one.label}</span>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="ghost"
+                            className="ml-auto h-7"
+                            disabled={Boolean(relation?.managed_by)}
+                            onClick={() => setRenaming({ key: one.key })}
+                          >
+                            키 변경
+                          </Button>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                )}
 
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
@@ -393,6 +437,27 @@ export function RelationTypeEditDialog({
         </DialogContent>
       </Dialog>
 
+      {renaming && relation && (
+        <RenameDialog
+          kind={renaming.key === null ? 'relation' : 'relation_property'}
+          slug={relation.slug}
+          propertyKey={renaming.key ?? undefined}
+          label={
+            renaming.key === null
+              ? relation.label
+              : `${relation.label} · ${
+                  relation.properties?.find((one) => one.key === renaming.key)?.label ??
+                  renaming.key
+                }`
+          }
+          onDone={() => {
+            // 이 창이 들고 있는 정의는 옛 이름이다 — 닫고 다시 읽는다.
+            onChanged()
+            onClose()
+          }}
+          onClose={() => setRenaming(null)}
+        />
+      )}
       {removing && relation && (
         <ConfirmDialog
           open

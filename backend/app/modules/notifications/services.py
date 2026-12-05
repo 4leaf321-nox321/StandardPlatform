@@ -10,11 +10,13 @@ from __future__ import annotations
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.modules.accounts.models import User
 from app.modules.notifications.models import Notification
+from app.shared import extensions
 
 #: 알림의 종류. 화면이 아이콘을 고르는 근거이자, **나중에 사람이 끄고 켤 단위**다.
 #: 도메인이 자기 종류를 여기 옆에 더한다 — 자유 문자열로 두면 같은 뜻의 값이
@@ -48,6 +50,10 @@ METRIC_ALERT = "metric.alert"
 METRIC_ALERT_FAILED = "metric.alert.failed"
 """내 경보를 돌리지 못했다(지표 정의가 바뀌어 기준이 사라졌다 등). 처음 한 번만 — 다시 되면
 조용히 돌아온다."""
+METRIC_INSIGHT = "metric.insight"
+"""알림 받기를 켠 지표의 훑기에서 새 눈여겨볼 것이 섰다(ADR 0109). **훑기 한 번에 한 통** —
+지표를 처음 훑거나 원천이 크게 바뀐 날은 수십 건이 한 번에 서서, 결론마다 보내면 그 종은 곧
+잡음이 된다. 판정 유보로 선 결론은 세지 않는다(풀리면 그때 온다)."""
 BOARD_COMMENT = "board.comment"
 """내 게시글에 남이 댓글을 작성했다(ADR 0033). 내가 단 댓글은 안 알린다."""
 FILES_CLEANUP_HALTED = "files.cleanup_halted"
@@ -63,6 +69,11 @@ GRAPH_AUTO_PAUSED = "graph.auto_paused"
 다시 누를 때까지 안 돌므로, 알리지 않으면 지도가 몇 주째 그대로인 것을 아무도 모른다. 워커가
 멈추는 사이 끊긴 작업(재시작 · 갱신)은 실패로 안 센다. 종류마다 **`NOTICE_EVERY` 안에 한
 번만.**"""
+
+JOB_OVERRUN = "job.overrun"
+"""도는 작업이 그 종류의 예상 최대 시간(`jobs.kinds.max_seconds_of`)을 넘겼다 — 박동은 살아
+있어 「멎은 작업 복구」 가 안 거둔다. 시스템 관리자에게 **작업마다 한 번만**(`every=None`).
+작업은 죽이지 않는다 — 큰 설치에서는 정말 오래 걸리는 것일 수 있고, 판단은 사람의 몫이다."""
 
 NOTICE_EVERY = timedelta(hours=20)
 """같은 일을 되풀이해 알리지 않는 간격 — 멈춘 상태가 사람이 고칠 때까지 차례마다 다시 서므로,
@@ -122,26 +133,25 @@ def notify_system_admins_once(
     body: str | None = None,
     link: str | None = None,
     now: datetime | None = None,
+    every: timedelta | None = NOTICE_EVERY,
 ) -> bool:
-    """`notify_system_admins` 와 같되 **같은 알림(종류 · 제목 · 링크)이 `NOTICE_EVERY` 안에
-    이미 갔으면 안 보낸다.** 보냈으면 참. 부르는 쪽이 커밋한다.
+    """`notify_system_admins` 와 같되 **같은 알림(종류 · 제목 · 링크)이 `every` 안에 이미
+    갔으면 안 보낸다.** 보냈으면 참. 부르는 쪽이 커밋한다. `every` 가 None 이면 **한 번 간
+    알림은 다시 안 보낸다**(작업마다 한 번 — 오래 도는 작업, 링크에 작업 id).
 
     멈춘 상태(받는 쪽이 죽은 웹훅 · 계속 실패하는 정리 · 실패로 멈춘 자동 계산)는 사람이 고칠
     때까지 차례마다 다시 선다 — 그때마다 알리면 1분에 하나씩 쌓이고, 사람은 그 종류를 통째로
     지운다. 무엇이 「같은 알림」 인지는 부르는 쪽이 제목 · 링크로 정한다(웹훅은 링크에 웹훅 id
     를 싣는다 — 이름은 겹칠 수 있다). 시각은 DB 에 남은 알림으로 본다 — 워커를 다시 띄워도, 두
     서버의 워커가 함께 봐도 한 번이다."""
-    since = (now or datetime.now(UTC)) - NOTICE_EVERY
-    recent = db.scalar(
-        select(Notification.id)
-        .where(
-            Notification.kind == kind,
-            Notification.title == title,
-            Notification.link.is_not_distinct_from(link),
-            Notification.created_at >= since,
-        )
-        .limit(1)
-    )
+    same = [
+        Notification.kind == kind,
+        Notification.title == title,
+        Notification.link.is_not_distinct_from(link),
+    ]
+    if every is not None:
+        same.append(Notification.created_at >= (now or datetime.now(UTC)) - every)
+    recent = db.scalar(select(Notification.id).where(*same).limit(1))
     if recent is not None:
         return False
     notify_system_admins(db, kind=kind, title=title, body=body, link=link)
@@ -157,3 +167,48 @@ def unread_count(db: Session, user_id: uuid.UUID) -> int:
         )
         or 0
     )
+
+
+#: 한 번에 지우는 줄 수와 한 차례의 덩어리 수 — 접근 로그 · 요청 시간 기록과 같다
+#: (`audit/retention.PURGE_BATCH`). 큰 표의 긴 DELETE 하나는 그동안 종(읽지 않은 수)을 묻는
+#: 요청을 붙잡고 복제를 밀리게 한다. 남은 것은 다음 차례(한 시간 뒤)가 이어 지운다.
+PURGE_BATCH = 50_000
+PURGE_MAX_BATCHES = 20
+
+
+def purge_old(db: Session, *, now: datetime | None = None) -> int:
+    """보관 기간이 지난 알림을 지운다 — 읽은 것(`notification_read_retention_days`, 기본
+    90일)과 안 읽은 것(`notification_unread_retention_days`, 기본 180일)을 따로, 만든 때로
+    잰다. 워커가 한 시간마다 부른다(`app/worker.py` 의 정리). 지운 줄 수.
+
+    지우는 주기가 없어 쌓이기만 했다(2026-12-05 점검) — 지켜보기 · 작업 끝 · 경보 알림이
+    사람마다 날마다 쌓이고, 종을 열 때마다 읽는 표가 그만큼 커진다."""
+    settings = get_settings()
+    at = now or datetime.now(UTC)
+    gone = 0
+    for days, state in (
+        (settings.notification_read_retention_days, Notification.read_at.is_not(None)),
+        (settings.notification_unread_retention_days, Notification.read_at.is_(None)),
+    ):
+        if days <= 0:
+            continue
+        cut = at - timedelta(days=days)
+        for _ in range(PURGE_MAX_BATCHES):
+            chunk = (
+                select(Notification.id)
+                .where(state, Notification.created_at < cut)
+                .limit(PURGE_BATCH)
+                .scalar_subquery()
+            )
+            removed = extensions.rows_changed(
+                db.execute(
+                    delete(Notification)
+                    .where(Notification.id.in_(chunk))
+                    .execution_options(synchronize_session=False)
+                )
+            )
+            db.commit()
+            gone += removed
+            if removed < PURGE_BATCH:
+                break
+    return gone

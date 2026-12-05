@@ -92,6 +92,49 @@ def test_단독_서버는_설치_폴더_하나에_전부(bundle: Path, tmp_path:
     assert "--bind /home/ops/apps/testplatform/.env:/opt/app/backend/.env:ro" in worker
 
 
+def _directives(unit: str) -> dict[str, str]:
+    """유닛의 `키=값` 줄(주석 · 이어지는 ExecStart 줄은 뺀다) — 같은 키가 두 번이면 뒤의 것."""
+    out: dict[str, str] = {}
+    for line in unit.splitlines():
+        if line.startswith(("#", " ")) or "=" not in line:
+            continue
+        key, _, value = line.partition("=")
+        out[key] = value
+    return out
+
+
+def test_워커와_웹은_메모리_상한을_유닛에_들고_넘쳐도_그_유닛만_죽는다(
+    bundle: Path, tmp_path: Path
+) -> None:
+    """상한이 없으면 폭주한 작업이 서버 메모리를 다 쓰고, 커널의 OOM killer 는 서버 전체에서
+    가장 큰 프로세스를 고른다 — 단독 서버에서 그것은 대개 PostgreSQL 이다(2026-12-05 점검).
+    유닛(cgroup) 안에서 넘치면 그 유닛 안의 것만 죽는다. 비율(%)이라 서버 크기와 상관없이 렌더
+    그대로
+    쓰이고, 바꾸는 것은 드롭인(`systemctl edit`)이라 다음 배포가 되돌리지 않는다."""
+    etc = tmp_path / "etc"
+    render(bundle, etc, INSTALL_DIR="/home/ops/apps/testplatform")
+    worker_text = read(etc, "systemd/system/testplatform-worker.service")
+    worker = _directives(worker_text)
+    assert worker.get("MemoryHigh") == "40%"
+    assert worker.get("MemoryMax") == "50%"
+    # 높은 쪽이 먼저 걸려야 늦추기(회수)가 죽이기보다 앞선다.
+    assert int(worker["MemoryHigh"].rstrip("%")) < int(worker["MemoryMax"].rstrip("%"))
+    assert worker.get("OOMPolicy") == "stop"  # 남은 것까지 멈추고 Restart 로 다시
+    assert worker.get("Restart") == "on-failure"
+    assert int(worker.get("OOMScoreAdjust", "0")) > 0  # 서버 전체가 모자라도 DB 보다 먼저
+    assert "@@" not in worker_text
+
+    app_text = read(etc, "systemd/system/testplatform.service")
+    app = _directives(app_text)
+    assert app.get("MemoryMax") == "50%"
+    # 웹은 uvicorn 이 죽은 작업 프로세스 하나를 다시 띄운다 — 유닛째 멈추면 화면이 끊긴다.
+    assert app.get("OOMPolicy") == "continue"
+    assert "MemoryHigh" not in app  # 웹은 늦추지 않는다
+    assert int(app.get("OOMScoreAdjust", "0")) > 0
+    # 바꾸는 길을 유닛이 스스로 말한다 — 유닛 파일을 고치면 다음 update 가 되돌린다.
+    assert "systemctl edit" in worker_text and "systemctl edit" in app_text
+
+
 def test_이중화는_공용_폴더와_로컬을_가른다(bundle: Path, tmp_path: Path) -> None:
     etc = tmp_path / "etc"
     render(bundle, etc, **HA_ENV)

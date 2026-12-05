@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from itertools import pairwise
 from typing import Any
 
-from sqlalchemy import delete, func, or_, select, text, tuple_
+from sqlalchemy import Text, cast, delete, func, literal, or_, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
@@ -43,7 +43,7 @@ from app.modules.slides.schemas import (
     TemplateIn,
     TieOut,
 )
-from app.shared import querycap
+from app.shared import querycap, viewlimits
 from app.shared.errors import AppError, NotFound, code
 from app.shared.permissions import visible_owner_clause
 
@@ -751,12 +751,20 @@ def _records(
     labels = system.ref_labels(
         db, wanted, [one.properties or {} for one in rows.rows], viewer=user
     )
+    limits = viewlimits.limits_of(user)
     records = [
         RecordOut(
             id=row.id,
             label=row.label,
             type_slug=type_slug or "",
-            values={key: _text(row, key, by_key.get(key), labels) for key in fields},
+            # 보는 사람에게 가려진 칸(열람 제한, ADR 0112)은 빈 글자 — 틀은 관리자의 것이라
+            # 거절할 사람이 없다.
+            values={
+                key: ""
+                if key in limits.masked_keys(row.type_id)
+                else _text(row, key, by_key.get(key), labels)
+                for key in fields
+            },
             links=[_link(row, one, labels) for one in ref_line],
             can_edit=record_type is not None
             and not managed.owner_of(record_type)
@@ -857,3 +865,48 @@ def _uuids(values: Iterable[Any]) -> list[uuid.UUID]:
         if found is not None and found not in out:
             out.append(found)
     return out
+
+
+def move_on_merge(db: Session, loser_id: uuid.UUID, winner_id: uuid.UUID) -> int:
+    """객체 병합(ADR 0106) — 진 쪽이 주제인 장표 · 영역에 고른 기록 · 「이 기록이 쓰인
+    장표」 를 이긴 쪽으로. 옮긴 행 수. **커밋하지 않는다**(병합과 같은 트랜잭션).
+
+    안 옮기면 장표가 지운 진 쪽을 주제로 들고 「주제가 없습니다」 를 말하고, 고른 기록에서도
+    빠진다 — 병합한 사람은 장표가 깨진 줄 모른다."""
+    subjects = db.execute(
+        update(Slide)
+        .where(Slide.subject_id == loser_id)
+        .values(subject_id=winner_id)
+        .execution_options(synchronize_session=False)
+    )
+    moved = int(getattr(subjects, "rowcount", 0) or 0)
+    loser, winner = str(loser_id), str(winner_id)
+    # 고른 기록 — 내용 JSON 에 진 쪽 id 가 글자로 든 장표만 읽는다(장표 표는 작다).
+    for slide in db.scalars(select(Slide).where(cast(Slide.content, Text).contains(loser))):
+        content = dict(slide.content or {})
+        changed = False
+        for key, area in content.items():
+            if not isinstance(area, dict) or loser not in (area.get("picks") or []):
+                continue
+            picks = [winner if one == loser else one for one in area["picks"]]
+            content[key] = {**area, "picks": list(dict.fromkeys(picks))}
+            changed = True
+        if changed:
+            slide.content = content
+            moved += 1
+    # 「마지막으로 열었을 때」 의 자리 — 이긴 쪽에 같은 자리가 이미 있으면 진 쪽 것은 버린다.
+    refs = db.execute(
+        pg_insert(SlideRef)
+        .from_select(
+            ["slide_id", "object_id", "area_key", "seen_at"],
+            select(
+                SlideRef.slide_id,
+                literal(winner_id, SlideRef.object_id.type),
+                SlideRef.area_key,
+                SlideRef.seen_at,
+            ).where(SlideRef.object_id == loser_id),
+        )
+        .on_conflict_do_nothing()
+    )
+    db.execute(delete(SlideRef).where(SlideRef.object_id == loser_id))
+    return moved + int(getattr(refs, "rowcount", 0) or 0)

@@ -6,7 +6,7 @@
     python scripts/recompute_metrics.py --slug cases     하나만
     python scripts/recompute_metrics.py --slug x --now   넣지 않고 이 자리에서 돌린다(진단용)
     python scripts/recompute_metrics.py --all --full     바뀐 기간만이 아니라 전부 다시
-    python scripts/recompute_metrics.py --indexes        날짜 칸 색인만 맞춘다
+    python scripts/recompute_metrics.py --indexes        날짜 칸 · 유일 칸 색인만 맞춘다
 
 systemd 타이머(`<slug>-metrics.timer`, deploy.sh 가 설치)가 **매시간** 이 스크립트를 컨테이너
 안에서 돌린다. 하루 미만 주기는 그 시간이 지났으면 아무 때나, 「매일 밤 · N일마다 밤」 은 밤
@@ -18,7 +18,8 @@ systemd 타이머(`<slug>-metrics.timer`, deploy.sh 가 설치)가 **매시간**
 타이머 · 적재 뒤의 계산은 **되면 바뀐 기간만** 센다(`metrics/incremental.py`). 그것이 빠르려면
 날짜 칸 색인이 있어야 해서, 지표를 넣은 **뒤에** 색인을 맞춘다(`metrics/timeindex.py` — 켜진
 지표의 시간 칸마다 하나, `CONCURRENTLY`). 색인을 세우는 동안 다음 타이머가 지표를 못 넣으면
-안 되므로 넣기의 잠금과 따로 잡는다.
+안 되므로 넣기의 잠금과 따로 잡는다. 같은 자리에서 큰 타입의 **유일 칸 값 색인**도 맞춘다
+(`objects/uniqueindex.py` — 객체 하나 만들 때마다 200만 건을 훑지 않게, ADR 0105 §2).
 
 **두 서버의 타이머가 같은 시각에 돈다.** 잠금을 못 잡은 쪽은 물러나고, 잡은 쪽도 아직 안 끝난
 같은 지표의 작업이 있으면 또 넣지 않는다. 적재 뒤 훅(`jobs/kinds.py`)이 넣은 작업과도 같은
@@ -43,6 +44,7 @@ from app.config import get_settings
 from app.database import engine
 from app.modules.metrics import services, timeindex
 from app.modules.metrics.models import MetricDef
+from app.modules.objects import uniqueindex
 from app.shared import singleton
 from app.shared.errors import AppError
 
@@ -53,7 +55,9 @@ def main() -> int:
     group.add_argument("--due", action="store_true", help="주기가 지난 것만")
     group.add_argument("--all", action="store_true", help="켜진 것 전부")
     group.add_argument("--slug", help="하나만")
-    group.add_argument("--indexes", action="store_true", help="날짜 칸 색인만 맞춘다")
+    group.add_argument(
+        "--indexes", action="store_true", help="날짜 칸 · 유일 칸 색인만 맞춘다"
+    )
     parser.add_argument(
         "--full", action="store_true", help="바뀐 기간만이 아니라 전부 다시 센다"
     )
@@ -80,15 +84,22 @@ def main() -> int:
 
 
 def sync_indexes() -> None:
-    """날짜 칸 색인을 맞춘다 — 두 서버 중 한 곳만. 실패는 적고 넘어간다(지표 계산은 색인
-    없이도 맞다 — 느릴 뿐)."""
+    """날짜 칸 · 유일 칸 색인을 맞춘다 — 두 서버 중 한 곳만. 실패는 적고 넘어간다(지표 계산 ·
+    유일 검사는 색인 없이도 맞다 — 느릴 뿐)."""
     with singleton.held("metrics-timeindex") as db:
         if db is None:
             print("다른 서버가 날짜 칸 색인을 맞추는 중입니다.")
+        else:
+            done = timeindex.sync(engine, db, say=print)
+            for line in done.failed:
+                print(f"날짜 칸 색인 실패(다음 차례에 다시): {line}", file=sys.stderr)
+    with singleton.held("objects-uniqueindex") as db:
+        if db is None:
+            print("다른 서버가 유일 칸 색인을 맞추는 중입니다.")
             return
-        done = timeindex.sync(engine, db, say=print)
-        for line in done.failed:
-            print(f"날짜 칸 색인 실패(다음 차례에 다시): {line}", file=sys.stderr)
+        unique = uniqueindex.sync(engine, db, say=print)
+        for line in unique.failed:
+            print(f"유일 칸 색인 실패(다음 차례에 다시): {line}", file=sys.stderr)
 
 
 def pick(db: Session, args: argparse.Namespace) -> list[MetricDef] | None:

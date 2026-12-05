@@ -378,7 +378,7 @@ def test_분모는_같은_종류의_값으로만_짝짓는다(client: TestClient
 
 def test_세어_둔_수가_통계_목록과_같다(client: TestClient, admin: Signed) -> None:
     w = _world(client, admin)
-    _, cases = _two(client, admin, w)
+    sales, cases = _two(client, admin, w)
     assert cases["last_status"] == "ok" and cases["cells"] > 0 and cases["overlap"] is False
     assert cases["stale"] is False and cases["broken"] is None
     assert [one["label"] for one in cases["dims"]] == ["모델 › 기본 모델", "증상", "공장"]
@@ -409,12 +409,17 @@ def test_세어_둔_수가_통계_목록과_같다(client: TestClient, admin: Si
     seen = datetime.fromisoformat(runs[0]["watermark"]).astimezone(UTC).date()
     this_month = date.fromisoformat(w["today"]).replace(day=1)
     through = this_month if this_month <= seen else date(2026, 3, 1)
+    sales_runs = client.get(f"/api/metrics/{sales['slug']}/runs", headers=admin.headers).json()
     assert runs[0]["stats"] == {
         "unbucketed": 1,
         "unbucketed_cohort": 1,
         "negative_age": 0,
         "data_through": through.isoformat(),
         "source_through": through.isoformat(),
+        # 경보 · 눈여겨볼 것을 다시 볼지 다음 계산이 견주는 것 — 닫힌 기간의 선(굳는 날 30일)과
+        # 그때 분모 지표(판매 대수)의 실행(`services.needs_rescan`).
+        "closed_before": (seen - timedelta(days=30)).isoformat(),
+        "denominator_run": sales_runs[0]["id"],
     }
 
 

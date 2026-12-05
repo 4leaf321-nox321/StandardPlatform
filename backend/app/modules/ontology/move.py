@@ -51,7 +51,9 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -68,9 +70,12 @@ from app.modules.objects.models import (
     ObjectAlias,
     ObjectInstance,
     ObjectLink,
+    ObjectRef,
+    ObjectRelation,
     SavedView,
     SearchMiss,
 )
+from app.modules.ontology import bounded, interfaces
 from app.modules.ontology.models import (
     DETACHED_KINDS,
     ObjectType,
@@ -80,9 +85,14 @@ from app.modules.ontology.models import (
 from app.modules.ontology.rename import (
     Place,
     Progress,
+    Rename,
+    Walker,
+    _areas,
     _chunks,
     _common_refusals,
+    _metric_spec,
     _setter,
+    _view_specs,
 )
 from app.modules.ontology.retype import KIND_LABELS
 from app.modules.ontology.services import require_new_key
@@ -135,6 +145,10 @@ class Plan:
     pairs: list[tuple[uuid.UUID, uuid.UUID]] = field(default_factory=list, repr=False)
     """(옮길 객체, 병합될 대상 객체)."""
     dropped_aliases: list[uuid.UUID] = field(default_factory=list, repr=False)
+    hints: list[Any] = field(default_factory=list, repr=False)
+    """다른 타입의 뷰 · 지표가 옮긴 뒤 읽어야 할 주소로 고치는 일 — **옮기기는 하지 않는다**
+    (경고로 알린다). 미리 보기의 흉내(`residual`)만 이것까지 해 보고 그래도 깨지는 것을
+    센다."""
     carried: list[str] = field(default_factory=list)
     """정의 없이 남은 옛 값의 키 중 **그대로 옮기는 것** — 대상에 그 키의 속성이 없어 지금은 안
     보이지만, 대상에 그 키로 속성을 만들면 다시 보인다. 옮기기 기록에 싣는다(`revived` 가
@@ -576,6 +590,9 @@ def plan(
     out.place("대상에 새로 만들 속성", sum(one.action == "create" for one in out.fields))
     out.place("버리는 속성 값", sum(one.values for one in out.fields if one.action == "drop"))
     _definitions(db, source, target, out)
+    _interface_ends(db, source, target, out)
+    _addresses(db, source, target, out)
+    _display(source, target, out)
     _leftovers(db, source, target, out)
     if source.core and consumers:
         # **수신 시스템에 실제로 일어나는 일**을 적는다 — 전에는 「사라집니다」 · 「새 객체를
@@ -666,6 +683,300 @@ def _definitions(db: Session, source: ObjectType, target: ObjectType, out: Plan)
 
 def _create(db: Session, target: ObjectType, values: dict[str, Any]) -> None:
     db.add(PropertyDef(owner_kind="type", owner_id=target.id, **values))
+
+
+# --- 다른 곳이 원 타입을 보는 자리 -------------------------------------------------------
+#
+# 옮기기가 바꾸는 것은 원 타입을 **이름으로** 가리키는 정의뿐이다(참조 속성의 대상 · 관계
+# 종류의 끝). 그 밖에 원 타입을 거쳐 읽는 자리 — 인터페이스로 원 타입을 받던 끝 · 다른 타입의
+# 뷰 · 지표 · 장표 틀의 주소(`ref.vendor.country` · `in.협력사:vendor`) · 이름의 앞머리 · 이름
+# 틀 — 는 옮긴 뒤 조용히 어긋났다(2026-12-05 점검). 계획이 그것을 미리 말한다.
+
+#: 버리는 칸으로 가는 주소의 자리 — 주소를 걸을 때 표식으로만 쓴다.
+_DROPPED = "<버림>"
+#: 경고에 하나하나 적는 수 — 넘으면 「그 밖에 N개」.
+_SHOWN = 10
+
+
+@dataclass
+class _Moving(Rename):
+    """옮기기를 주소 걸음(`rename.Walker`)이 읽는 모양으로 — 원 타입의 칸은 대상의 키로(버리는
+    칸은 `_DROPPED`), 원 타입의 slug 는 대상으로."""
+
+    keys: dict[str, str | None] = field(default_factory=dict)
+
+    def key(self, owner: str | None, key: str) -> str:
+        if owner == self.type_slug and key in self.keys:
+            return self.keys[key] or _DROPPED
+        return key
+
+    def slug(self, slug: str) -> str:
+        return self.new if slug == self.old else slug
+
+
+def _moved_ids(source: ObjectType) -> Any:
+    return select(ObjectInstance.id).where(
+        ObjectInstance.type_id == source.id, ObjectInstance.deleted_at.is_(None)
+    )
+
+
+def _interface_ends(db: Session, source: ObjectType, target: ObjectType, out: Plan) -> None:
+    """원 타입이 **인터페이스로** 서던 자리 — 대상이 그 인터페이스를 구현하지 않으면 옮긴
+    객체는 그 자리에 안 맞는다.
+
+    참조 속성의 대상 · 관계 종류의 끝에 인터페이스(「거래처」)를 적었으면 그 인터페이스를
+    구현한 타입이 선다. 원 타입은 구현하고 대상은 안 하면, 옮긴 객체를 가리키던 값 · 이어진
+    관계가 정의 밖이 된다 — 저장할 때의 검사(`wrong_type_refs` · 관계의 끝)가 막는 바로 그
+    모양을 옮기기가 만든다. 그런 값 · 관계가 있으면 **막고**, 없으면 「옮긴 뒤 새로 선택 ·
+    등록할 수 없다」 고만 알린다. 원 타입을 이름으로 적은 끝은 옮기기가 대상을
+    더하므로(`_definitions`) 여기서 안 본다.
+    """
+    ends = interfaces.load_ends(db)
+    mine, theirs = ends.reach_of(source.slug), ends.reach_of(target.slug)
+    gone = (mine - theirs) - {source.slug}
+    if not gone:
+        return
+
+    def named(slugs: set[str]) -> str:
+        return " · ".join(f"「{ends.labels.get(one, one)}」" for one in sorted(slugs))
+
+    labels = dict(db.execute(select(ObjectType.id, ObjectType.label)).tuples().all())
+    moved = _moved_ids(source)
+    for prop in db.scalars(
+        select(PropertyDef)
+        .where(
+            PropertyDef.owner_kind == "type",
+            PropertyDef.data_type == "object_ref",
+            PropertyDef.ref_type_slug.in_(sorted(gone)),
+        )
+        .order_by(PropertyDef.key)
+    ):
+        where = f"참조 속성 「{labels.get(prop.owner_id, '?')} · {prop.label}」({prop.key})"
+        iface = named({prop.ref_type_slug or ""})
+        why = (
+            f"{where}은(는) 인터페이스 {iface} 을(를) 구현한 타입을 가리키는데 대상 "
+            f"{target.label}은(는) 그것을 구현하지 않습니다"
+        )
+        count = bounded.count(
+            db,
+            select(ObjectRef.src_id).where(
+                ObjectRef.src_type_id == prop.owner_id,
+                ObjectRef.key == prop.key,
+                ObjectRef.dst_id.in_(moved),
+            ),
+        )
+        if count:
+            out.errors.append(
+                f"{why} — 옮긴 객체를 가리키는 값 {bounded.shown(count)}이(가) 그 속성의 대상 "
+                f"밖이 됩니다. 대상이 {iface} 을(를) 구현하게 하거나 그 속성의 대상을 수정한 "
+                "뒤 옮기십시오."
+            )
+        else:
+            out.warnings.append(
+                f"{why} — 옮긴 뒤에는 그 속성에서 옮긴 객체를 선택할 수 없습니다."
+            )
+    for kind in db.scalars(select(RelationType).order_by(RelationType.slug)):
+        for side, slugs, column in (
+            ("출발", kind.src_type_slugs, ObjectRelation.src_object_id),
+            ("도착", kind.dst_type_slugs, ObjectRelation.dst_object_id),
+        ):
+            wanted = set(slugs or ())
+            lost = wanted & gone
+            if not lost or source.slug in wanted or wanted & theirs:
+                continue
+            why = (
+                f"관계 종류 「{kind.label}」({kind.slug})의 {side} 끝은 인터페이스 "
+                f"{named(lost)} 을(를) 구현한 타입인데 대상 {target.label}은(는) 그것을 "
+                "구현하지 않습니다"
+            )
+            count = bounded.count(
+                db,
+                select(ObjectRelation.id).where(
+                    ObjectRelation.relation == kind.slug, column.in_(moved)
+                ),
+            )
+            if count:
+                out.errors.append(
+                    f"{why} — 옮긴 객체에 이어진 관계 {bounded.shown(count)}이(가) 그 끝에 "
+                    "안 맞게 됩니다. 대상이 그 인터페이스를 구현하게 하거나 관계 종류의 끝에 "
+                    "대상을 추가한 뒤 옮기십시오."
+                )
+            else:
+                out.warnings.append(
+                    f"{why} — 옮긴 뒤에는 옮긴 객체를 그 관계로 등록할 수 없습니다."
+                )
+
+
+def _changed_texts(before: Any, after: Any) -> list[tuple[str, str]]:
+    """두 설정을 나란히 걸어 **바뀐 글자** — (전, 후)."""
+    if isinstance(before, dict) and isinstance(after, dict):
+        return [pair for key in before for pair in _changed_texts(before[key], after.get(key))]
+    if isinstance(before, list) and isinstance(after, list) and len(before) == len(after):
+        return [
+            pair
+            for one, two in zip(before, after, strict=True)
+            for pair in _changed_texts(one, two)
+        ]
+    if isinstance(before, str) and isinstance(after, str) and before != after:
+        return [(before, after)]
+    return []
+
+
+def _said(pairs: list[tuple[str, str]]) -> str:
+    parts = [
+        f"{old}(버리는 칸이라 옮긴 뒤 값이 없음)" if _DROPPED in new else f"{old} → {new}"
+        for old, new in dict.fromkeys(pairs)
+    ]
+    return ", ".join(parts[:3]) + (f" 외 {len(parts) - 3}개" if len(parts) > 3 else "")
+
+
+def _fixable(pairs: list[tuple[str, str]]) -> bool:
+    """옮긴 뒤 읽을 주소로 고치면 되는가 — 버리는 칸을 읽는 주소는 고칠 곳이 없다(흉내에서도
+    그대로 두어 「옮긴 뒤 깨집니다」 가 옛 주소로 말하게)."""
+    return not any(_DROPPED in new for _old, new in pairs)
+
+
+def _addresses(db: Session, source: ObjectType, target: ObjectType, out: Plan) -> None:
+    """**다른 타입**의 뷰 · 지표 · 장표 틀 · 목록 화면이 원 타입을 거쳐 읽는 주소.
+
+    `ref.vendor.country` 는 「공급사 칸이 가리키는 것의 국가」 다. 옮기면 그 칸은 대상을
+    가리키는데(`_definitions`), 칸 대응이 `country → nation` 이면 대상에는 `country` 가 없다 —
+    그 뷰는 옮긴 뒤 열면 오류이고, 지표는 계산이 실패한다. `in.협력사:vendor`(협력사의 vendor
+    칸이 가리키는 것)는 옮긴 뒤 아무것도 안 나온다(협력사가 빈다). 주소는 **바꾸지 않고** 옮긴
+    뒤 읽어야 할 주소를 경고로 알린다 — 원 타입에 걸린 뷰 · 지표 · 장표 틀은 `_leftovers` 가
+    따로 말한다."""
+    moving = _Moving("move", source.slug, source.slug, target.slug, keys=out.keys)
+    walker = Walker(db, moving)
+    types = {one.id: one for one in db.scalars(select(ObjectType))}
+    found: list[str] = []
+
+    for view in db.scalars(select(SavedView).order_by(SavedView.name)):
+        owner = types.get(view.type_id)
+        if owner is None or owner.id == source.id:
+            continue
+        query, summary = _view_specs(view, walker, owner.slug)
+        pairs = _changed_texts(view.query or {}, query) + _changed_texts(
+            view.summary or {}, summary
+        )
+        if pairs:
+            found.append(f"저장된 뷰 「{view.name}」({owner.label}): {_said(pairs)}")
+            if _fixable(pairs):
+                out.hints.append(_setter(view, "query", query))
+                out.hints.append(_setter(view, "summary", summary))
+    for metric in db.scalars(select(MetricDef).order_by(MetricDef.label)):
+        owner = types.get(metric.source_type_id)
+        if owner is None or owner.id == source.id:
+            continue
+        spec = _metric_spec(metric.spec or {}, walker, owner.slug)
+        pairs = _changed_texts(metric.spec or {}, spec)
+        if pairs:
+            found.append(f"지표 「{metric.label}」({owner.label}): {_said(pairs)}")
+            if _fixable(pairs):
+                out.hints.append(_setter(metric, "spec", spec))
+    rooted: list[str] = []
+    for template in db.scalars(select(SlideTemplate).order_by(SlideTemplate.name)):
+        pairs = []
+        for area in template.areas or []:
+            if not isinstance(area, dict):
+                continue
+            if area.get("type_slug") == source.slug:
+                rooted.append(f"「{template.name}」")
+                continue
+            pairs += _changed_texts(area, _areas([area], moving, walker)[0])
+        if pairs:
+            found.append(f"장표 틀 「{template.name}」: {_said(pairs)}")
+    # 목록 화면의 트리 — 트리를 세운 타입만(`ref:<타입>.<키>` 로 원 타입의 칸을 읽는 것).
+    for owner, relation in _trees(types.values()):
+        moved_to = walker.tree_relation(relation)
+        if owner.id != source.id and moved_to != relation:
+            found.append(f"{owner.label} 목록 화면의 트리: {_said([(relation, moved_to)])}")
+
+    if found:
+        shown = found[:_SHOWN]
+        more = f" 그 밖에 {len(found) - _SHOWN}곳." if len(found) > _SHOWN else ""
+        out.warnings.append(
+            f"원 타입 {source.label}을(를) 거쳐 읽는 주소가 {len(found)}곳 있습니다 — 옮긴 "
+            f"뒤에는 {target.label}의 칸으로 읽어야 하는데 옮기기는 주소를 바꾸지 않습니다. "
+            f"옮긴 뒤 수정하십시오: {' / '.join(shown)}.{more}"
+        )
+    if rooted:
+        names = " · ".join(dict.fromkeys(rooted))
+        out.warnings.append(
+            f"장표 틀 {names}의 영역이 원 타입 {source.label}의 객체를 봅니다 — 옮긴 뒤에는 "
+            f"비므로 그 영역의 타입을 {target.label}(으)로 수정하십시오."
+        )
+
+
+def _trees(types: Iterable[ObjectType]) -> list[tuple[ObjectType, str]]:
+    """참조 칸으로 세운 트리(`list_view.tree.relation` 이 `ref:` 로 시작)가 있는 타입."""
+    out: list[tuple[ObjectType, str]] = []
+    for owner in types:
+        view = owner.list_view if isinstance(owner.list_view, dict) else {}
+        tree = view.get("tree")
+        relation = tree.get("relation") if isinstance(tree, dict) else None
+        if isinstance(relation, str) and relation.startswith("ref:"):
+            out.append((owner, relation))
+    return out
+
+
+_PLACEHOLDER = re.compile(r"\{([^{}]+)\}")
+
+
+def _display(source: ObjectType, target: ObjectType, out: Plan) -> None:
+    """옮긴 객체가 **보이는 이름** — 앞머리(`label_prefix`)와 이름 틀(`title_template`)은
+    타입의 것이라, 옮기면 대상의 규칙으로 보인다. 칸 대응으로 키가 바뀌는 것은 같은 것으로
+    본다."""
+    keys = out.keys
+
+    def mapped_prefix(value: str) -> str:
+        if value.startswith("properties."):
+            key = value.split(".", 1)[1]
+            return f"properties.{keys.get(key, key) or ''}"
+        return value
+
+    before, after = mapped_prefix(source.label_prefix or ""), target.label_prefix or ""
+    if before != after:
+        said = (
+            f"「{source.label_prefix}」 의 값을 이름 앞에 붙였는데"
+            if source.label_prefix
+            else "이름 앞에 아무것도 붙이지 않았는데"
+        )
+        then = (
+            f"「{target.label_prefix}」 의 값을 붙입니다"
+            if target.label_prefix
+            else "붙이지 않습니다"
+        )
+        out.warnings.append(
+            f"앞머리가 바뀝니다 — {source.label}은(는) {said} 대상 {target.label}은(는) "
+            f"{then}. 옮긴 객체가 목록 · 트리 · 참조 링크에서 다르게 보입니다."
+        )
+    template = _PLACEHOLDER.sub(
+        lambda found: "{" + (keys.get(found.group(1), found.group(1)) or found.group(1)) + "}",
+        source.title_template or "",
+    )
+    if template != (target.title_template or ""):
+        out.warnings.append(
+            f"이름 틀이 바뀝니다 — {source.label} 「{source.title_template or '없음'}」 → "
+            f"대상 {target.label} 「{target.title_template or '없음'}」. 옮긴 객체의 이름은 "
+            "대상의 규칙을 따릅니다."
+        )
+
+
+def residual(db: Session, out: Plan) -> list[str]:
+    """옮긴 뒤 **새로 깨지는** 뷰 · 지표 — 세이브포인트 안에서 정의를 바꾸고(새 속성 · 참조
+    속성의 대상 · 관계 종류의 끝) 경고가 알린 주소까지 고쳐 본 뒤 되돌린다(`retype.breaking`,
+    키 변경의 `rename.residual` 과 같다). 그래도 깨지는 것은 주소로 못 고치는 것이다(끝이
+    여럿이 된 관계 등). **미리 보기에서만** 부른다 — 지문은 이것을 더하기 전에 센다."""
+    from app.modules.ontology import retype
+
+    def mutate() -> None:
+        for edit in [*out.edits, *out.hints]:
+            edit()
+
+    # 옮기기가 고치는 정의는 원 타입에서 한 걸음 안(그것을 가리키는 칸 · 관계 종류)과 대상의
+    # 것뿐이다 — 둘에서 걸음으로 닿지 않는 뷰 · 지표는 다시 짓지 않는다(`retype._around`).
+    near = {out.source, out.target}
+    return [f"옮긴 뒤 깨집니다 — {one}" for one in retype.breaking(db, mutate, near=near)]
 
 
 def _leftovers(db: Session, source: ObjectType, target: ObjectType, out: Plan) -> None:

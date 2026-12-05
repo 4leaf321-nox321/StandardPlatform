@@ -93,11 +93,17 @@ class PatCreateRequest(BaseModel):
     """어디에 쓰는 토큰인지. **폐기할 때 이것만 보고 판단하게 된다** — 그리고
     감사 기록에 이 이름이 남는다."""
     expires_in_days: int | None = Field(default=None, ge=1, le=3650)
+    """비우면 만료가 없다 — **정제 도구 키트의 토큰(`purpose`)은 비워도 180일이다.**"""
     scopes: list[str] = Field(default_factory=lambda: ["read"])
     """이 토큰으로 할 수 있는 일. 아는 범위는 `GET /auth/token-scopes` 가 준다.
 
     **안 주면 읽기뿐이다.** 기본값이 전권이면 「일단 만들고 나중에 좁히자」 가 되고,
     나중은 오지 않는다."""
+    purpose: Literal["pipeline_kit"] | None = None
+    """무엇을 위한 발급인가 — `pipeline_kit` 은 정제 도구 키트의 「이 PC 에 등록 정보
+    복사」 다. 그러면 만료를 비워도 180일이고, **그 사람의 앞선 키트 토큰(같은 이름)을
+    폐기한다** — 키트를 다시 등록할 때마다 만료 없는 토큰이 하나씩 쌓였다(2026-12-05 점검).
+    다른 PC 에 등록해 둔 키트도 그 토큰을 쓰므로 그 PC 에서 다시 등록한다."""
 
 
 class PatOut(BaseModel):
@@ -119,6 +125,8 @@ class PatCreateResponse(BaseModel):
     token: str
     """평문은 이 응답에서 한 번만 나온다. 다시 볼 수 없다."""
     pat: PatOut
+    replaced: int = 0
+    """이번 발급으로 폐기한 앞선 키트 토큰의 수(`purpose: pipeline_kit` 일 때만)."""
 
 
 class TokenScopesOut(BaseModel):

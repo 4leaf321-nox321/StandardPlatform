@@ -431,6 +431,14 @@ def validate_properties(
     cleaned: dict[str, Any] = {}
     for key, definition in by_key.items():
         raw = values.get(key)
+        if _has_nul(raw):
+            # DB 가 못 담는 글자 — 그대로 보내면 JSONB 가 거절해 500 「서버 오류」
+            # 였다(2026-12-05).
+            raise InvalidValue(
+                code("ONTOLOGY", 117),
+                f"{definition.label}: 보이지 않는 NUL 문자(\\x00)가 들어 있습니다 — DB 에 "
+                "저장할 수 없는 글자입니다. 그 문자를 삭제하고 다시 보내 주세요.",
+            )
 
         # **기본값은 만들 때만 들어간다.** 고칠 때도 채우면 사람이 방금 지운
         # 값이 되살아난다.
@@ -458,6 +466,17 @@ def validate_properties(
             cleaned[key] = _coerce_one(definition, raw)
 
     return cleaned
+
+
+def _has_nul(value: Any) -> bool:
+    """값 어디엔가(목록 · 묶음의 안까지, 키 포함) NUL(`\\x00`)이 있나."""
+    if isinstance(value, str):
+        return "\x00" in value
+    if isinstance(value, list | tuple):
+        return any(_has_nul(one) for one in value)
+    if isinstance(value, dict):
+        return any(_has_nul(key) or _has_nul(one) for key, one in value.items())
+    return False
 
 
 def object_ref_ids(defs: list[PropertyDef], values: dict[str, Any]) -> list[uuid.UUID]:

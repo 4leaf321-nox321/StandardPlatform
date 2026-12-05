@@ -7,8 +7,9 @@
 
 - **제안** = 보낸 정의(`schema`, 정의 가져오기의 본문) + 그때 센 계획(바뀌는 것 · 경고 ·
   비슷한 정의, ADR 0091) + 계획의 지문 + 근거 · 누가 · 어느 도구. 계획에 오류가 있거나
-  바뀌는 것이 없으면 받지 않는다 — 보낸 쪽이 고쳐 다시 낸다. 같은 사람이 같은 계획을 또
-  내면 있는 것을 돌려준다.
+  바뀌는 것이 없으면 받지 않는다 — 보낸 쪽이 고쳐 다시 낸다. 같은 사람이 같은 원천으로 같은
+  정의를 또 내면 있는 것을 돌려준다(그새 정의가 바뀌어 계획이 달라졌으면 그 계획을 다시
+  센다 — 같은 제안이 둘 서지 않는다).
 - **적용**은 지금 정의로 다시 센 계획의 지문이 **제안 때와 같을 때만** 한다. 그새 다른
   가져오기 · 화면 수정이 정의를 바꿔 계획이 달라졌으면 막고 「다시 셈」 을 고르게 한다 —
   사람이 읽은 계획과 다른 것이 적용되면 안 된다. 적용은 정의 가져오기와 같은 길이다
@@ -27,7 +28,8 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import cast, func, literal, select
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
@@ -95,6 +97,26 @@ def _changed(prepared: importer.Plan) -> int:
     return sum(1 for one in prepared.changes if one.action != "unchanged")
 
 
+def _same_open(
+    db: Session, user: User, schema: dict[str, Any], *, source: str
+) -> OntologyProposal | None:
+    """같은 사람이 같은 원천으로 낸 **같은 정의**의 열린 제안 — 없으면 None.
+
+    정의는 JSONB 로 견준다 — 키의 차례 · 띄어쓰기는 안 보고(`{"a":1,"b":2}` 와
+    `{"b":2,"a":1}` 은 같다), 목록의 차례 · 값은 본다."""
+    return db.scalars(
+        select(OntologyProposal)
+        .where(
+            OntologyProposal.status == "proposed",
+            OntologyProposal.proposed_by_id == user.id,
+            OntologyProposal.source == source,
+            OntologyProposal.schema == cast(literal(json.dumps(schema)), JSONB),
+        )
+        .order_by(OntologyProposal.created_at)
+        .limit(1)
+    ).first()
+
+
 def propose(
     db: Session,
     user: User,
@@ -122,25 +144,25 @@ def propose(
         )
     if not _changed(prepared):
         raise _invalid("바뀌는 것이 없습니다 — 이미 그 정의입니다.")
-    # **같은 정의**일 때만 앞 제안을 돌려준다 — 계획의 지문은 무엇이 바뀌는지(종류 · 이름 ·
-    # 칸)만 담아, 값(종류 · 선택 값 · 이름)을 고쳐 다시 낸 제안이 옛 제안으로 바뀌었다.
-    wanted = json.dumps(schema, ensure_ascii=False, sort_keys=True)
-    same = next(
-        (
-            one
-            for one in db.scalars(
-                select(OntologyProposal).where(
-                    OntologyProposal.status == "proposed",
-                    OntologyProposal.proposed_by_id == user.id,
-                    OntologyProposal.fingerprint == fingerprint,
-                    OntologyProposal.source == source,
-                )
-            )
-            if json.dumps(one.schema, ensure_ascii=False, sort_keys=True) == wanted
-        ),
-        None,
-    )
+    # **같은 정의**면 앞 제안을 돌려준다 — 견주는 것은 (낸 사람, 원천, 보낸 정의)다. 계획의
+    # 지문은 무엇이 바뀌는지(종류 · 이름 · 칸)만 담아, 값(종류 · 선택 값 · 이름)을 고쳐 다시 낸
+    # 제안이 옛 제안으로 바뀌었다. 그렇다고 지문까지 같아야 한다고 하면, 제안 뒤 정의가 조금만
+    # 바뀌어도(다른 가져오기 · 화면 수정) 같은 것을 다시 보낸 AI 의 재시도가 P1 곁에 P2 를
+    # 세웠다 — 검토함에 같은 제안이 둘 서고, 하나를 적용하면 다른 하나는 영영 「다시 셈」 이다.
+    # 그때는 앞 제안의 계획을 지금 정의로 다시 센다(「다시 셈」 과 같다).
+    same = _same_open(db, user, schema, source=source)
     if same is not None:
+        if same.fingerprint != fingerprint:
+            _store_plan(db, same, prepared, fingerprint)
+            record_audit(
+                db,
+                action="ontology.proposal.replan",
+                actor=user,
+                target_table="ontology_proposals",
+                target_id=same.id,
+                target_label=same.summary,
+                changes={"changed": True, "resent": True},
+            )
         return same, False
     opened = int(
         db.scalar(

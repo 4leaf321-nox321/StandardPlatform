@@ -60,7 +60,12 @@ from app.modules.objects.services import properties_of
 from app.modules.ontology import interfaces
 from app.modules.ontology.models import ObjectInterface, ObjectType, PropertyDef, RelationType
 from app.modules.workspaces.models import WorkspaceMember
-from app.shared.permissions import sees_every_department, visible_owner_clause
+from app.shared import viewlimits
+from app.shared.permissions import (
+    sees_every_department,
+    sees_everything,
+    visible_owner_clause,
+)
 
 #: W3C PROV-O — 계보 관계를 잇는 표준 어휘(ADR 0041).
 PROV = Namespace("http://www.w3.org/ns/prov#")
@@ -434,7 +439,16 @@ def data_graph(
         if slug in catalog.interfaces:
             chosen |= set(interfaces.implementers(catalog, slug))
     wanted = {row.id for row in types.values() if not type_slugs or row.slug in chosen}
-    props_of = {row.id: properties_of(db, row.id) for row in types.values()}
+    # 그 사람이 못 보는 칸(열람 제한, ADR 0112)은 정의째 뺀다 — 값이 트리플로 안 나간다.
+    limits = viewlimits.limits_of(user)
+    props_of = {
+        row.id: [
+            one
+            for one in properties_of(db, row.id)
+            if one.key not in limits.masked_keys(row.id)
+        ]
+        for row in types.values()
+    }
     #: 객체가 무엇이기도 한가 — 타입이 구현한 인터페이스(상위까지). **직접 싣는다**: 추론
     #: 없이도 `?x a sp:<인터페이스>` 가 답하게(추론은 트리플 상한이 있다).
     kinds_of = {
@@ -753,13 +767,17 @@ def scope_of(db: Session, user: User) -> str:
 
     모든 부서를 보면(시스템 관리자 · 조회가 전원에게 열린 설치 — 기본, ADR 0034) 전부, 그 밖은
     속한 부서의 id 들(전역 + 내 부서). 열쇠에 이것이 없으면 관리자가 세운 그래프를 다음 사람이
-    받아 간다."""
-    if sees_every_department(user):
+    받아 간다. 열람 제한(ADR 0112)이 걸리는 사람은 그 규칙의 글자를 덧붙인다 — 같은 부서라도
+    가려진 타입 · 칸이 다르면 다른 그래프다."""
+    if sees_everything(user):
         return "*"
+    limits = "|" + viewlimits.limits_of(user).key()
+    if sees_every_department(user):
+        return "all" + limits
     mine = db.scalars(
         select(WorkspaceMember.workspace_id).where(WorkspaceMember.user_id == user.id)
     )
-    return ",".join(sorted(str(one) for one in mine))
+    return ",".join(sorted(str(one) for one in mine)) + limits
 
 
 def graph_for(

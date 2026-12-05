@@ -150,6 +150,8 @@ TOOLS = {
     "slide_template_save",
     "board",
     "insight_manage",
+    "call_examples",
+    "call_example_save",
 }
 
 
@@ -274,6 +276,38 @@ def test_서버의_말을_그대로_전한다() -> None:
     }
 
 
+def test_찾기의_뺄_타입_묶음은_되풀어_보낸다() -> None:
+    """여럿이면 같은 이름으로 되풀어 보낸다 — 백엔드가 목록으로 받는다. 안 주면 안 싣는다."""
+    seen = _serve(lambda _r: httpx.Response(200, json={"items": []}))
+    asyncio.run(
+        server.search(
+            _ctx("Bearer t"),
+            "볼트",
+            exclude_types=["phone", "device"],
+            exclude_groups=["mobile"],
+        )
+    )
+    asyncio.run(server.search(_ctx("Bearer t"), "볼트"))
+    assert seen[0].url.params.get_list("exclude_types") == ["phone", "device"]
+    assert seen[0].url.params.get_list("exclude_groups") == ["mobile"]
+    assert "exclude_types" not in seen[1].url.params
+
+
+def test_만들기의_멱등_키는_머리로_간다() -> None:
+    """`idempotency_key` 를 주면 `Idempotency-Key` 머리로 보낸다(ADR 0107) — 시간이 다 돼
+    같은 인자로 다시 부르면 백엔드가 처음 만든 것을 돌려준다. 안 주면 머리를 싣지 않는다."""
+    seen = _serve(lambda _r: httpx.Response(201, json={"id": "o1"}))
+    asyncio.run(
+        server.object_create(
+            _ctx("Bearer t"), "test_log", label="12월 5일 시험", idempotency_key="k-1"
+        )
+    )
+    asyncio.run(server.object_create(_ctx("Bearer t"), "test_log", label="12월 5일 시험"))
+    assert seen[0].headers["Idempotency-Key"] == "k-1"
+    assert "Idempotency-Key" not in seen[1].headers
+    assert seen[0].headers["Authorization"] == "Bearer t"
+
+
 def test_빈_성공은_확인_신호가_된다() -> None:
     """돌려줄 게 없는 성공을 그대로 흘리면 도구 결과가 빈 문자열이라 **조용한
     무동작과 구분이 안 된다.**"""
@@ -318,14 +352,33 @@ def test_키_slug_바꾸기는_계획이_기본이고_값이_많으면_작업이
     assert json.loads(seen[-1].content)["apply"] is True
     count = len(seen)
     assert "error" in asyncio.run(server.ontology_rename(ctx, "property", "part", "x"))
-    assert "error" in asyncio.run(server.ontology_rename(ctx, "relation", "r", "x"))
+    assert "error" in asyncio.run(server.ontology_rename(ctx, "relation_property", "r", "x"))
+    assert "error" in asyncio.run(server.ontology_rename(ctx, "edge", "r", "x"))
     assert len(seen) == count, "모르는 것은 보내지 않는다"
+    # ADR 0108 — 관계 종류 · 인터페이스 slug, 공통 속성 · 관계 칸 키.
+    for kind, key, path in (
+        ("relation", None, "/api/ontology/relation-types/bom/rename"),
+        ("interface", None, "/api/ontology/interfaces/bom/rename"),
+        (
+            "interface_property",
+            "w",
+            "/api/ontology/interfaces/bom/properties/w/rename-key",
+        ),
+        (
+            "relation_property",
+            "w",
+            "/api/ontology/relation-types/bom/properties/w/rename-key",
+        ),
+    ):
+        asyncio.run(server.ontology_rename(ctx, kind, "bom", "to", key=key))
+        assert seen[-1].url.path == path
     assert "ontology_rename" in server.DESTRUCTIVE_TOOLS
 
     def big(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/rename-key"):
             return httpx.Response(
-                409, json={"error": {"code": "APP-ONTOLOGY-0105", "message": "작업으로"}}
+                409,
+                json={"error": {"code": "APP-ONTOLOGY-0105", "message": "작업으로"}},
             )
         if request.url.path.endswith("/rename-key/job"):
             return httpx.Response(202, json={"id": "j1", "status": "queued"})
@@ -358,7 +411,8 @@ def test_타입_옮기기는_계획이_기본이고_많으면_작업이_된다()
     def big(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/move"):
             return httpx.Response(
-                409, json={"error": {"code": "APP-ONTOLOGY-0106", "message": "작업으로"}}
+                409,
+                json={"error": {"code": "APP-ONTOLOGY-0106", "message": "작업으로"}},
             )
         if request.url.path.endswith("/move/job"):
             return httpx.Response(202, json={"id": "j2", "status": "queued"})
@@ -388,7 +442,13 @@ def test_적용은_미리_본_지문을_넘긴다() -> None:
 
     asyncio.run(
         server.ontology_rename(
-            ctx, "property", "part", "weight", key="w", apply=True, expected_fingerprint="f2"
+            ctx,
+            "property",
+            "part",
+            "weight",
+            key="w",
+            apply=True,
+            expected_fingerprint="f2",
         )
     )
     assert json.loads(seen[-1].content)["expected_fingerprint"] == "f2"
@@ -409,7 +469,8 @@ def test_적용은_미리_본_지문을_넘긴다() -> None:
     def big(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/move"):
             return httpx.Response(
-                409, json={"error": {"code": "APP-ONTOLOGY-0106", "message": "작업으로"}}
+                409,
+                json={"error": {"code": "APP-ONTOLOGY-0106", "message": "작업으로"}},
             )
         if request.url.path.endswith("/move/job"):
             return httpx.Response(202, json={"id": "j3", "status": "queued"})
@@ -431,7 +492,8 @@ def test_값이_많은_종류_변경의_가져오기는_묶음_계획_작업이_
     def big(request: httpx.Request) -> httpx.Response:
         if request.url.path == "/api/ontology/import":
             return httpx.Response(
-                409, json={"error": {"code": "APP-ONTOLOGY-0115", "message": "작업으로"}}
+                409,
+                json={"error": {"code": "APP-ONTOLOGY-0115", "message": "작업으로"}},
             )
         if request.url.path == "/api/bundles/import":
             return httpx.Response(202, json={"id": "j4", "status": "queued"})
@@ -497,7 +559,11 @@ def test_지우기와_값까지_바꾸는_수정도_미리_보기가_기본이�
     assert seen[-1].url.params["dry_run"] == "true"
 
     asyncio.run(server.objects_delete(ctx, "part", ["o1"]))
-    assert json.loads(seen[-1].content) == {"ids": ["o1"], "mode": "block", "apply": False}
+    assert json.loads(seen[-1].content) == {
+        "ids": ["o1"],
+        "mode": "block",
+        "apply": False,
+    }
 
     before = len(seen)
     asyncio.run(server.object_merge(ctx, "part", "o1", "o2"))
@@ -604,7 +670,13 @@ def test_같은_관계_묶음과_이어진_칸이_그대로_건너간다() -> No
             conditions=[
                 {"field": "out.bom", "op": "eq", "value": "X", "edge": 1},
                 {"field": "out.bom~qty", "op": "gte", "value": "4", "edge": "1"},
-                {"field": "out.bom~opts", "op": "eq", "value": "B", "exclude": 2, "edge": 3},
+                {
+                    "field": "out.bom~opts",
+                    "op": "eq",
+                    "value": "B",
+                    "exclude": 2,
+                    "edge": 3,
+                },
                 {"field": "out.bom~memo", "op": "notempty", "value": "", "edge": 0},
             ],
             columns=["out.sku_base.label", "out.bom~qty"],
@@ -913,7 +985,12 @@ def test_확장_호출은_그_확장_뿌리로만_간다() -> None:
     # 막힌 것은 **부르기 전에** 막는다 — 위 다섯 번에 요청이 나가지 않았다.
     assert len(seen) == 1
     # `#` 는 httpx 가 그 뒤를 버린다 — 퍼센트 꼴 · 제어 문자는 모든 요청의 자리가 막는다.
-    for bad in ("dt/pairs#/x", "dt/%2e%2e/%2E%2e/objects/mach", "dt/%2Fx", "dt/\npairs"):
+    for bad in (
+        "dt/pairs#/x",
+        "dt/%2e%2e/%2E%2e/objects/mach",
+        "dt/%2Fx",
+        "dt/\npairs",
+    ):
         got = asyncio.run(server.extension_call(_ctx("Bearer t"), "caegroup", bad))
         assert "error" in got, bad
     assert len(seen) == 1
@@ -1030,7 +1107,12 @@ def test_업로드_표는_자주검증_칸에도_그_자리로_묻는다() -> No
     seen = _serve(lambda _r: httpx.Response(201, json=ticket))
     got = asyncio.run(
         server.attachment_upload_prepare(
-            _ctx("Bearer t"), "", "r1", "/tmp/a.png", field="problem", owner_table="jv_rows"
+            _ctx("Bearer t"),
+            "",
+            "r1",
+            "/tmp/a.png",
+            field="problem",
+            owner_table="jv_rows",
         )
     )
     assert json.loads(seen[0].content) == {
@@ -1057,9 +1139,106 @@ def _host_ctx(host: str, proto: str | None = None) -> Any:
     )
 
 
+_UPLOAD_TICKET = {
+    "ticket": "t1",
+    "upload_path": "/api/attachments/upload",
+    "accept": None,
+    "max_bytes": 1,
+    "expires_in_seconds": 300,
+}
+
+
+def _origin_of(headers: dict[str, str]) -> str | None:
+    return server._public_origin(
+        SimpleNamespace(
+            request_context=SimpleNamespace(request=SimpleNamespace(headers=headers))
+        )
+    )
+
+
+def test_업로드_주소의_호스트는_모양을_보고_X_Forwarded_Host_는_믿는_설치에서만(
+    monkeypatch: Any,
+) -> None:
+    """들어온 `Host` 는 사람의 AI 가 셸에서 돌리는 `curl` 줄에 들어간다 — 따옴표 · 공백 · `;` ·
+    `@` 가 든 값은 주소로 안 쓴다. `X-Forwarded-Host` 는 누구나 적으므로 `MCP_TRUST_PROXY`
+    를 켠 설치에서만 본다(그 전에는 그것만으로 파일과 표를 남의 호스트로 보냈다)."""
+    monkeypatch.delenv("MCP_TRUST_PROXY", raising=False)
+    for forged in (
+        "sp.example.com'; touch /tmp/x; echo '",
+        "sp.example.com rm",
+        "evil.example.com/x",
+        "me@evil.example.com",
+        "sp.example.com:99999",
+    ):
+        assert _origin_of({"host": forged}) is None, forged
+    # 믿지 않는 설치 — 머리는 버리고 `Host` 로.
+    sent = {"host": "sp.example.com", "x-forwarded-host": "evil.example.com"}
+    assert _origin_of(sent) == "http://sp.example.com"
+    # 스킴은 둘만 — 그 밖의 값은 버린다.
+    assert _origin_of({"host": "sp.example.com", "x-forwarded-proto": "javascript"}) == (
+        "http://sp.example.com"
+    )
+    assert _origin_of({"host": "[fd00::5]:8042"}) == "http://[fd00::5]:8040"
+
+    monkeypatch.setenv("MCP_TRUST_PROXY", "1")
+    assert _origin_of(sent) == "http://evil.example.com"
+    # 믿는 설치에서도 모양은 본다.
+    piped = {"host": "sp.example.com", "x-forwarded-host": "a.example.com'|sh"}
+    assert _origin_of(piped) is None
+
+
+def test_업로드_curl_은_인자마다_따옴표로_싸여_주소가_한_인자다(
+    monkeypatch: Any,
+) -> None:
+    """주소를 손으로 `'…'` 에 넣던 때는 따옴표 하나가 그 줄을 끝내고 뒤를 명령으로 돌렸다 —
+    주소(백엔드가 준 `upload_url` 이어도)는 셸이 쪼개도 **한 인자**로 남는다. 모양이 아닌
+    `Host` 면 명령을 안 주고 MCP_PUBLIC_URL 을 적으라고 말한다."""
+    import shlex
+
+    monkeypatch.delenv("MCP_TRUST_PROXY", raising=False)
+    odd = "https://sp.example.com/a'b; touch /tmp/pwned; echo /api/attachments/upload"
+    _serve(lambda _r: httpx.Response(201, json={**_UPLOAD_TICKET, "upload_url": odd}))
+    got = asyncio.run(
+        server.attachment_upload_prepare(
+            _host_ctx("sp.example.com"), "part", "o1", "/tmp/사진 (1).png"
+        )
+    )
+    words = shlex.split(got["curl"])
+    assert words == [
+        "curl",
+        "-sS",
+        "-T",
+        "/tmp/사진 (1).png",
+        "-H",
+        "X-Upload-Ticket: t1",
+        f"{odd}?filename=%EC%82%AC%EC%A7%84%20%281%29.png",
+    ]
+
+    _serve(lambda _r: httpx.Response(201, json=_UPLOAD_TICKET))
+    forged = asyncio.run(
+        server.attachment_upload_prepare(
+            _host_ctx("sp.example.com'; touch /tmp/pwned; echo '"),
+            "part",
+            "o1",
+            "/tmp/a.png",
+        )
+    )
+    assert "curl" not in forged and "MCP_PUBLIC_URL" in forged["error"]
+    direct = _host_ctx("10.0.0.5:8042")
+    plain = asyncio.run(server.attachment_upload_prepare(direct, "part", "o1", "/tmp/a.png"))
+    assert shlex.split(plain["curl"])[-1] == (
+        "http://10.0.0.5:8040/api/attachments/upload?filename=a.png"
+    )
+
+
 _LISTED = {
     "items": [
-        {"id": "o1", "type_slug": "part", "label": "힌지", "properties": {"link": "/x"}},
+        {
+            "id": "o1",
+            "type_slug": "part",
+            "label": "힌지",
+            "properties": {"link": "/x"},
+        },
         {"id": "o2", "type_slug": "part_v2", "label": "커버", "properties": {}},
     ],
     "total": 2,
@@ -1101,7 +1280,10 @@ def test_답의_화면_경로마다_공개_주소를_붙인다() -> None:
 def test_공개_주소가_없으면_들어온_주소에_접두어를_붙인다() -> None:
     """nginx 뒤면 그 호스트(포트 없이), MCP 포트로 바로 왔으면 앱 포트(-2) — 업로드 주소와 같은
     짐작에 접두어(`base_path`)를 더한다."""
-    found = {"priorities": [{"kind": "field", "link": "/o/part?f.grade.empty=1"}], "types": []}
+    found = {
+        "priorities": [{"kind": "field", "link": "/o/part?f.grade.empty=1"}],
+        "types": [],
+    }
     _serve(
         lambda _r: httpx.Response(200, json=json.loads(json.dumps(found))),
         health={"base_path": "/sp", "public_url": None},
@@ -1243,7 +1425,9 @@ def test_파일을_주는_자리는_바이트를_안_흘린다() -> None:
     """엑셀을 주는 자리다. 바이트를 도구 결과로 흘리면 대화가 쓰레기로 찬다."""
     _serve(
         lambda _r: httpx.Response(
-            200, content=b"a,b\n1,2\n", headers={"content-type": "text/csv; charset=utf-8"}
+            200,
+            content=b"a,b\n1,2\n",
+            headers={"content-type": "text/csv; charset=utf-8"},
         )
     )
     got = asyncio.run(
@@ -1363,7 +1547,10 @@ def test_검토함은_미리_보기_먼저이고_지문이_같을_때만_적용�
     seen = _serve(lambda _r: httpx.Response(200, json={"items": [], "kinds": []}))
     asyncio.run(
         server.review_list(
-            _ctx("Bearer t"), kind="alias_review", type_slug="vendor", min_confidence=0.9
+            _ctx("Bearer t"),
+            kind="alias_review",
+            type_slug="vendor",
+            min_confidence=0.9,
         )
     )
     assert seen[-1].url.path == "/api/review/items"
@@ -1466,7 +1653,11 @@ def test_긴_글은_잘라_주고_어디까지인지_말한다() -> None:
     목록 50건이 본문째 오면 답 하나가 문맥을 채운다. 잘랐으면 잘랐다고 적는다 — 앞부분을
     전부로 읽고 「본문에 없다」 고 답하지 않게."""
     body = "가" * (server.GET_TEXT + 500)
-    one = {"id": "o1", "label": "보고서", "properties": {"body": body, "author": "홍길동"}}
+    one = {
+        "id": "o1",
+        "label": "보고서",
+        "properties": {"body": body, "author": "홍길동"},
+    }
     _serve(
         lambda r: httpx.Response(
             200,
@@ -1477,7 +1668,11 @@ def test_긴_글은_잘라_주고_어디까지인지_말한다() -> None:
     row = listed["items"][0]
     assert len(row["properties"]["body"]) == server.LIST_TEXT
     assert row["properties"]["author"] == "홍길동" and "author" not in row["clipped"]
-    assert row["clipped"]["body"] == {"from": 0, "to": server.LIST_TEXT, "length": len(body)}
+    assert row["clipped"]["body"] == {
+        "from": 0,
+        "to": server.LIST_TEXT,
+        "length": len(body),
+    }
 
     first = asyncio.run(server.object_get(_ctx("Bearer t"), "ra_report", "o1"))
     assert first["clipped"]["body"]["to"] == server.GET_TEXT
@@ -1658,7 +1853,10 @@ def test_자기소개_고치기는_미리_보기가_먼저고_안_보낸_칸은_
     )
     assert done["applied"] is True
     put = next(one for one in seen if one.method == "PUT")
-    assert json.loads(put.content) == {"summary": "보고서 쌍둥이", "notes": PROFILE["notes"]}
+    assert json.loads(put.content) == {
+        "summary": "보고서 쌍둥이",
+        "notes": PROFILE["notes"],
+    }
     assert server._profile_cache == {}  # 다음 접속이 새로 읽는다
     assert "error" in asyncio.run(server.platform_profile_update(_ctx("Bearer t")))
 
@@ -1728,7 +1926,12 @@ def test_작업의_다음_할_일은_종류마다_다르다() -> None:
     )
     assert "job_apply" not in export["next"] and "파일" in export["next"]
     metrics = view(
-        {"id": "e", "kind": "metrics_recompute", "status": "done", "result": {"applied": True}}
+        {
+            "id": "e",
+            "kind": "metrics_recompute",
+            "status": "done",
+            "result": {"applied": True},
+        }
     )
     assert metrics["next"].startswith("적용됐다")
     done = view(
@@ -1883,7 +2086,10 @@ def test_제외_조건과_구성비와_규칙_기준이_그대로_건너간다()
     rules = {
         "name": "nature",
         "rules": [
-            {"label": "SW", "when": [{"field": "action", "op": "starts", "value": "SW"}]}
+            {
+                "label": "SW",
+                "when": [{"field": "action", "op": "starts", "value": "SW"}],
+            }
         ],
         "else": "기타",
     }
@@ -1918,7 +2124,11 @@ def _through_fastmcp(name: str, arguments: dict[str, Any], authorization: str) -
     request = SimpleNamespace(headers={"authorization": authorization})
     held = request_ctx.set(
         RequestContext(
-            request_id=1, meta=None, session=None, lifespan_context=None, request=request
+            request_id=1,
+            meta=None,
+            session=None,
+            lifespan_context=None,
+            request=request,
         )
     )
     try:
@@ -1946,7 +2156,12 @@ def test_백엔드가_토큰을_거절하면_게이트웨이가_다시_받는_�
     seen = _serve(
         lambda _r: httpx.Response(
             401,
-            json={"error": {"code": "APP-AUTH-0101", "message": "토큰이 유효하지 않습니다."}},
+            json={
+                "error": {
+                    "code": "APP-AUTH-0101",
+                    "message": "토큰이 유효하지 않습니다.",
+                }
+            },
         )
     )
     got = _through_fastmcp("objects_list", {"type_slug": "model", "q": "x y"}, "Bearer old")
@@ -2055,9 +2270,17 @@ def test_장표와_틀은_id_로_지운다() -> None:
     ctx = _ctx("Bearer t")
     seen = _route(
         {
-            ("GET", "/api/slides/s1"): {"id": "s1", "title": "A 변경점 검토", "areas": []},
+            ("GET", "/api/slides/s1"): {
+                "id": "s1",
+                "title": "A 변경점 검토",
+                "areas": [],
+            },
             ("DELETE", "/api/slides/s1"): 204,
-            ("GET", "/api/slides/templates/t1"): {"id": "t1", "name": "변경점", "areas": []},
+            ("GET", "/api/slides/templates/t1"): {
+                "id": "t1",
+                "name": "변경점",
+                "areas": [],
+            },
             ("DELETE", "/api/slides/templates/t1"): 204,
         }
     )
@@ -2066,7 +2289,10 @@ def test_장표와_틀은_id_로_지운다() -> None:
     asyncio.run(server.config_delete(ctx, "slide", id="s1", apply=True))
     assert (seen[-1].method, seen[-1].url.path) == ("DELETE", "/api/slides/s1")
     asyncio.run(server.config_delete(ctx, "slide_template", id="t1", apply=True))
-    assert (seen[-1].method, seen[-1].url.path) == ("DELETE", "/api/slides/templates/t1")
+    assert (seen[-1].method, seen[-1].url.path) == (
+        "DELETE",
+        "/api/slides/templates/t1",
+    )
     # 장표는 slug 가 아니라 id 다.
     assert "id" in asyncio.run(server.config_delete(ctx, "slide", slug="s1"))["error"]
 
@@ -2146,6 +2372,8 @@ def test_눈여겨볼_것의_처리는_일마다_제_자리를_부른다() -> No
             ("PUT", "/api/insights/i1/dismissed"): {"id": "i1"},
             ("POST", "/api/insights/scan"): {"queued": 1},
             ("PUT", "/api/insights/metrics/m"): {"slug": "m", "off": True},
+            ("PUT", "/api/insights/metrics/m/watch"): {"slug": "m", "watching": True},
+            ("GET", "/api/insights/watching"): [],
         }
     )
     for action, wanted in (
@@ -2161,7 +2389,16 @@ def test_눈여겨볼_것의_처리는_일마다_제_자리를_부른다() -> No
         "/api/insights/metrics/m",
         {"off": True},
     )
+    for action, on in (("watch", True), ("unwatch", False)):
+        asyncio.run(server.insight_manage(ctx, action, metric="m"))
+        assert (seen[-1].url.path, json.loads(seen[-1].content)) == (
+            "/api/insights/metrics/m/watch",
+            {"on": on},
+        )
+    asyncio.run(server.insights(ctx, watching=True))
+    assert (seen[-1].method, seen[-1].url.path) == ("GET", "/api/insights/watching")
     count = len(seen)
+    assert "metric" in asyncio.run(server.insight_manage(ctx, "watch"))["error"]
     assert "insight_id" in asyncio.run(server.insight_manage(ctx, "dismiss"))["error"]
     assert "metric" in asyncio.run(server.insight_manage(ctx, "unmute"))["error"]
     assert (
@@ -2193,7 +2430,10 @@ def test_데이터_소스_저장은_비밀을_안_받고_있으면_고치고_없
     }
     asyncio.run(
         server.datasource_save(
-            ctx, "mes", {"name": "MES", "entity_set": "Lots", "type_slug": "lot"}, apply=True
+            ctx,
+            "mes",
+            {"name": "MES", "entity_set": "Lots", "type_slug": "lot"},
+            apply=True,
         )
     )
     assert seen[-1].method == "POST" and json.loads(seen[-1].content)["slug"] == "mes"
@@ -2235,7 +2475,12 @@ def test_내보내기는_목록과_같은_거르기로_작업만_시작한다() 
     seen = _serve(
         lambda _r: httpx.Response(
             202,
-            json={"id": "j2", "kind": "objects_export", "status": "done", "has_output": True},
+            json={
+                "id": "j2",
+                "kind": "objects_export",
+                "status": "done",
+                "has_output": True,
+            },
         )
     )
     got = asyncio.run(
@@ -2378,7 +2623,12 @@ def test_밤에_센_그래프_지표의_길과_인자가_그대로_건너간다(
     asyncio.run(server.graph_metrics(ctx))
     asyncio.run(
         server.graph_metrics(
-            ctx, "top", metric="depends_top", relation="bom", type_slug="part", limit=500
+            ctx,
+            "top",
+            metric="depends_top",
+            relation="bom",
+            type_slug="part",
+            limit=500,
         )
     )
     asyncio.run(server.graph_metrics(ctx, "object", object_id="o1"))
@@ -2412,7 +2662,13 @@ def test_통계의_문턱과_쪽이_그대로_건너간다() -> None:
     ctx = _ctx("Bearer t")
     asyncio.run(
         server.objects_summary(
-            ctx, "test", group_by="model", min_value=8, max_value=20, limit=900, offset=500
+            ctx,
+            "test",
+            group_by="model",
+            min_value=8,
+            max_value=20,
+            limit=900,
+            offset=500,
         )
     )
     asyncio.run(server.objects_summary(ctx, "test", group_by="model"))
@@ -2438,8 +2694,16 @@ def test_부분_목록과_긴_읽기가_그대로_건너간다() -> None:
             ctx,
             "part",
             conditions=[
-                {"field": "id", "op": "under", "from": {"type": "model", "conditions": [eu]}},
-                {"field": "in.supplies", "op": "in", "from": {"type": "vendor", "q": "한국"}},
+                {
+                    "field": "id",
+                    "op": "under",
+                    "from": {"type": "model", "conditions": [eu]},
+                },
+                {
+                    "field": "in.supplies",
+                    "op": "in",
+                    "from": {"type": "vendor", "q": "한국"},
+                },
             ],
         )
     )
@@ -2497,7 +2761,13 @@ def test_관계의_유효_기간과_기준일이_그대로_건너간다() -> Non
     ctx = _ctx("Bearer t")
     asyncio.run(
         server.relation_add(
-            ctx, "part", "p1", "bom_of", "p2", valid_from="2026-03-01", valid_to="2026-09-01"
+            ctx,
+            "part",
+            "p1",
+            "bom_of",
+            "p2",
+            valid_from="2026-03-01",
+            valid_to="2026-09-01",
         )
     )
     asyncio.run(server.relation_add(ctx, "part", "p1", "uses", "p3"))
@@ -2556,7 +2826,11 @@ def test_전개는_보기_기준일_상한을_쿼리로_싣는다() -> None:
     first, plain = seen[0].url, seen[1].url
     assert json.loads(seen[2].content)["properties"] == {"qty": 4}
     assert first.path == "/api/objects/part/p1/explode"
-    assert dict(first.params) == {"mode": "where_used", "as_of": "2026-03-31", "limit": "100"}
+    assert dict(first.params) == {
+        "mode": "where_used",
+        "as_of": "2026-03-31",
+        "limit": "100",
+    }
     assert dict(plain.params) == {"mode": "summary"}
 
     schema = asyncio.run(server.get_guide(_ctx(None), topic="schema"))
@@ -2602,7 +2876,12 @@ def test_계보는_줄을_잘라_주고_다시_고정은_고른_선만_싣는다
     assert len(done["lineage"]["down"]) == server.LINEAGE_LINES
     asyncio.run(
         server.lineage_repin(
-            ctx, "mesh", "m1", relation_ids=["r1"], basis="rebuilt", note="메시 다시 생성"
+            ctx,
+            "mesh",
+            "m1",
+            relation_ids=["r1"],
+            basis="rebuilt",
+            note="메시 다시 생성",
         )
     )
     assert json.loads(seen[-1].content) == {
@@ -2617,7 +2896,9 @@ def test_계보는_줄을_잘라_주고_다시_고정은_고른_선만_싣는다
     seen = _serve(lambda _r: httpx.Response(200, json={"items": [], "total": 1}))
     asyncio.run(
         server.objects_list(
-            ctx, "result", conditions=[{"field": "lineage", "op": "eq", "value": "stale"}]
+            ctx,
+            "result",
+            conditions=[{"field": "lineage", "op": "eq", "value": "stale"}],
         )
     )
     assert seen[-1].url.params["f.lineage.eq"] == "stale"
@@ -2762,14 +3043,20 @@ def test_통계는_세부_기준의_쪽을_건넨다() -> None:
     seen = _serve(lambda _r: httpx.Response(200, json={"buckets": [], "total": 0}))
     asyncio.run(
         server.objects_summary(
-            _ctx("Bearer t"), "tool", split_by="market", split_limit=999, split_offset=12
+            _ctx("Bearer t"),
+            "tool",
+            split_by="market",
+            split_limit=999,
+            split_offset=12,
         )
     )
     params = seen[0].url.params
     assert params["split_limit"] == "200" and params["split_offset"] == "12"
 
 
-def test_전수_집계는_작으면_그대로_크면_작업을_기다려_첫_쪽을_붙인다(monkeypatch: Any) -> None:
+def test_전수_집계는_작으면_그대로_크면_작업을_기다려_첫_쪽을_붙인다(
+    monkeypatch: Any,
+) -> None:
     async def fake_sleep(_seconds: float) -> None:
         return None
 
@@ -2787,7 +3074,8 @@ def test_전수_집계는_작으면_그대로_크면_작업을_기다려_첫_쪽
     def big(request: httpx.Request) -> httpx.Response:
         if request.url.path.endswith("/census"):
             return httpx.Response(
-                200, json={"complete": False, "rows": [], "next_cursor": "C0", "job": {}}
+                200,
+                json={"complete": False, "rows": [], "next_cursor": "C0", "job": {}},
             )
         state = next(statuses)
         rows = [{"key": "KR"}] if state == "done" else []
@@ -2967,7 +3255,9 @@ def test_작업_상태는_계획_줄을_줄여_받는다() -> None:
     seen = _serve(lambda _r: httpx.Response(200, json={"id": "j2", "status": "done"}))
     asyncio.run(
         server._wait_job(
-            _ctx("Bearer t"), {"id": "j2", "status": "done", "result": {"rows": [1] * 900}}, 0
+            _ctx("Bearer t"),
+            {"id": "j2", "status": "done", "result": {"rows": [1] * 900}},
+            0,
         )
     )
     assert seen and seen[0].url.params["rows"] == str(server.JOB_ROWS)
@@ -2994,3 +3284,58 @@ def test_객체_고치기는_읽은_때를_글자_그대로_실어_보낸다() -
     before = len(seen)
     nothing = asyncio.run(server.object_update(ctx, "mach", "id", base_updated_at=stamp))
     assert len(seen) == before and nothing["ok"] is True
+
+
+def test_객체의_칸마다_근거는_고를_때만_함께_읽는다() -> None:
+    """ADR 0110 — `evidence=True` 면 `/evidence` 를 한 번 더 불러 칸마다 싣는다."""
+    ctx = _ctx("Bearer t")
+    proof = {"evidence": {"file": "비교표.pdf", "page": 3}, "at": "2026-12-06T00:00:00Z"}
+    seen = _route(
+        {
+            ("GET", "/api/objects/part/o1"): {"id": "o1", "properties": {"w": 2}},
+            ("GET", "/api/objects/part/o1/evidence"): {"fields": {"w": proof}},
+        }
+    )
+    plain = asyncio.run(server.object_get(ctx, "part", "o1"))
+    assert "evidence" not in plain
+    assert [one.url.path for one in seen] == ["/api/objects/part/o1"]
+    got = asyncio.run(server.object_get(ctx, "part", "o1", evidence=True))
+    assert got["evidence"] == {"w": proof}
+    assert seen[-1].url.path == "/api/objects/part/o1/evidence"
+
+
+def test_호출_예시는_물은_질문으로_찾고_저장은_이_MCP_의_도구만() -> None:
+    """ADR 0111 — `call_examples` 는 질문을 `q` 로, 저장은 모르는 도구 · 꼴이 틀린 호출을
+    보내기 전에 거절한다."""
+    ctx = _ctx("Bearer t")
+    seen = _serve(lambda _r: httpx.Response(200, json={"items": [], "total": 0}))
+    asyncio.run(server.call_examples(ctx, "  국가별 접수 수  ", limit=9))
+    assert seen[0].url.path == "/api/call-examples"
+    assert seen[0].url.params["q"] == "국가별 접수 수" and seen[0].url.params["limit"] == "5"
+    asyncio.run(server.call_examples(ctx))
+    assert "q" not in seen[-1].url.params
+
+    seen = _serve(lambda _r: httpx.Response(200, json={"id": "e1"}))
+    unknown = asyncio.run(
+        server.call_example_save(ctx, "질문", [{"tool": "sql_run", "args": {}}])
+    )
+    assert "이 MCP 의 도구가 아닙니다" in unknown["error"]
+    itself = asyncio.run(
+        server.call_example_save(ctx, "질문", [{"tool": "call_examples", "args": {}}])
+    )
+    assert "이 MCP 의 도구가 아닙니다" in itself["error"]
+    bad = asyncio.run(
+        server.call_example_save(ctx, "질문", [{"tool": "objects_list", "args": 1}])
+    )
+    assert "args" in bad["error"]
+    assert "비었습니다" in asyncio.run(server.call_example_save(ctx, "질문", []))["error"]
+    assert not seen, "거절한 것은 보내지 않는다"
+
+    call = {"tool": "objects_summary", "args": {"type_slug": "svc_case"}}
+    asyncio.run(server.call_example_save(ctx, "국가별 접수 수", [call], note="요령"))
+    assert seen[0].method == "POST" and seen[0].url.path == "/api/call-examples"
+    assert json.loads(seen[0].content) == {
+        "question": "국가별 접수 수",
+        "calls": [call],
+        "note": "요령",
+    }

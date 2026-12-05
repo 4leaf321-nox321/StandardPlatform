@@ -18,8 +18,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Collection, Iterator
+from collections.abc import Callable, Collection, Iterator
 from contextlib import contextmanager
+from dataclasses import dataclass
+from typing import Any
 
 #: 언제나 있는 범위. 읽기는 하나로 묶는다 — 읽기를 경로마다 쪼개면 토큰 하나를
 #: 만들 때마다 목록을 다 훑어야 하고, 그러면 사람은 전부 켜 버린다.
@@ -195,6 +197,62 @@ def is_reading(method: str, path: str) -> bool:
     if any(path == prefix.rstrip("/") for prefix in _read_only_posts):
         return True
     return any(_matches(path, pattern) for pattern in _read_only_post_patterns)
+
+
+@dataclass(frozen=True)
+class AdminOnly:
+    """토큰으로는 시스템 관리자만 하는 쓰기 하나 — `register_token_admin_only` 가 만든다."""
+
+    method: str
+    pattern: tuple[str, ...]
+    unless: Callable[[Any, tuple[str, ...]], bool] | None = None
+    """이것이 참이면 **관리자가 아니어도** 통과 — `(DB 세션, * 자리의 값들)` 을 받는다. 같은
+    경로가 종류에 따라 갈리는 자리(계획의 적용 — 정제 키트가 넣는 종류는 연다)."""
+
+    @property
+    def key(self) -> tuple[str, tuple[str, ...]]:
+        return self.method, self.pattern
+
+    def captured(self, path: str) -> tuple[str, ...]:
+        parts = path.strip("/").split("/")
+        return tuple(got for want, got in zip(self.pattern, parts, strict=True) if want == "*")
+
+
+#: **토큰으로는 시스템 관리자만** 하는 쓰기(ADR 0030 을 서버로). 범위가 「무엇을 고칠 수
+#: 있나」 라면 이것은 「되돌리기 어려운 일을 기계 속도로 해도 되나」 다 — 축이 다르다. MCP 만
+#: 막던 때는 같은 토큰으로 REST 를 바로 부르면 부서 관리자의 토큰이 자기 부서 객체를 지우고
+#: 병합하고 계획을 적용했다(2026-12-05 점검). 사람 세션에는 안 건다 — 화면에서는 그 사람의
+#: 권한 그대로다.
+_token_admin_only: list[AdminOnly] = []
+
+
+def register_token_admin_only(
+    method: str,
+    pattern: str,
+    *,
+    unless: Callable[[Any, tuple[str, ...]], bool] | None = None,
+) -> None:
+    """이 모양의 요청(`*` 는 마디 하나, 마디 수가 같아야 맞는다)은 **토큰이면 시스템
+    관리자만.**
+
+    등록은 조립 지점(`main.py`)이 한다 — 공통 틀은 도메인 경로를 모른다."""
+    rule = AdminOnly(method.upper(), tuple(pattern.strip("/").split("/")), unless)
+    same = [one for one in _token_admin_only if (one.method, one.pattern) == rule.key]
+    if not same:
+        _token_admin_only.append(rule)
+
+
+def token_admin_only(method: str, path: str) -> AdminOnly | None:
+    """이 요청이 토큰이면 시스템 관리자만 하는 것인가 — 맞는 규칙, 없으면 None."""
+    for rule in _token_admin_only:
+        if rule.method == method.upper() and _matches(path, rule.pattern):
+            return rule
+    return None
+
+
+def token_admin_only_rules() -> tuple[AdminOnly, ...]:
+    """등록된 규칙 전부 — 시험이 각 모양이 진짜 경로인지 견준다."""
+    return tuple(_token_admin_only)
 
 
 def needed_scope(path: str) -> str | None:

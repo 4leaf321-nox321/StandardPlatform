@@ -59,7 +59,7 @@ from app.modules.files import photomarks
 from app.modules.objects import system, typecounts
 from app.modules.objects.models import ObjectAlias, ObjectDocument, ObjectInstance
 from app.modules.objects.services import properties_of
-from app.modules.ontology.models import ObjectType, PropertyDef
+from app.modules.ontology.models import ObjectType, PropertyDef, ViewRestriction
 from app.modules.semantic.models import ObjectEmbedding, SemanticMark, SemanticTarget
 from app.shared import audit, embedding, rerank, vectors
 from app.shared.errors import AppError, code
@@ -111,6 +111,22 @@ RATE_MIN_PIECES = 100
 
 # --- 어느 타입 · 어느 칸
 # --------------------------------------------------------------------------
+
+
+def readable_defs(db: Session, type_id: uuid.UUID) -> list[PropertyDef]:
+    """뜻의 자리를 지을 때 읽는 칸 — **칸 규칙(열람 제한, ADR 0112)이 하나라도 걸린 칸은
+    누구에게나 뺀다.** 뜻의 자리는 모두가 함께 쓰는 색인이라, 들어 있으면 그 값을 묻는 질문으로
+    객체를 고르는 길이 열린다(못 보는 사람도). 리랭커가 읽는 글(`piece_texts`)도 같은 칸으로
+    짓는다."""
+    hidden = set(
+        db.scalars(
+            select(ViewRestriction.key).where(
+                ViewRestriction.type_id == type_id, ViewRestriction.kind == "field"
+            )
+        )
+    )
+    defs = properties_of(db, type_id)
+    return [one for one in defs if one.key not in hidden] if hidden else defs
 
 
 def why_not(object_type: ObjectType) -> str | None:
@@ -518,7 +534,7 @@ def run_sync(
     )
     progress("뜻 계산", 0, total)
     for type_id, object_type in types.items():
-        defs = properties_of(db, type_id)
+        defs = readable_defs(db, type_id)
         fields = chosen[type_id]
         broken = _fields_gone(defs, fields)
         if broken:
@@ -611,7 +627,7 @@ def piece_texts(
         object_type = db.get(ObjectType, type_id)
         if object_type is None:
             continue
-        defs = properties_of(db, type_id)
+        defs = readable_defs(db, type_id)
         fields = chosen.get(type_id)
         labels, names, bodies = _piece_inputs(db, defs, fields, mine)
         for row in mine:

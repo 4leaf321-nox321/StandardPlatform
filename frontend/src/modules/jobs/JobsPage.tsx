@@ -18,6 +18,7 @@ import type { Job, JobBulkResult, JobStatus } from '@/modules/jobs/api'
 import {
   GcConfirmText,
   GcResultView,
+  MigrationJobView,
   MovePlanView,
   RenamePlanView,
   ResultFields,
@@ -26,6 +27,8 @@ import {
   gcPlanOf,
   isGcResult,
   isImportCounts,
+  isMigrationJob,
+  migrationLine,
   moveLine,
   moveOf,
   renameLine,
@@ -129,6 +132,9 @@ function Outcome({ job }: { job: Job }) {
   if (move) return <span className="text-muted-foreground text-xs">{moveLine(move)}</span>
   const rename = renameOf(job.result)
   if (rename) return <span className="text-muted-foreground text-xs">{renameLine(rename)}</span>
+  // 데이터 이관 — 셈이 절마다 겹쳐 있어(`counts.objects.create`) 아래 한 줄로는 안 읽힌다.
+  const migration = migrationLine(job)
+  if (migration) return <span className="text-muted-foreground text-xs">{migration}</span>
   const counts = (job.result as { counts?: Record<string, number>; applied?: boolean } | null)
     ?.counts
   if (!counts || typeof counts !== 'object') return null
@@ -403,8 +409,20 @@ function Detail({
   const rename = renameOf(job.result)
   // 고아 첨부 파일 정리 — 무엇을 삭제하나 · 다른 DB 의 저장소일 수 있다는 경고.
   const gc = isGcResult(job)
+  // 데이터 이관 — 요약과 그 화면으로 가는 링크만(계획의 적용은 그 화면에서, ADR 0104).
+  const migration = isMigrationJob(job)
   const known =
-    plan || batches || graves || retype || photos || reassign || review || move || rename || gc
+    plan ||
+    batches ||
+    graves ||
+    retype ||
+    photos ||
+    reassign ||
+    review ||
+    move ||
+    rename ||
+    gc ||
+    migration
   // **모르는 모양도 값은 적는다** — 「남길 결과가 없는 작업입니다」 는 정말 남긴 것이 없을 때만.
   const unknown = !known && !job.error
   const fields =
@@ -428,6 +446,7 @@ function Detail({
       {move && <MovePlanView move={move} coreAccepted={coreAccepted(job)} />}
       {rename && <RenamePlanView rename={rename} coreAccepted={coreAccepted(job)} />}
       {gc && <GcResultView job={job} />}
+      {migration && <MigrationJobView job={job} />}
       {batches && (
         <table className="text-xs">
           <tbody>

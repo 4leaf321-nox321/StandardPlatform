@@ -290,6 +290,13 @@ def work_write(work: str, path: str, content: str) -> str:
             raise Stop(f"{relative}: JSON 이 아닙니다 ({failure})") from None
     target.parent.mkdir(parents=True, exist_ok=True)
     target.write_text(content if content.endswith("\n") else content + "\n", encoding="utf-8")
+    if re.match(r"^runs/[^/]+/(objects|relations)/", relative):
+        # 행이 가리키는 원천의 **지금 지문**을 실행에 적어 둔다(ADR 0110) — 그 뒤 원천이 새
+        # 판으로 바뀌면 검사 · 작업 상태가 안다.
+        body = json.loads(content)
+        rows = body.get("rows") if isinstance(body, dict) else None
+        if isinstance(rows, list):
+            pipeline.remember_sources(target.parent.parent, rows)
     return f"썼습니다: {relative}"
 
 

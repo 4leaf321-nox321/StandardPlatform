@@ -133,18 +133,17 @@ export function PropertyEditDialog({
             ? '문서 속성은 본문이 문서 표에 있어 종류를 변경하지 않습니다.'
             : '파일 속성은 값이 첨부라 종류를 변경하지 않습니다.'
           : null
-  /** 키 변경을 못 하는 까닭(ADR 0093) — 공통 속성 · 원천 잠금 · 문서 · 파일, 인터페이스 쪽. */
+  /** 키 변경을 못 하는 까닭(ADR 0093) — 공통 속성 · 원천 잠금 · 문서 · 파일. 인터페이스 쪽은
+   *  구현 타입 전부의 속성 · 저장값이 함께 바뀐다(ADR 0108). */
   const renameBlocked: string | null = !property
     ? null
-    : isInterface
-      ? '공통 속성의 키는 지금은 변경하지 않습니다 — 구현 타입 전부의 저장값이 함께 바뀌어야 합니다.'
-      : locked
-        ? `인터페이스 ${boundTo} 의 공통 속성이라 키를 여기서 변경하지 않습니다.`
-        : owner.row.managed_by
-          ? `${owner.row.managed_by} 가 관리하는 정의라 여기서 변경하지 않습니다.`
-          : property.data_type === 'document' || property.data_type === 'file'
-            ? '문서 · 파일 속성의 키는 첨부 · 판 표가 쥐고 있어 변경하지 않습니다.'
-            : null
+    : locked
+      ? `인터페이스 ${boundTo} 의 공통 속성이라 키는 인터페이스에서 변경합니다.`
+      : owner.row.managed_by
+        ? `${owner.row.managed_by} 가 관리하는 정의라 여기서 변경하지 않습니다.`
+        : property.data_type === 'document' || property.data_type === 'file'
+          ? '문서 · 파일 속성의 키는 첨부 · 판 표가 쥐고 있어 변경하지 않습니다.'
+          : null
 
   const [key, setKey] = useState(property?.key ?? '')
   const [label, setLabel] = useState(property?.label ?? '')
@@ -746,7 +745,7 @@ export function PropertyEditDialog({
 
       {renaming && property && (
         <RenameDialog
-          kind="property"
+          kind={isInterface ? 'interface_property' : 'property'}
           slug={owner.row.slug}
           propertyKey={property.key}
           label={`${owner.row.label} · ${property.label}`}

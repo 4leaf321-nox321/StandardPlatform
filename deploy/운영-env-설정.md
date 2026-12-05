@@ -295,6 +295,7 @@ Claude 에서 목록 하나를 물어 답의 `url` 이 그 값으로 시작하�
 | `MCP_PORT` | MCP 유닛 · 설치 기록 | 앱 +2 | 보통 안 준다 | 다른 설치의 앱 · MCP 포트와 겹치면 deploy 가 멈춘다 |
 | `MCP_ALLOWED_HOSTS` | MCP 유닛 | 빈 값(바깥에 열면 검사 끔 · `127.0.0.1` 이면 localhost 만) | 받을 `Host`(쉼표). 포트 없이 적은 호스트는 포트가 붙어 와도 받고, 그 호스트의 Origin(`http(s)://<호스트>`)도 받는다. localhost 는 늘 받는다. 포털 뒤면 `<포털 호스트>,<A>:<MCP 포트>,<B>:<MCP 포트>` — 포털 nginx 의 `<id>-mcp` 라우트가 중계 없이 닿는다. 이중화 `LB_MODE=local` 은 저절로 채운다 | 적었는데 게이트웨이 · nginx 가 넘기는 Host 가 없으면 **421**, 그 밖의 Origin 은 **403** |
 | `MCP_ALLOWED_ORIGINS` | MCP 유닛 | 빈 값 | 받을 Host 밖의 Origin(`https://<호스트>`, 쉼표) — 보통 안 적는다 | — |
+| `MCP_TRUST_PROXY` | MCP 유닛 드롭인 — `sudo systemctl edit <slug>-mcp` 에 `[Service]` · `Environment=MCP_TRUST_PROXY=1`(갱신이 유닛을 다시 써도 남는다) | 빈 값(끔) | `1` 이면 사진 업로드 안내(curl 줄)의 주소를 `X-Forwarded-Host` 로 짓는다. **`Host` 를 바꿔 넘기는 프록시 뒤에서만** 켠다 — 끄면 들어온 `Host`(호스트 이름[:포트] 모양만)를 쓰고, 그 모양이 아니면 curl 을 주지 않고 `MCP_PUBLIC_URL` 을 적으라고 말한다. 백엔드의 `TRUST_PROXY` 와 따로다(MCP 프로세스는 그것을 못 읽는다). `MCP_PUBLIC_URL` 을 적었으면 그것이 먼저라 필요 없다(ADR 0105) | 켰는데 프록시가 아니면 아무나 `X-Forwarded-Host` 로 업로드 안내의 주소를 남의 호스트로 바꾼다 |
 | `MCP_API_BASE` | MCP 유닛(`PLATFORM_API_BASE`) | `http://127.0.0.1:<포트>` | MCP 가 부르는 백엔드. **기억되므로 앱 포트를 바꾸면 함께 준다**(3.10) | 옛 포트를 부르면 모든 도구가 연결 실패 |
 | `MCP_ENABLED` | (기억 안 됨) | `1` | `0` 이면 그 update 에서 MCP 를 건너뛴다 | 다음 update 가 다시 깐다(3.15) |
 
@@ -333,6 +334,7 @@ Claude 에서 목록 하나를 물어 답의 `url` 이 그 값으로 시작하�
 | `JOB_PHOTOS_MAX_BYTES` | 2GB | 사진 zip. 올리면 이중화 nginx 의 사진 zip 경로(2100m)도 | nginx 413 | `config.py` · README 5b-2 |
 | `JOB_FILE_INLINE_MAX_BYTES` | 32MB | 넘는 작업 파일은 DB 가 아니라 `FILESTORE_DIR/_jobs/`. 공용 폴더 없는 두 대는 `JOB_PHOTOS_MAX_BYTES` 이상으로 | 두 서버의 `FILESTORE_DIR` 이 다르면 `JOBS-0030` | `config.py` |
 | `JOB_OUTPUT_MAX_BYTES` | 512MB | 내보내기 결과 — 만드는 동안 메모리에 든다 | — | `config.py` |
+| `JOB_MIGRATION_MAX_BYTES` | 10GB | 데이터 이관 꾸러미(ADR 0104) — 내보내기 결과 · 가져오기 업로드. 디스크에 흘려 쓰므로 작업 폴더를 지키는 값. 넘으면 서버에서 `scripts/migration.py` | 이중화 nginx 는 그 경로도 512m — 큰 꾸러미는 스크립트로 | `config.py` |
 | `FILESTORE_GC_HOURS` | 24 | 고아 첨부 정리 주기(0 이면 끔) | 지운 파일은 되살릴 수 없다 | `config.py` |
 
 ### 2.10 보는 범위 (ADR 0034)
@@ -353,8 +355,8 @@ Claude 에서 목록 하나를 물어 답의 `url` 이 그 값으로 시작하�
 
 | 묶음 | 키 = 기본 | 바꿀 때 |
 | --- | --- | --- |
-| 작업 · 워커 | `JOB_FILE_TTL_DAYS=7` · `JOB_TTL_DAYS=30` · `JOB_NOTIFY_AFTER_SECONDS=20` · `JOB_MAX_ROWS=100000` · `BUNDLE_EXPORT_MAX_ROWS=500000` · `WORKER_POLL_SECONDS=2.0` · `WORKER_STALE_SECONDS=300` · `WORKER_MAX_ATTEMPTS=3` | `WORKER_STALE_SECONDS` 를 짧게 잡으면 잠깐 느린 워커의 작업을 남이 뺏는다 |
-| 보관 | `LOG_RETENTION_DAYS=30` · `ACCESS_LOG_RETENTION_DAYS=365`(0 이면 안 지움) · `TOMBSTONE_TTL_DAYS=90` · `UNDO_JOURNAL_TTL_DAYS=30` · `CORE_WATERMARK_FLOOR_SECONDS=600` | 감사 기록(변경 이력)은 어느 값과도 상관없이 안 지운다 |
+| 작업 · 워커 | `JOB_FILE_TTL_DAYS=7` · `JOB_TTL_DAYS=30` · `JOB_NOTIFY_AFTER_SECONDS=20` · `JOB_MAX_ROWS=100000` · `BUNDLE_EXPORT_MAX_ROWS=500000` · `WORKER_POLL_SECONDS=2.0` · `WORKER_STALE_SECONDS=300` · `WORKER_MAX_ATTEMPTS=3` · `JOB_OVERRUN_FACTOR=1.0` | `WORKER_STALE_SECONDS` 를 짧게 잡으면 잠깐 느린 워커의 작업을 남이 뺏는다 · `JOB_OVERRUN_FACTOR` 는 「예상보다 오래 실행 중인 작업」 알림의 문턱(종류마다 — 큰 계산 12시간 · 파일 6시간 · 타이머 3시간 …)에 곱한다. 큰 설치에서 정상적으로 오래 걸려 알림이 잡음이면 2 · 3, 0 이면 안 알림(README 5b-2). 워커 · 웹의 **메모리 상한은 `.env` 가 아니라 유닛에** 있다 — 바꾸기는 `sudo systemctl edit <slug>-worker`(드롭인, README 5b-2) |
+| 보관 | `LOG_RETENTION_DAYS=30` · `ACCESS_LOG_RETENTION_DAYS=365`(0 이면 안 지움) · `NOTIFICATION_READ_RETENTION_DAYS=90` · `NOTIFICATION_UNREAD_RETENTION_DAYS=180` · `WEBHOOK_DELIVERY_OK_RETENTION_DAYS=30` · `WEBHOOK_DELIVERY_FAILED_RETENTION_DAYS=90`(넷 다 0 이면 안 지움) · `TOMBSTONE_TTL_DAYS=90` · `UNDO_JOURNAL_TTL_DAYS=30` · `CORE_WATERMARK_FLOOR_SECONDS=600` | 감사 기록(변경 이력)은 어느 값과도 상관없이 안 지운다 · 알림은 읽은 것 · 안 읽은 것을 만든 때로, 웹훅 전송 기록은 보낸 때(없으면 만든 때)로 잰다 — **보낼 것(pending)은 안 지운다**. 포기한 전송이 지워지면 홈 「보내기를 포기한 웹훅 전송」 의 수도 준다 |
 | 지표 | `METRICS_MAX_CELLS=10000000` · `METRICS_NIGHT_HOUR=2` · `METRICS_FULL_EVERY_DAYS=7` · `METRICS_INCREMENTAL_MAX_SHARE=0.2` · `METRICS_WORK_MEM=256MB` · `METRICS_MAX_READ_CELLS=20000` · `METRICS_MAX_FRAME_CELLS=200000` | 밤 시간은 백업(03:00) · 지도(04:00)와 겹치지 않게. **예시 파일의 주석 `METRICS_MAX_CELLS=2000000` 은 코드 기본(1,000만)과 다르다** — 주석을 그대로 풀면 상한이 1/5 로 준다 |
 | 읽기 안전장치 | `READ_QUERY_SECONDS=60` · `READ_WORK_MEM=64MB` · `READ_PARALLEL_WORKERS=4` · `READ_TEMP_LIMIT=5GB` · `LONG_READ_SECONDS=120` · `WHOLE_SLOTS=2` · `LIST_SLOTS=16` · `LIST_SLOTS_TOKEN=6` · `DIAGNOSE_FULL_MAX_ROWS=1000000` · `DATE_INDEX_FIELDS=`(비움) | `READ_QUERY_SECONDS` 는 **MCP 의 읽기 대기(90초)보다 짧게** — 길면 AI 는 안내 대신 끊긴 연결을 받는다. `READ_WORK_MEM` · `READ_TEMP_LIMIT` 은 비우면 서버 설정을 따른다(이 둘은 빈 값이 뜻이 있다) · `LIST_SLOTS` · `LIST_SLOTS_TOKEN` 은 목록 · 통계 · 0건 진단 · 전수 집계의 동시 개수(설치 전체, 화면과 API 토큰은 자리가 따로 — ADR 0080) — 넘으면 429 와 `Retry-After`. `DIAGNOSE_FULL_MAX_ROWS` 를 넘는 타입의 0건 진단은 다시 세지 않는 가벼운 진단(ADR 0081) · `DATE_INDEX_FIELDS` 는 지표가 아니어도 날짜 칸 색인을 세울 칸(`<타입 slug>.<칸 키>` 를 쉼표로, ADR 0084) — 그 칸의 날짜 범위 목록 · 통계가 다 훑지 않는다, 칸마다 130MB 남짓(2,000만 건)이라 자주 거는 칸만 |
 | 느린 요청 | `SLOW_REQUEST_P95_SECONDS=3` · `SLOW_REQUEST_MIN_CALLS=5` · `LARGE_RESPONSE_MB=5` | 홈 「남은 일」 이 잡음이 되면 올린다 |
@@ -614,7 +616,7 @@ conf() { if [[ -f "$INSTANCES/$1.conf" ]]; then sed -n "s|^$2=||p" "$INSTANCES/$
 on()   { [[ "${1,,}" =~ ^(1|true|yes|on|t|y)$ ]]; }
 
 check() {  # $1=.env  $2=설치 기록의 slug(직접 준 파일이면 빈 값)
-    local f="$1" want="$2" key v slug port mcp p prefix url who
+    local f="$1" want="$2" key v slug port mcp p prefix url who launch told portal
     echo "== $f${want:+  ($want)}"
     [[ -r "$f" ]] || { say 오류 "읽을 수 없다 — 운영 계정으로, 또는 sudo 로"; return 0; }
     [[ "$(head -c3 "$f" | od -An -tx1 | tr -d ' \n')" == efbbbf ]] \
@@ -638,7 +640,7 @@ check() {  # $1=.env  $2=설치 기록의 slug(직접 준 파일이면 빈 값)
     [[ -z "$want" || "$slug" == "$want" ]] || say 오류 "APP_SLUG=$slug 인데 설치 기록은 $want — slug 는 설치 뒤 못 바꾼다"
     v="$(get "$f" JWT_SECRET)"
     [[ "$v" == dev-only-insecure-secret-change-me ]] && say 오류 "JWT_SECRET 이 기본값 — 앱이 기동을 거부한다"
-    (( ${#v} >= 32 )) || say 경고 "JWT_SECRET 이 ${#v}자 — install 은 64자 남짓을 만든다"
+    (( ${#v} >= 32 )) || say 오류 "JWT_SECRET 이 ${#v}자 — 32자 미만이면 앱이 기동을 거부한다(install 은 64자 남짓을 만든다)"
     v="$(get "$f" DATABASE_URL)"
     if [[ "$v" =~ ://([^:]+):([^@]*)@([^:/]+):([0-9]+)/(.+)$ ]]; then   # backup.sh 의 정규식 그대로
         [[ "${BASH_REMATCH[5]}" == "$slug" ]] || say 경고 "DB 이름 '${BASH_REMATCH[5]}' 가 slug 와 다르다 — 남의 DB 가 아닌지"
@@ -693,9 +695,13 @@ check() {  # $1=.env  $2=설치 기록의 slug(직접 준 파일이면 빈 값)
                 say 경고 "MCP_PUBLIC_URL 의 길이 포털이 MCP 로 넘기는 ${prefix}-mcp/mcp 가 아니다: $v (비우면 그 주소를 쓴다)"
             fi
         fi
+        # 발급자(iss)는 코드에 사내 주소를 두지 않아(v0.4.76) PORTAL_ISSUER → PORTAL_LAUNCH_URL → PUBLIC_URL 의 앞부분으로 읽는다.
+        if [[ -z "$(get "$f" PORTAL_ISSUER)$(get "$f" PORTAL_LAUNCH_URL)$url" ]]; then
+            say 오류 "포털 로그인이 켜졌는데 PORTAL_ISSUER · PORTAL_LAUNCH_URL · PUBLIC_URL 이 모두 없다 — 발급자(iss)를 못 정해 포털 로그인이 전부 「확인 실패」 다. PORTAL_LAUNCH_URL=https://<포털 호스트>/launch/<id> 를 적는다"
+        fi
     fi
     v="$(get "$f" HEAX_SSO_SECRET)"
-    [[ -z "$v" || ${#v} -ge 32 ]] || say 경고 "HEAX_SSO_SECRET 이 ${#v}자 — 32자 이상(openssl rand -hex 32)"
+    [[ -z "$v" || ${#v} -ge 32 ]] || say 오류 "HEAX_SSO_SECRET 이 ${#v}자 — 적었으면 32자 이상이어야 앱이 뜬다(openssl rand -hex 32, 위임을 안 쓰면 비운다)"
     if [[ -n "$prefix" && -z "$(get "$f" PORTAL_JWKS_URL)" ]] && ! on "$(get "$f" TRUST_PROXY)"; then
         say 경고 "PUBLIC_PATH 가 있는데 TRUST_PROXY 가 꺼졌다 — 프록시 뒤가 아니면 접두어를 비운다"
     fi

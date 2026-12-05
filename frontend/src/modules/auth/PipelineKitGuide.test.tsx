@@ -26,11 +26,13 @@ vi.mock('@/shared/auth/AuthContext', () => ({ useAuth: () => ({ user: auth.user 
 
 import {
   appUrlFrom,
+  issuedNote,
   PipelineKitGuide,
   REGISTRATION,
   registrationLine,
   setupCommand,
 } from '@/modules/auth/PipelineKitGuide'
+import { shownDate } from '@/shared/lib/datetime'
 
 const KIT = {
   available: true,
@@ -76,6 +78,32 @@ describe('정제 도구 키트 안내', () => {
     expect(JSON.parse(line.slice(REGISTRATION.length + 1))).toMatchObject({ token: 'spt_new' })
     expect(issued).toHaveBeenCalled() // 아래 토큰 목록이 다시 읽힌다
     expect(screen.getByText(/복사했습니다/)).toBeInTheDocument()
+  })
+
+  it('만료는 서버가 정하고(키트 토큰) 발급하면 만료일과 폐기한 앞선 키트 토큰을 표시한다', async () => {
+    // 만료 없이(`expires_in_days: null`) 내던 때는 다시 등록할 때마다 끝나지 않는 토큰이 쌓였다.
+    const expires = '2027-06-03T00:00:00Z'
+    client.post.mockResolvedValue({
+      token: 'spt_new',
+      pat: { id: 'p1', name: 'kit', expires_at: expires },
+      replaced: 1,
+    })
+    render(<PipelineKitGuide token={null} />)
+    await userEvent.click(await screen.findByRole('button', { name: /이 PC 에 등록 정보 복사/ }))
+    await waitFor(() => expect(client.post).toHaveBeenCalled())
+    const body = client.post.mock.calls[0][1]
+    expect(body).toMatchObject({ purpose: 'pipeline_kit' })
+    expect(body).not.toHaveProperty('expires_in_days')
+    expect(
+      await screen.findByText(new RegExp(`${shownDate(expires).replace(/\./g, '\\.')} 에 만료`)),
+    ).toHaveTextContent('앞서 등록한 키트 토큰 1개를 폐기했습니다')
+    // 등록하기 전에도 다시 등록하면 앞의 것이 폐기된다고 말한다.
+    expect(screen.getAllByText(/앞서 등록한 키트 토큰은 폐기됩니다/).length).toBeGreaterThan(0)
+  })
+
+  it('만료 문구 — 폐기한 것이 없으면 만료일만, 만료가 없으면 그렇다고', () => {
+    expect(issuedNote({ expiresAt: '2027-06-03T00:00:00Z', replaced: 0 })).not.toContain('폐기')
+    expect(issuedNote({ expiresAt: null, replaced: 0 })).toBe('이 토큰은 만료가 없습니다.')
   })
 
   it('정의까지 넣는 범위는 시스템 관리자만 고를 수 있다', async () => {

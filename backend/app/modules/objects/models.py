@@ -1028,3 +1028,48 @@ class SearchMiss(Base):
     """셈한 때 — 비면 아직 안 셈했다(화면이 시간 안에서 그 자리에서 센다)."""
     suggest_note: Mapped[str] = mapped_column(String(300), default="", server_default="")
     """셈할 때 제안을 못 낸 까닭 — 「기록 타입」 · 「객체가 많아 건너뜀」."""
+
+
+class IdempotencyKey(Base):
+    """**같은 요청을 두 번 보내도 한 번만 한다** — 멱등 키(ADR 0107).
+
+    AI · 스크립트가 객체를 만들고 시간이 다 돼 답을 못 받으면 같은 것을 다시 보낸다.
+    식별자가 있는 타입은 두 번째가 409 로 막히지만(`keylock`), **식별자가 없는 기록 타입**
+    (「12월 5일 시험 기록」)은 막을 것이 없어 같은 기록이 둘 생겼다. 요청에
+    `Idempotency-Key` 를 붙이면 그 사람 · 그 일(`scope`) · 그 키로 무엇을 만들었는지 여기
+    남겨, 같은 키로 다시 오면 새로 만들지 않고 처음 것을 돌려준다.
+
+    - `request_digest` — 보낸 내용의 지문. 같은 키로 **다른 내용**을 보내면 거절한다(키를 잘못
+      다시 쓴 것 — 조용히 처음 것을 돌려주면 보낸 쪽은 새것이 생긴 줄 안다).
+    - 24시간만 둔다(`idempotency.KEEP_HOURS`) — 워커의 정리가 지운다. 다시 보내기는 몇 분 안의
+      일이고, 더 두면 표만 자란다.
+    - 만든 객체를 영구 삭제하면(타입 지우기) 함께 지워진다(CASCADE).
+    """
+
+    __tablename__ = "idempotency_keys"
+    __table_args__ = (
+        UniqueConstraint("user_id", "scope", "key", name="uq_idempotency_keys_user_scope_key"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), nullable=False
+    )
+    scope: Mapped[str] = mapped_column(String(80), nullable=False)
+    """무슨 일인가 — `object.create:<타입 id>`. 타입 slug 가 아니라 id 다: 이름을 바꿔도 같은
+    타입의 다시 보내기다."""
+    key: Mapped[str] = mapped_column(String(200), nullable=False)
+    request_digest: Mapped[str] = mapped_column(String(64), nullable=False)
+    object_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("objects.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+    """색인이 있다 — 타입을 영구 삭제하면 객체마다 CASCADE 가 이 표를 찾는다. 색인이 없으면
+    줄마다 표를 통째로 훑는다(키를 많이 쓰는 날 200만 건 타입을 지우면 멈춘다)."""
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False, index=True
+    )

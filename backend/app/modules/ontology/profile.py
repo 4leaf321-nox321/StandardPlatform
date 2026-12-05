@@ -9,12 +9,16 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.modules.accounts.models import User
 from app.modules.objects import typecounts
+from app.modules.objects.models import ObjectInstance
 from app.modules.ontology.models import ObjectType
+from app.shared import viewlimits
 from app.shared.extensions import ProfileFact, count_text
+from app.shared.permissions import visible_owner_clause
 
 #: 한 줄에 늘어놓는 타입 수 — 그 밖은 「그 밖에 N종」.
 SHOWN = 12
@@ -32,13 +36,32 @@ def _listed(rows: list[tuple[ObjectType, int]]) -> str:
     return head + (f" · 그 밖에 {rest}종" if rest > 0 else "")
 
 
-def facts(db: Session) -> list[ProfileFact]:
+def facts(db: Session, user: User | None = None) -> list[ProfileFact]:
+    """`user` 를 주면 그 사람에게 가려진 것(열람 제한, ADR 0112)을 뺀다 — 타입 규칙에 걸린
+    타입은 싣지 않고, 값 규칙에 걸린 타입은 그 자리에서 보이는 것만 센다(계수표는 전부의
+    수다)."""
     counts = _counts(db)
+    limits = viewlimits.limits_of(user)
     kinds = [
         row
         for row in db.scalars(select(ObjectType).order_by(ObjectType.sort_order))
-        if row.is_active and row.kind_class != "system"
+        if row.is_active and row.kind_class != "system" and not limits.hides_type(row.id)
     ]
+    if user is not None and limits.rows:
+        counts = dict(counts)
+        for type_id in {one.type_id for one in limits.rows}:
+            counts[type_id] = int(
+                db.scalar(
+                    select(func.count())
+                    .select_from(ObjectInstance)
+                    .where(
+                        ObjectInstance.type_id == type_id,
+                        ObjectInstance.deleted_at.is_(None),
+                        visible_owner_clause(user, ObjectInstance.owner_workspace_id),
+                    )
+                )
+                or 0
+            )
     ranked = sorted(
         ((row, int(counts.get(row.id, 0))) for row in kinds), key=lambda one: -one[1]
     )

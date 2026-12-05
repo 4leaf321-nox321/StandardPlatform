@@ -2,8 +2,8 @@
 
 경보(`alerts.py`)는 사람이 고른 분석 하나를 그 사람의 눈으로 돌려 알림으로 보낸다. 이것은
 지표마다 **되는 분석 중 「변화 · 차이」 를 보는 것**(변화점 · 새 모델 순차 검정 · 집단 비교)을
-기준 값마다 돌려, 결론을 경보와 같은 열쇠로 적고 점수로 줄 세운다. 알림은 보내지 않는다 —
-화면 · AI 가 읽는다.
+기준 값마다 돌려, 결론을 경보와 같은 열쇠로 적고 점수로 줄 세운다. 화면 · AI 가 읽고, 「알림
+받기」 를 켠 사람에게는 새로 선 것을 알린다(ADR 0109).
 
 - **언제** — 지표를 다시 센 뒤 작업(`metric_insights`)으로. 계산 안에서 돌리지 않는다.
 - **누구의 눈** — 시스템 관리자(전체). 그래서 결론은 **그 지표의 셀이 든 부서를 모두 보는
@@ -11,6 +11,8 @@
   섞여 샌다.
 - **「새로」** — (지표, 열쇠)가 유일. 처음 훑기의 것도 보인다(경보와 다르다). 이번에 다시 안
   나온 것은 「지남」.
+- **알림** — 스스로 모두에게 알리지 않는다. 그 지표에 「알림 받기」 를 켠 사람에게만 훑기 한
+  번에 한 통(새로 선 결론, `notify_watchers` — ADR 0109). 그 밖에는 화면 · AI 가 읽는다.
 - **미반영 구간 — 판정 유보** — 그 분석의 머리가 미반영 구간을 말했으면(주의 `data_gap`) 그
   말을 `detail.data_gap` 에 싣고, 그 훑기에서 **새로 선 결론은 판정 유보**다(`detail.held` ·
   `InsightOut.held`, ADR 0059 — 이미 선 결론은 돌리지 않는다): 목록은 점수와 상관없이 뒤에
@@ -35,10 +37,16 @@ from sqlalchemy.orm import Session
 from app.modules.accounts.models import User
 from app.modules.jobs import services as job_services
 from app.modules.jobs.models import Job
-from app.modules.metrics import alerts, compute, params, query
+from app.modules.metrics import access, alerts, compute, links, params, query
 from app.modules.metrics import spec as spec_module
-from app.modules.metrics.models import MetricDef, MetricInsight, MetricValue
+from app.modules.metrics.models import (
+    MetricDef,
+    MetricInsight,
+    MetricInsightWatch,
+    MetricValue,
+)
 from app.modules.metrics.recipes import changes, control, groups, series, sprt
+from app.modules.notifications import services as notifications
 from app.modules.objects.services import properties_of
 from app.modules.ontology.models import ObjectType
 from app.modules.workspaces.models import WorkspaceMember
@@ -147,6 +155,8 @@ class ScanResult:
     plans: int = 0
     found: int = 0
     new: int = 0
+    notified: int = 0
+    """알림 받기를 켠 사람 중 이번에 알림을 보낸 수(ADR 0109)."""
     failed: list[str] = field(default_factory=list)
 
 
@@ -770,16 +780,29 @@ def _last_period(db: Session, metric: MetricDef, built: spec_module.Built) -> da
     return found if isinstance(found, date) else None
 
 
-def _owners(db: Session, metric: MetricDef) -> list[str | None]:
-    run_id = metric.cells_run_id or metric.current_run_id
-    if run_id is None:
-        return []
-    found = db.scalars(
-        select(MetricValue.workspace_id)
-        .where(MetricValue.metric_id == metric.id, MetricValue.run_id == run_id)
-        .distinct()
-    )
-    return sorted((str(one) if one is not None else None for one in found), key=str)
+def _owners(
+    db: Session, metric: MetricDef, denominator: MetricDef | None = None
+) -> list[str | None]:
+    """셀이 든 부서(id 글자, 전역은 None) — **분모 지표의 셀까지.** 훑기는 전체의 눈으로 돌고
+    결론의 내용(`detail`)에 건수 · 비율이 함께 실린다 — 둘이 있으면 분모가 나온다. 분자의
+    부서만 보던 때는 `VIEW_SCOPE=department` 에서 분자가 전역 · 내 부서뿐인 비율 지표의 결론이
+    남의 부서 판매 대수(분모)를 비율로 내보였다(2026-12-05 점검)."""
+    found: set[str | None] = set()
+    for one in (metric, denominator):
+        if one is None:
+            continue
+        run_id = one.cells_run_id or one.current_run_id
+        if run_id is None:
+            continue
+        found.update(
+            str(owner) if owner is not None else None
+            for owner in db.scalars(
+                select(MetricValue.workspace_id)
+                .where(MetricValue.metric_id == one.id, MetricValue.run_id == run_id)
+                .distinct()
+            )
+        )
+    return sorted(found, key=str)
 
 
 #: 기간 하나의 대략의 날 수 — 변화점이 「두 기간 안에서」 움직였나를 날짜로 본다.
@@ -886,6 +909,7 @@ def scan(db: Session, metric_id: uuid.UUID) -> ScanResult:
         )
     }
     taken: set[str] = set()
+    fresh: list[MetricInsight] = []
     den = built.spec.denominator
     shared = (
         frozenset(one.name for one in built.dims if one.name not in den.on)
@@ -910,10 +934,12 @@ def scan(db: Session, metric_id: uuid.UUID) -> ScanResult:
             existing[found.key] = row
             if not held:
                 result.new += 1
+                fresh.append(row)
         elif not held and held_of(row):
             # 판정 유보가 풀렸다 — 결론이 선 때부터 「새로」 다.
             row.first_seen_at = now
             result.new += 1
+            fresh.append(row)
         row.kind = found.kind
         row.recipe = found.recipe
         row.values = found.values
@@ -926,9 +952,66 @@ def scan(db: Session, metric_id: uuid.UUID) -> ScanResult:
         row.last_seen_at = now
         result.found += 1
     metric.insights_scanned_at = now
-    metric.insights_owners = _owners(db, metric)
+    metric.insights_owners = _owners(db, metric, built.denominator)
+    # 볼 수 있는가는 이번 훑기의 셀 주인(`insights_owners`)으로 본다 — 그래서 그것을 적은 뒤에.
+    result.notified = notify_watchers(db, metric, fresh)
     db.commit()
     return result
+
+
+# --- 알림 받기(ADR 0109) ------------------------------------------------------------------
+
+#: 알림 본문에 싣는 결론 수 — 나머지는 「외 N건」.
+NOTICE_LINES = 5
+
+
+def notify_watchers(db: Session, metric: MetricDef, fresh: list[MetricInsight]) -> int:
+    """그 지표에 알림 받기를 켠 사람마다 **한 통** — 새로 선 결론 수와 점수 높은 줄. 보낸 수.
+
+    받는 사람은 **활성 계정이고 지금 그 지표의 결론이 보이는 사람**만 — 켤 때 보였어도 셀의
+    부서가 늘면 못 볼 수 있다. 못 보면 그 알림만 건너뛰고 알림 받기는 남긴다. 부르는 쪽이
+    커밋한다(훑기와 같은 트랜잭션)."""
+    if not fresh:
+        return 0
+    watchers = list(
+        db.scalars(
+            select(User)
+            .join(MetricInsightWatch, MetricInsightWatch.user_id == User.id)
+            .where(
+                MetricInsightWatch.metric_id == metric.id,
+                User.status == "active",
+                User.deleted_at.is_(None),
+            )
+        )
+    )
+    if not watchers:
+        return 0
+    ranked = sorted(fresh, key=lambda one: -one.score)
+    lines = [
+        f"· {KIND_LABELS.get(one.kind, one.kind)}: {one.title}"
+        for one in ranked[:NOTICE_LINES]
+    ]
+    if len(ranked) > NOTICE_LINES:
+        lines.append(f"외 {len(ranked) - NOTICE_LINES}건")
+    link = (
+        link_of(metric.slug, ranked[0])
+        if len(ranked) == 1
+        else links.href(metric.slug, [("tab", "insights")])
+    )
+    sent = 0
+    for user in watchers:
+        if metric.id not in visible_metric_ids(db, user, [metric]):
+            continue
+        notifications.notify(
+            db,
+            user_id=user.id,
+            kind=notifications.METRIC_INSIGHT,
+            title=f"눈여겨볼 것 — {metric.label}: 새로 {len(ranked)}건"[:200],
+            body="\n".join(lines),
+            link=link,
+        )
+        sent += 1
+    return sent
 
 
 # --- 작업 · 보이는 범위 ----------------------------------------------------------
@@ -955,7 +1038,9 @@ def request(db: Session, metric: MetricDef) -> Job | None:
 
 def visible_metric_ids(db: Session, user: User, metrics: list[MetricDef]) -> set[uuid.UUID]:
     """결론이 보이는 지표 — **셀이 든 부서를 모두 보는 사람에게만**(ADR 0032 결정 3). 조회가
-    전원에게 열린 설치(기본, ADR 0034)에서는 누구나다."""
+    전원에게 열린 설치(기본, ADR 0034)에서는 누구나다. 열람 제한(ADR 0112)으로 그 사람에게
+    가려진 지표는 빠진다."""
+    metrics = access.open_to(user, metrics)
     if permissions.sees_every_department(user):
         return {one.id for one in metrics}
     mine = {

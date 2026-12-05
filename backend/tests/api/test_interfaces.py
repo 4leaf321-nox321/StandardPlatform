@@ -11,6 +11,7 @@ from __future__ import annotations
 import io
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 from sqlalchemy.orm import Session
@@ -512,6 +513,41 @@ def test_인터페이스에서_고를_값_이름을_바꾸면_구현_타입_전�
         got = client.get(f"/api/objects/{kind}/{made['id']}", headers=admin.headers).json()
         assert got["object"]["properties"]["country"] == "한국"
         assert _props(client, admin, kind)["country"]["enum_options"] == ["한국", "US"]
+
+
+def test_인터페이스의_고를_값_이름_바꾸기는_정의를_한_번만_읽는다(
+    client: TestClient, admin: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """구현 타입을 고르는 자리가 **타입마다** 정의 전부(`interfaces.load`)를 다시 읽었다 — 타입
+    수의 제곱이라, 타입이 수천인 설치에서 미리 보기 · 적용이 각각 분 단위였다(형제 플랫폼 실측
+    174초). 시험 DB 는 스위트가 함께 써서 타입이 늘 여럿이다 — 몇 번 읽었는지로 본다."""
+    from app.modules.ontology import interfaces
+
+    iface = _make_interface(client, admin)
+    _add_common(client, admin, iface, **COUNTRY).raise_for_status()
+    a = _make_type(client, admin, interface_slugs=[iface])
+    _make_type(client, admin)  # 구현하지 않는 타입 — 타입이 둘 넘게 있어야 차이가 난다
+    _make_object(client, admin, a, label="A1", properties={"country": "KR"})
+
+    original = interfaces.load
+    calls: list[int] = []
+
+    def counted(db: Session) -> interfaces.Catalog:
+        calls.append(1)
+        return original(db)
+
+    monkeypatch.setattr(interfaces, "load", counted)
+    for apply in (False, True):
+        calls.clear()
+        done = client.post(
+            f"/api/ontology/interfaces/{iface}/properties/country/rename-option",
+            json={"from": "KR", "to": "한국", "apply": apply},
+            headers=admin.headers,
+        )
+        assert done.status_code == 200, done.text
+        assert done.json()["objects_with_value"] == 1
+        assert len(calls) == 1, f"정의를 {len(calls)}번 읽었다"
+    assert done.json()["applied"] is True
 
 
 def test_정의_엑셀에_인터페이스와_공통_속성이_실린다(

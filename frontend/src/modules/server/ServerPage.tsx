@@ -8,6 +8,9 @@
  *
  * 넷째 물음 **「어디가 느린가」** 는 탭으로 둔다(ADR 0026) — 기간을 묶어 세는 집계라 열 때만
  * 부른다. 홈의 「남은 일」 이 `?tab=performance` 로 바로 연다.
+ *
+ * 「AI 호출 예시」(ADR 0111)도 탭이다 — 사람이 맞다고 한 「질문 → 호출」 을 보고
+ * 삭제한다(`?tab=examples`).
  */
 
 import { useState } from 'react'
@@ -25,6 +28,7 @@ import { Button } from '@/shared/components/ui/button'
 import { useResource } from '@/shared/hooks/useResource'
 import { shownDateTime } from '@/shared/lib/datetime'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/shared/components/ui/tabs'
+import { CallExamples } from '@/modules/aiexamples/CallExamples'
 import { SemanticPanel } from '@/modules/semantic/SemanticPanel'
 import { PlatformProfile } from '@/modules/server/PlatformProfile'
 import { PortalLogin } from '@/modules/server/PortalLogin'
@@ -110,7 +114,8 @@ function Extensions() {
 
 export default function ServerPage() {
   const [params, setParams] = useSearchParams()
-  const tab = params.get('tab') === 'performance' ? 'performance' : 'status'
+  const asked = params.get('tab')
+  const tab = asked === 'performance' || asked === 'examples' ? asked : 'status'
 
   return (
     <div className="space-y-6">
@@ -122,6 +127,7 @@ export default function ServerPage() {
         <TabsList>
           <TabsTrigger value="status">상태</TabsTrigger>
           <TabsTrigger value="performance">느린 요청 · 큰 응답</TabsTrigger>
+          <TabsTrigger value="examples">AI 호출 예시</TabsTrigger>
         </TabsList>
         <TabsContent value="status" className="pt-4">
           <ServerStatusTab />
@@ -131,6 +137,9 @@ export default function ServerPage() {
             initialPeriod={periodOf(params.get('period'))}
             initialSort={sortOf(params.get('sort'))}
           />
+        </TabsContent>
+        <TabsContent value="examples" className="pt-4">
+          <CallExamples />
         </TabsContent>
       </Tabs>
     </div>

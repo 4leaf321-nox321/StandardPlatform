@@ -30,8 +30,9 @@ if config.config_file_name is not None:
 target_metadata = Base.metadata
 
 #: 앱이 실행 중에 세우고 지우는 색인 — 모델에 없으니 자동 생성이 지우자고 들지 않게 거른다
-#: (지표의 날짜 칸 색인, `app/modules/metrics/timeindex.py`).
-_RUNTIME_INDEXES = ("ix_objects_mt_",)
+#: (지표의 날짜 칸 색인 `app/modules/metrics/timeindex.py` · 유일 칸의 값 색인
+#: `app/modules/objects/uniqueindex.py`).
+_RUNTIME_INDEXES = ("ix_objects_mt_", "ix_objects_uq_")
 
 
 #: **마이그레이션이 잠금을 기다리는 상한** — 넘으면 그 마이그레이션은 실패한다(한 트랜잭션이라

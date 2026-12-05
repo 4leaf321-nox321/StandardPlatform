@@ -1000,6 +1000,7 @@ def _apply_chunk(
             blank_missing=blank_missing,
             pending=pending,
             commit=False,
+            system_feed=True,
         )
         if plan.ok:
             run.applied = True
@@ -1030,6 +1031,7 @@ def _apply_chunk(
             blank_missing=blank_missing,
             pending=pending,
             before_apply=captured.append,
+            system_feed=True,
         )
     finally:
         event.remove(db, "before_commit", ride)
@@ -1569,6 +1571,8 @@ def _sync_body(
             aliases_mode=aliases_mode,
             pending=pending,
             blank_missing=True,
+            # 원천이 보낸 것을 그대로 넣는 시스템 일 — 열람 제한의 칸 검사는 사람의 쓰기에만.
+            system_feed=True,
         )
         for piece in pieces
     ]
@@ -2117,6 +2121,7 @@ def _sync_ra(
             owner_workspace_id=owner,
             source=source_name(source),
             blank_missing=True,
+            system_feed=True,
         )
         errors.extend(plan.errors)
         for row_plan in plan.rows:
@@ -2235,6 +2240,37 @@ def _sync_ra(
     )
     db.commit()
     return SyncResult(run=run, plan_rows=applied + merged_rows, truncated=fetched.truncated)
+
+
+#: 소스의 `options` 칸 — 허브의 이름 → 이 설치의 이름(`{"kinds": {...}, "types": {...}}`).
+HUB_NAMES = "hub_names"
+
+
+def hub_named(source: DataSource, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """허브의 **지금 이름**으로 온 선 → 이 설치의 이름 — 관계 종류(`relation`)와 도착 타입
+    (`dst_type`)(ADR 0108).
+
+    허브가 관계 종류 · 타입 slug 를 바꾸면 선은 새 이름으로 온다. 코어 구독은 이 설치의 이름을
+    그대로 두고 둘의 대응을 이 소스에 적어 둔다(`subscriptions.Names.for_edges`) — 옮기지
+    않으면 이 설치에 없는 관계 종류라 그 선이 전부 거절되거나, 도착 객체를 못 찾아 기다린다.
+    출발 타입은 이 소스의 타입이라 옮길 것이 없다."""
+    raw = (source.options or {}).get(HUB_NAMES)
+    names: dict[str, Any] = raw if isinstance(raw, dict) else {}
+    found = names.get("kinds")
+    kinds: dict[str, Any] = found if isinstance(found, dict) else {}
+    found = names.get("types")
+    types: dict[str, Any] = found if isinstance(found, dict) else {}
+    if not kinds and not types:
+        return rows
+    out: list[dict[str, Any]] = []
+    for row in rows:
+        one = dict(row)
+        if str(one.get("relation") or "") in kinds:
+            one["relation"] = kinds[str(one["relation"])]
+        if str(one.get("dst_type") or "") in types:
+            one["dst_type"] = types[str(one["dst_type"])]
+        out.append(one)
+    return out
 
 
 def wants_relations(source: DataSource) -> bool:
@@ -2799,6 +2835,8 @@ def _sync_relations(
                 "선이 많아 처음부터 다시 받기를 여러 차례에 나눠 받습니다 — 마지막 쪽까지 "
                 "받은 차례에 상대에 없는 선(이 소스가 이은 것만)을 끊습니다."
             )
+    # 허브가 바꾼 관계 종류 · 타입 slug 를 이 설치의 이름으로(ADR 0108, 코어 구독이 적어 둔다).
+    got.rows = hub_named(source, got.rows)
 
     periodic = edge_rule.kinds_with_periods(db)
     sets: list[dict[str, Any]] = []
@@ -2823,7 +2861,9 @@ def _sync_relations(
     # 기다리던 것도 그 안에 다시 오므로 버린다. 한 번에 넣는 상한을 넘기지 않게 남는 자리만큼만
     # — 나머지는 계속 기다린다.
     fresh = full is not None and resume is None
-    waiting = [] if fresh else [dict(one) for one in source.relations_waiting or []]
+    # 기다리던 줄도 이 설치의 이름으로 — 이 판 전에 허브의 새 이름으로 와서 기다리던 것이 있다.
+    held_rows = [] if fresh else [dict(one) for one in source.relations_waiting or []]
+    waiting = hub_named(source, held_rows)
     # 다시 온 쌍(`sp` 는 쌍 전체가 정본이다)의 기다리던 줄은 새 줄이 대신한다.
     again = _edge_keys(rows) | _edge_keys(gone) | _edge_keys(sets)
     retry = [one for one in waiting if _edge_key(one) not in again]

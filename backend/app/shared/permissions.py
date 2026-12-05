@@ -23,12 +23,13 @@ from __future__ import annotations
 
 import uuid
 
-from sqlalchemy import ColumnElement, or_, select, true
+from sqlalchemy import ColumnElement, and_, or_, select, true
 from sqlalchemy.orm import InstrumentedAttribute, Session
 
 from app.config import get_settings
 from app.modules.accounts.models import User
 from app.modules.workspaces.models import Workspace, WorkspaceMember
+from app.shared import viewlimits
 from app.shared.errors import Forbidden, NotFound, code
 
 
@@ -92,6 +93,14 @@ def is_any_manager(db: Session, user: User) -> bool:
 # --- 부서 소유 자산 ---------------------------------------------------------
 
 
+def sees_everything(user: User) -> bool:
+    """이 사람이 **모든 객체 · 모든 칸을** 보나 — `sees_every_department` 이면서 열람 제한(ADR
+    0112)이 하나도 안 걸리는 사람. 시스템이 전부를 보고 미리 만든 것(Neo4j · SPARQL 사본, 밤
+    그래프 계산, 타입 수, 지표 칸)을 그대로 보여도 되는가가 이것이다 — 아니면 부서로 좁힌
+    설치의 사람이 가는 길(걸러서 그 자리에서 세기 · 거절)로 간다."""
+    return sees_every_department(user) and viewlimits.limits_of(user).none
+
+
 def sees_every_department(user: User) -> bool:
     """이 사람이 **모든 부서의 자료를** 보나 — 시스템 관리자, 또는 조회가 전원에게 열린
     설치(`VIEW_SCOPE=all`, 기본 — ADR 0034)."""
@@ -110,11 +119,33 @@ def visible_owner_clause(
 
     예전에는 부서마다 「멤버만」 을 켜는 칸(`restricted`)이 있었지만 그 칸을 부르는 조회가
     하나도 없어 화면의 설정이 아무 데도 안 걸렸다(2026-10-22 발견, 칸은 지웠다).
+
+    **객체 표(별칭 포함)의 소유 부서 칸이면 열람 제한(ADR 0112)의 타입 · 값 규칙도 붙인다** —
+    그 사람에게 걸리는 것만 상수로(`viewlimits`). 그래서 이 함수를 부르는 130여 곳(목록 · 검색
+    · 그래프 · 관계 · 참조 이름 · 지표 거르기 · 코어 API · 내보내기 · 알림 대상)이 고치지 않고
+    따라온다. 객체가 아닌 표(지표 칸 · 첨부)에는 붙이지 않는다.
     """
+    limits = _object_limits(user, column)
     if sees_every_department(user):
-        return true()
+        return true() if limits is None else limits
     mine = select(WorkspaceMember.workspace_id).where(WorkspaceMember.user_id == user.id)
-    return or_(column.is_(None), column.in_(mine))
+    owner = or_(column.is_(None), column.in_(mine))
+    return owner if limits is None else and_(owner, limits)
+
+
+def _object_limits(
+    user: User, column: InstrumentedAttribute[uuid.UUID | None]
+) -> ColumnElement[bool] | None:
+    """그 칸이 객체 표(또는 그 별칭)의 것이면 그 사람의 타입 · 값 규칙 조건, 아니면 None."""
+    if user.is_system_admin:
+        return None
+    from app.modules.objects.models import ObjectInstance
+
+    parent = getattr(column, "parent", None)
+    mapper = getattr(parent, "mapper", None)
+    if mapper is None or mapper.class_ is not ObjectInstance:
+        return None
+    return viewlimits.limits_of(user).object_clause(getattr(parent, "entity", ObjectInstance))
 
 
 def editable_owner_clause(

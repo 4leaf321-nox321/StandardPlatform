@@ -348,17 +348,30 @@ def user_out(db: Session, user: User) -> UserOut:
 # --- PAT ---------------------------------------------------------------------
 
 
+#: 정제 도구 키트의 「이 PC 에 등록 정보 복사」 로 내는 토큰(`PatCreateRequest.purpose`).
+PIPELINE_KIT = "pipeline_kit"
+#: 키트 토큰의 수명 — 만료를 비워 보내도 이만큼(2026-12-05 결정). 키트는 사람의 PC 에 남아
+#: 오래 쓰이고, 만료가 없으면 PC 를 바꾸거나 사람이 떠난 뒤에도 그 토큰이 산다.
+KIT_TOKEN_DAYS = 180
+
+
 def create_pat(
     db: Session,
     user: User,
     name: str,
     expires_in_days: int | None,
     granted_scopes: list[str] | None = None,
-) -> tuple[str, PatOut]:
-    """개인 토큰을 발급한다.
+    *,
+    purpose: str | None = None,
+) -> tuple[str, PatOut, int]:
+    """개인 토큰을 발급한다 — (평문, 토큰, 이번에 폐기한 앞선 키트 토큰 수).
 
     **범위를 안 주면 읽기뿐이다.** 기본값이 전권이면 「일단 만들고 나중에 좁히자」 가
     되고, 나중은 오지 않는다.
+
+    **키트의 토큰**(`purpose="pipeline_kit"`)은 만료를 비워도 180일이고, 그 사람의 앞선 키트
+    토큰(같은 이름, 아직 폐기 안 함)을 같은 트랜잭션에서 폐기한다 — 다시 등록할 때마다 만료
+    없는 토큰이 하나씩 쌓였다. 게이트웨이 위임 토큰은 이름이 같아도 건드리지 않는다.
     """
     granted = list(dict.fromkeys(granted_scopes or [scopes.READ]))
     known = scopes.known_scopes(server_services.enabled_names(db))
@@ -382,6 +395,22 @@ def create_pat(
             details={"known": list(known)},
         )
 
+    replaced: list[PersonalAccessToken] = []
+    if purpose == PIPELINE_KIT:
+        expires_in_days = expires_in_days or KIT_TOKEN_DAYS
+        replaced = list(
+            db.scalars(
+                select(PersonalAccessToken).where(
+                    PersonalAccessToken.user_id == user.id,
+                    PersonalAccessToken.name == name,
+                    PersonalAccessToken.revoked_at.is_(None),
+                    PersonalAccessToken.delegated_client.is_(None),
+                )
+            ).all()
+        )
+        for old in replaced:
+            old.revoked_at = _now()
+
     raw, prefix, token_hash = security.new_pat()
     pat = PersonalAccessToken(
         user_id=user.id,
@@ -394,7 +423,7 @@ def create_pat(
     db.add(pat)
     db.commit()
     db.refresh(pat)
-    return raw, PatOut.model_validate(pat)
+    return raw, PatOut.model_validate(pat), len(replaced)
 
 
 def list_pats(db: Session, user: User) -> list[PatOut]:

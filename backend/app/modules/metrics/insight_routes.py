@@ -1,7 +1,8 @@
 """눈여겨볼 것의 창구(ADR 0032) — `/api/insights`.
 
 읽기는 누구나(보이는 지표의 것만 — `insights.visible_metric_ids`), 「그만 보기」 · 지표마다
-끄기 · 지금 훑기는 시스템 관리자만. 개인 토큰은 `ontology:write` 로 처리한다(`app/main.py` —
+끄기 · 지금 훑기는 시스템 관리자만. 알림 받기(ADR 0109)는 그 지표의 결론이 보이는 사람이 자기
+것만 켜고 끈다. 개인 토큰은 `ontology:write` 로 처리한다(`app/main.py` —
 처음에는 범위 표에 없어 읽기만 됐다, 2026-10-25 ADR 0032 에서 바꿈). 범위가 있어도 사람의
 권한이 그대로 막는다.
 """
@@ -13,12 +14,13 @@ from datetime import UTC, datetime, timedelta
 
 from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.modules.accounts.models import User
 from app.modules.metrics import alerts, insights
-from app.modules.metrics.models import MetricDef, MetricInsight
+from app.modules.metrics.models import MetricDef, MetricInsight, MetricInsightWatch
 from app.modules.metrics.schemas import (
     InsightDismissIn,
     InsightOut,
@@ -27,9 +29,12 @@ from app.modules.metrics.schemas import (
     InsightSettingIn,
     InsightSettingOut,
     InsightsOut,
+    InsightWatchedOut,
+    InsightWatchIn,
+    InsightWatchOut,
 )
 from app.shared.auth import current_user, require_system_admin
-from app.shared.errors import NotFound, code
+from app.shared.errors import Forbidden, NotFound, code
 
 router = APIRouter(prefix="/insights", tags=["insights"])
 
@@ -183,3 +188,75 @@ def set_metric(
     metric.insights_off = payload.off
     db.commit()
     return InsightSettingOut(slug=metric.slug, off=metric.insights_off)
+
+
+# --- 알림 받기(ADR 0109) ------------------------------------------------------------------
+
+
+@router.get("/watching", response_model=list[InsightWatchedOut])
+def watching(
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> list[InsightWatchedOut]:
+    """내가 알림 받는 지표 — 켠 차례. `visible=false` 면 지금은 그 지표의 결론을 볼 수 없어
+    알림이 가지 않는다(켜 둔 것은 남는다)."""
+    rows = list(
+        db.execute(
+            select(MetricInsightWatch.created_at, MetricDef)
+            .join(MetricDef, MetricDef.id == MetricInsightWatch.metric_id)
+            .where(MetricInsightWatch.user_id == user.id)
+            .order_by(MetricInsightWatch.created_at, MetricDef.slug)
+        )
+    )
+    visible = insights.visible_metric_ids(db, user, [metric for _, metric in rows])
+    return [
+        InsightWatchedOut(
+            slug=metric.slug,
+            label=metric.label,
+            since=since,
+            visible=metric.id in visible,
+            insights_off=metric.insights_off,
+            is_active=metric.is_active,
+        )
+        for since, metric in rows
+    ]
+
+
+@router.put("/metrics/{slug}/watch", response_model=InsightWatchOut)
+def set_watch(
+    slug: str,
+    payload: InsightWatchIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> InsightWatchOut:
+    """이 지표에 새 눈여겨볼 것이 서면 알려 달라(또는 그만) — 훑기 한 번에 한 통.
+
+    **그 지표의 결론이 보이는 사람만 켠다** — 켜 놓고 아무것도 안 오면 왜인지 모른다. 끄기는
+    언제나 된다(못 보게 된 지표의 알림 받기를 치울 수 있어야 한다)."""
+    metric = db.scalar(select(MetricDef).where(MetricDef.slug == slug))
+    if metric is None or (payload.on and not metric.is_active):
+        raise NotFound(
+            code("METRICS", 94), f"알림을 받을 지표가 없습니다(없거나 비활성): {slug}"
+        )
+    row = db.scalar(
+        select(MetricInsightWatch).where(
+            MetricInsightWatch.metric_id == metric.id, MetricInsightWatch.user_id == user.id
+        )
+    )
+    if payload.on and row is None:
+        if metric.id not in insights.visible_metric_ids(db, user, [metric]):
+            raise Forbidden(
+                code("METRICS", 93),
+                f"「{metric.label}」 의 눈여겨볼 것은 그 지표의 셀이 든 부서를 모두 보는 "
+                "사람에게만 보여 알림을 받을 수 없습니다.",
+            )
+        # 두 번 눌러 겹쳐 와도 한 줄 — 유일 제약에 걸려 500 이 나지 않게.
+        db.execute(
+            pg_insert(MetricInsightWatch)
+            .values(id=uuid.uuid4(), metric_id=metric.id, user_id=user.id)
+            .on_conflict_do_nothing(constraint="uq_metric_insight_watches_pair")
+        )
+    elif not payload.on and row is not None:
+        db.delete(row)
+    db.commit()
+    return InsightWatchOut(slug=metric.slug, watching=payload.on)

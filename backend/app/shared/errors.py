@@ -17,9 +17,11 @@ import logging
 from collections.abc import Sequence
 from typing import Any
 
+import psycopg
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse, PlainTextResponse, Response
+from sqlalchemy.exc import DataError as DbDataError
 from sqlalchemy.exc import OperationalError
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 from starlette.exceptions import HTTPException as StarletteHTTPException
@@ -68,6 +70,40 @@ _MAX_VALIDATION_ITEMS = 3
 RETRY_AFTER_BUSY = 5
 #: 읽기 자리(`readguard.Slots`)가 다 찼을 때의 429 — 자리는 몇 초 기다리고도 비지 않은 것이다.
 RETRY_AFTER_SLOTS = 3
+
+
+#: NUL 을 못 담아 거절했을 때의 말 — 칸을 아는 자리(객체의 이름 · 설명 · 속성 · 문서 본문)는
+#: 받는 자리에서 칸 이름과 함께 먼저 거절한다(`objects.services.require_no_nul`).
+NUL_MESSAGE = (
+    "보낸 글자에 보이지 않는 NUL 문자(\\x00)가 섞여 있어 처리할 수 없습니다 — DB 가 담지 "
+    "못하는 글자입니다. 그 문자를 삭제하고 다시 보내 주세요(파일 · 복사한 글에 섞여 오곤 "
+    "합니다)."
+)
+
+
+def nul_refused(exc: BaseException) -> bool:
+    """드라이버 · DB 가 **NUL(`\\x00`) 때문에** 거절했나 — 그것만 가려낸다.
+
+    - 글자 칸(text · 검색어 · COPY): psycopg 가 보내기 전에 `psycopg.DataError`
+      「PostgreSQL text fields cannot contain NUL (0x00) bytes」 를 낸다(SQLSTATE 없음).
+    - JSONB 칸: DB 가 22P05(untranslatable_character)에 「\\u0000 cannot be converted to
+      text」 를 단다. 22P05 는 다른 인코딩 변환에도 나므로 그 말까지 본다.
+    - 22021(character_not_in_repertoire)의 「0x00」 — 문자열 상수 · 변환으로 들어온 NUL.
+    """
+    orig = getattr(exc, "orig", None) or exc
+    if not isinstance(orig, psycopg.DataError):
+        return False
+    sqlstate = getattr(orig, "sqlstate", None)
+    said = str(orig)
+    diag = getattr(orig, "diag", None)
+    detail = (getattr(diag, "message_detail", None) or "") if diag is not None else ""
+    if sqlstate is None:
+        return "NUL (0x00)" in said
+    if sqlstate == "22P05":
+        return "\\u0000" in detail or "\\u0000" in said
+    if sqlstate == "22021":
+        return "0x00" in said
+    return False
 
 
 def describe_validation(errors: Sequence[Any]) -> str:
@@ -348,6 +384,29 @@ def register_error_handlers(app: FastAPI) -> None:
                 "Retry-After": str(RETRY_AFTER_BUSY),
             },
         )
+
+    async def _db_data(request: Request, exc: Exception) -> JSONResponse:
+        """**NUL(`\\x00`)이 든 입력**은 보낸 쪽이 고칠 일이다 — 422.
+
+        DB 가 못 담는 글자라 드라이버 · DB 가 거절하는데, 그대로 두면 500 「서버 오류」 라
+        사람은 고장으로 읽고 AI 는 같은 것을 다시 보낸다(2026-12-05 점검 — 객체 이름 · 속성 ·
+        문서 본문 · 검색어 `?q=%00` · 행으로 넣기). 칸을 아는 자리는 받는 자리에서 먼저
+        거절하고, 여기는 그 밖의 자리(검색어 · 게시판 · 정의 …)를 같은 말로 받는다. 다른
+        데이터 오류는 지금까지처럼 500 이다."""
+        if not nul_refused(exc):
+            return await _unhandled(request, exc)
+        logger.warning(
+            "%s %s -> 422 NUL 문자가 든 입력: %s", request.method, request.url.path, exc
+        )
+        return JSONResponse(
+            status_code=422,
+            content=_body(code("COMMON", 422), NUL_MESSAGE, {"reason": "nul"}),
+            headers={REQUEST_ID_HEADER: get_request_id()},
+        )
+
+    # SQLAlchemy 가 싼 것과, COPY 처럼 드라이버를 바로 부른 자리의 맨 오류 둘 다.
+    app.add_exception_handler(DbDataError, _db_data)
+    app.add_exception_handler(psycopg.DataError, _db_data)
 
     @app.exception_handler(OperationalError)
     async def _db_operational(request: Request, exc: OperationalError) -> JSONResponse:

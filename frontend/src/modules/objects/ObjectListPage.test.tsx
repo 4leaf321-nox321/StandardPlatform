@@ -355,6 +355,60 @@ describe('타입 목록', () => {
     // 파일 속성이 있는 타입에서만 선다.
     expect(screen.getByRole('button', { name: /사진 일괄 업로드/ })).toBeInTheDocument()
   })
+
+  it('볼 수 없는 칸(열람 제한, ADR 0112)의 열은 빈 칸이 아니라 「(볼 수 없음)」 이다', async () => {
+    const text = (key: string, label: string) => ({
+      key,
+      label,
+      data_type: 'number',
+      required: false,
+      multi: false,
+    })
+    ontologyApi.schema.mockResolvedValue({
+      types: [
+        {
+          ...TYPE,
+          properties: [text('price', '단가'), text('weight', '무게')],
+          list_view: { columns: ['label', 'properties.price', 'properties.weight'] },
+        },
+      ],
+      interfaces: [],
+    })
+    objectApi.list.mockResolvedValue({
+      items: [
+        {
+          id: 'o1',
+          type_slug: 'part',
+          key: null,
+          label: '볼트',
+          description: '',
+          properties: {},
+          hidden_properties: ['price'],
+          ref_labels: {},
+          status: 'active',
+          owner_workspace_slug: null,
+          owner_workspace_name: null,
+          valid_from_year: null,
+          valid_to_year: null,
+          created_at: '2026-10-08T00:00:00Z',
+          updated_at: '2026-10-08T00:00:00Z',
+        },
+      ],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    })
+    const { default: ObjectListPage } = await import('@/modules/objects/ObjectListPage')
+    render(
+      <MemoryRouter initialEntries={['/o/part']}>
+        <Routes>
+          <Route path="/o/:typeSlug" element={<ObjectListPage />} />
+        </Routes>
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('볼트')).toBeInTheDocument()
+    expect(screen.getAllByText('(볼 수 없음)')).toHaveLength(1)
+  })
 })
 
 describe('기준일(ADR 0039)', () => {

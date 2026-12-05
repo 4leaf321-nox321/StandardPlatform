@@ -225,3 +225,29 @@ def test_부서_관리자는_여럿을_전역으로_못_옮긴다(
     # 시스템 관리자는 된다.
     done = _edit(client, admin, part, ids=ids, field="workspace", value="", apply=True).json()
     assert done["applied"] is True and done["counts"]["change"] == 2, done
+
+
+def test_되돌리기를_적용할_때는_줄을_읽기_전에_타입을_혼자_쓰기로_잡는다(
+    client: TestClient, admin: Signed, monkeypatch: Any
+) -> None:
+    """되돌리기도 유일 칸 값 · 부서를 그때 값으로 다시 쓴다 — 안 잡으면 되살리는 값과 함께 온
+    만들기가 둘 다 「없다」 를 보고 같은 값이 둘 생긴다(2026-12-06 검토). 계획만 볼 때는 안
+    잡는다."""
+    from app.modules.objects import keylock
+
+    part, ids = _three(client, admin)
+    done = _edit(
+        client, admin, part, ids=ids, field="properties.grade", value="B", apply=True
+    ).json()
+    held: list[str] = []
+    real = keylock.hold_type
+
+    def recording(db: Any, object_type: Any, defs: Any = None) -> None:
+        held.append(object_type.slug)
+        real(db, object_type, defs)
+
+    monkeypatch.setattr(keylock, "hold_type", recording)
+    assert _undo(client, admin, part, done["batch_id"]).status_code == 200
+    assert held == []
+    assert _undo(client, admin, part, done["batch_id"], apply=True).json()["applied"] is True
+    assert held == [part]

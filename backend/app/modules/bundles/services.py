@@ -33,10 +33,10 @@ from sqlalchemy.orm import Session
 
 from app.database import engine
 from app.modules.accounts.models import User
-from app.modules.bundles import journal
+from app.modules.bundles import evidence, journal
 from app.modules.bundles import tombstones as graves
 from app.modules.bundles.schemas import BatchOut, BundleIn, BundleOut, DocumentPlanOut
-from app.modules.objects import access, bulk
+from app.modules.objects import access, bulk, keylock
 from app.modules.objects import documents as object_documents
 from app.modules.objects.models import ObjectDocument, ObjectInstance
 from app.modules.objects.schemas import ImportPlanOut as RowsPlanOut
@@ -284,6 +284,17 @@ def _stages(
             "허브의 것을 고칠 수 있는 길이라서다."
         )
         return
+    if bundle.apply:
+        # **넣을 타입을 처음에 한꺼번에, 번호 차례로 잡는다**(`keylock.hold_types`). 묶음은
+        # 바깥 트랜잭션 하나라 타입마다 잡은 잠금이 끝까지 간다 — 묶음의 차례대로 잡으면 반대
+        # 차례로 잡는 옮기기 · 다른 묶음과 서로 기다렸고, 정의 단계의 종류 변경이 줄을 먼저
+        # 잠근 뒤 객체 단계가 타입을 기다려 그 줄을 기다리는 고치기와 엇갈렸다(2026-12-06
+        # 검토). 정의 단계보다 앞이라 줄 잠금보다 늘 먼저다.
+        wanted = {batch.type_slug for batch in bundle.objects}
+        if wanted:
+            keylock.hold_types(
+                db, db.scalars(select(ObjectType).where(ObjectType.slug.in_(wanted)))
+            )
     if bundle.ontology is not None:
         if not user.is_system_admin:
             out.errors.append(
@@ -345,6 +356,10 @@ def _stages(
                 Batch(batch.type_slug, None, f"타입을 찾을 수 없습니다: {batch.type_slug}")
             )
             continue
+        proofs = evidence.of_batch(batch.sources, len(batch.rows))
+        if isinstance(proofs, str):
+            out.objects.append(Batch(batch.type_slug, None, proofs))
+            continue
         try:
             owner = resolve_owner_workspace(
                 db, user, batch.workspace_slug, what="객체", code_value=code("BUNDLES", 10)
@@ -380,6 +395,9 @@ def _stages(
                     human_edits=bundle.human_edits,
                     max_rows=max_rows,
                     on_progress=_staged(on_progress, f"객체 {batch.type_slug}"),
+                    # 미리 보기는 바깥이 롤백한다 — 남지 않을 쓰기로 타입을 세우지 않는다.
+                    lock=bundle.apply,
+                    evidence=proofs,
                 )
             )
         except AppError as caught:
@@ -393,6 +411,10 @@ def _stages(
             out.relations.append(
                 Batch(links.type_slug, None, f"타입을 찾을 수 없습니다: {links.type_slug}")
             )
+            continue
+        link_proofs = evidence.of_batch(links.sources, len(links.rows))
+        if isinstance(link_proofs, str):
+            out.relations.append(Batch(links.type_slug, None, link_proofs))
             continue
         try:
             planned_links = (
@@ -419,6 +441,7 @@ def _stages(
                     skip_missing=bundle.missing_refs == "blank",
                     max_rows=max_rows,
                     on_progress=_staged(on_progress, f"관계 {links.type_slug}"),
+                    evidence=link_proofs,
                 )
             )
         except AppError as caught:

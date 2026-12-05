@@ -26,6 +26,10 @@ class ObjectOut(BaseModel):
     `label` 이다."""
     description: str
     properties: dict[str, Any]
+    hidden_properties: list[str] = Field(default_factory=list)
+    """**볼 수 없는 칸**(열람 제한, ADR 0112) — 이 타입에서 묻는 사람에게 가려진 칸의 키. 값이
+    있든 없든 싣는다(있는지도 말하지 않게). 여기 든 칸은 `properties` 에 없다 — 「비었다」 가
+    아니라 「볼 수 없다」 로 말한다."""
     ref_labels: dict[str, str] = Field(default_factory=dict)
     ref_display_labels: dict[str, str] = Field(default_factory=dict)
     """참조 칸이 가리키는 것의 **보여 줄 이름**(앞머리 + 이름, ADR 0088) — `ref_labels` 와
@@ -729,6 +733,16 @@ class MergeResultOut(BaseModel):
     relations_moved: int
     relations_dropped: int
     """겹쳐서 버린 관계 — 두 겹으로 남기면 병합이 아니라 복제다."""
+    documents_moved: int = 0
+    """진 쪽 문서 본문을 이긴 쪽의 빈 문서 칸에 쓴 수(ADR 0106)."""
+    documents_appended: int = 0
+    """둘 다 본문이 있어 이긴 쪽 본문 뒤에 붙인 수 — 이긴 쪽의 앞 판이 남는다."""
+    documents_kept: int = 0
+    """붙이면 상한을 넘어 진 쪽에 남긴 문서 칸 수."""
+    mentions_moved: int = 0
+    watches_moved: int = 0
+    elsewhere_moved: int = 0
+    """다른 모듈(장표의 주제 · 고른 기록)이 이긴 쪽으로 옮긴 행 수."""
 
 
 # --- 이력 -------------------------------------------------------------------
@@ -786,9 +800,34 @@ class HistoryEntryOut(BaseModel):
     """여럿 골라 고치기로 **같이 바뀐** 기록이면 그 묶음. 한 번에 되돌리는 입구다."""
     run: HistoryRunOut | None = None
     """묶음 가져오기로 남은 기록이면 그 판과 원천(어느 시스템의 어느 실행에서 왔나)."""
+    evidence: dict[str, Any] | None = None
+    """그 줄의 **근거**(ADR 0110) — 묶음이 행마다 실어 온 원천의 자리: `file` · `sheet` ·
+    `row` · `rows` · `page` · `slide` · `quote`(원문 인용) · `confidence` · `sha256`. 근거 없이
+    들어왔거나 사람이 고친 기록이면 없다."""
     document: dict[str, Any] | None = None
     """문서를 고친 기록(ADR 0053)이면 `{key, revision, chars, via, note}` — 되돌리기는 문서의
     판 이력에서."""
+
+
+class FieldEvidenceOut(BaseModel):
+    """칸 하나의 지금 값이 **어디서 왔나**(ADR 0110) — 그 칸을 마지막으로 바꾼 기록."""
+
+    evidence: dict[str, Any] | None
+    """그 기록의 근거(`HistoryEntryOut.evidence` 와 같은 꼴). None 이면 근거 없이 바뀐 값이다
+    (화면 · MCP 로 고침, 근거를 안 보낸 묶음)."""
+    at: datetime
+    actor_label: str
+    action: str
+    entry_id: uuid.UUID
+    """그 이력 줄 — 되돌리기(`restore`)의 `entry_id` 와 같다."""
+    run_id: uuid.UUID | None = None
+    """묶음 판이면 그 번호."""
+
+
+class ObjectEvidenceOut(BaseModel):
+    fields: dict[str, FieldEvidenceOut]
+    """속성 키(`vendor`) · 고정 칸(`label` · `description` · `status` · `key` · 연도) → 근거.
+    값이 없는 칸은 없다."""
 
 
 class RestoreRequest(BaseModel):

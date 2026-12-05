@@ -21,7 +21,10 @@ export function ErrorNotice({ error, className }: ErrorNoticeProps) {
 
   const isApi = error instanceof ApiError
   return (
+    // `role="alert"` — 화면 읽기 프로그램이 오류가 뜬 순간 읽는다. 없으면 눈으로 보지 않는 사람은
+    // 저장이 거절된 것을 모른 채 지나간다.
     <div
+      role="alert"
       className={cn(
         'border-destructive/40 bg-destructive/5 text-destructive flex items-start gap-2 rounded-md border p-3 text-sm',
         className,

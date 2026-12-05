@@ -601,3 +601,30 @@ class InsightSettingIn(BaseModel):
 class InsightSettingOut(BaseModel):
     slug: str
     off: bool
+
+
+class InsightWatchIn(BaseModel):
+    """알림 받기를 켜고 끈다(ADR 0109). 같은 것을 다시 보내도 같은 답."""
+
+    on: bool = True
+
+
+class InsightWatchOut(BaseModel):
+    slug: str
+    watching: bool
+
+
+class InsightWatchedOut(BaseModel):
+    """내가 알림 받는 지표 하나."""
+
+    slug: str
+    label: str
+    since: datetime
+    """켠 때."""
+    visible: bool
+    """지금 그 지표의 결론이 보이는가 — 거짓이면 알림이 가지 않는다(부서 범위 설치에서 그
+    지표의 셀이 든 부서가 늘었다). 알림 받기는 남아, 다시 보이면 다시 온다."""
+    insights_off: bool
+    """훑기가 꺼진 지표 — 훑지 않으니 알림도 없다."""
+    is_active: bool
+    """비활성 지표 — 다시 세지 않으니 훑기도 알림도 없다."""

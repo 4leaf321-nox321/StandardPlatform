@@ -31,6 +31,8 @@ import {
   ChevronRight,
   Crosshair,
   ExternalLink,
+  Eye,
+  EyeOff,
   Loader2,
   Map as MapIcon,
   Maximize2,
@@ -658,6 +660,19 @@ function SchemaView({
 }: SchemaViewProps) {
   const [selected, setSelected] = useState<string | null>(null)
   const [shape, setShape] = useState<'web' | 'flow'>('web')
+  /** 「0건 관계도 보기」 — 기본은 **실제 연결이 1건 이상인 관계만** 그린다. 정의만 있고 아직
+   *  아무것도 안 이어진 타입 조합까지 선으로 그리면, 관계 종류가 많은 설치에서 이어진 줄기가
+   *  빈 점선에 묻힌다. 켜면 빈 조합까지 점선으로 함께 그린다. */
+  const [showEmpty, setShowEmpty] = useState(false)
+  /** 그물 · 옆 패널이 그릴 관계. **세는 중이면 전부** — 그때의 0 은 「비어 있음」 이 아니라
+   *  「모름」 이라, 빼면 이어진 관계까지 사라진다. */
+  const shownEdges = useMemo(() => {
+    const all = overview?.edges ?? []
+    if (!overview || overview.counting || showEmpty) return all
+    return all.filter((one) => one.count > 0)
+  }, [overview, showEmpty])
+  const emptyEdges =
+    overview && !overview.counting ? overview.edges.filter((one) => one.count === 0).length : 0
 
   /** 사케이로 볼 정의 — 노드는 타입, 선은 **실제로 걸린** 관계의 수.
    *
@@ -729,7 +744,7 @@ function SchemaView({
   const { nodes, links } = useMemo(() => {
     if (!overview) return { nodes: [] as CanvasNode[], links: [] as CanvasLink[] }
     const maxCount = Math.max(1, ...overview.nodes.map((one) => one.count))
-    const maxEdge = Math.max(1, ...overview.edges.map((one) => one.count))
+    const maxEdge = Math.max(1, ...shownEdges.map((one) => one.count))
     return {
       nodes: overview.nodes.map((one): CanvasNode => ({
         id: one.slug,
@@ -743,7 +758,7 @@ function SchemaView({
       })),
       // 선 굵기를 아직 안 셌으면(`counting`) 0 은 「비어 있음」 이 아니라 「모름」 — 점선으로
       // 그리면 이어진 관계까지 비어 보인다.
-      links: overview.edges.map((one): CanvasLink => ({
+      links: shownEdges.map((one): CanvasLink => ({
         id: `${one.relation}:${one.src_type}:${one.dst_type}`,
         source: one.src_type,
         target: one.dst_type,
@@ -757,15 +772,22 @@ function SchemaView({
         dashed: !overview.counting && one.count === 0,
       })),
     }
-  }, [overview, typeColor])
+  }, [overview, shownEdges, typeColor])
 
   const picked = overview?.nodes.find((one) => one.slug === selected) ?? null
   const pickedEdges = useMemo(
+    () => shownEdges.filter((one) => one.src_type === selected || one.dst_type === selected),
+    [shownEdges, selected],
+  )
+  /** 고른 타입의 0건 관계 중 지금 숨긴 것 — 옆 패널이 「N개 숨김」 으로 말한다. */
+  const pickedHidden = useMemo(
     () =>
-      (overview?.edges ?? []).filter(
-        (one) => one.src_type === selected || one.dst_type === selected,
-      ),
-    [overview, selected],
+      showEmpty || !overview || overview.counting
+        ? 0
+        : overview.edges.filter(
+            (one) => one.count === 0 && (one.src_type === selected || one.dst_type === selected),
+          ).length,
+    [overview, selected, showEmpty],
   )
 
   if (error) return <ErrorNotice error={error} />
@@ -863,17 +885,36 @@ function SchemaView({
               {/* **그물에서는 단계가 안 읽힌다.** 접수 → 검토 → 승인처럼 한 방향으로
                   이어지는 구조는 흐름에서 한눈에 보인다. 이을 관계가 하나도 없으면
                   단추를 안 낸다 — 눌러서 빈 그림을 보는 일은 없는 편이 낫다. */}
-              {flow.links.source.length > 0 && (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  className="bg-background/90 absolute top-2 left-2 z-10 backdrop-blur"
-                  onClick={() => setShape('flow')}
-                >
-                  <Waypoints className="mr-1 size-3.5" />
-                  흐름으로
-                </Button>
-              )}
+              <div className="absolute top-2 left-2 z-10 flex flex-wrap items-center gap-1">
+                {flow.links.source.length > 0 && (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="bg-background/90 backdrop-blur"
+                    onClick={() => setShape('flow')}
+                  >
+                    <Waypoints className="mr-1 size-3.5" />
+                    흐름으로
+                  </Button>
+                )}
+                {/* 세는 중에는 0 이 「모름」 이라 전부 그린다 — 이 단추는 그때 뜻이 없다. */}
+                {overview && !overview.counting && emptyEdges > 0 && (
+                  <Button
+                    size="sm"
+                    variant={showEmpty ? 'secondary' : 'outline'}
+                    className="bg-background/90 backdrop-blur"
+                    aria-pressed={showEmpty}
+                    onClick={() => setShowEmpty((on) => !on)}
+                  >
+                    {showEmpty ? (
+                      <Eye className="mr-1 size-3.5" />
+                    ) : (
+                      <EyeOff className="mr-1 size-3.5" />
+                    )}
+                    0건 관계도 보기
+                  </Button>
+                )}
+              </div>
               {loading && (
                 <div className="absolute inset-0 flex items-center justify-center">
                   <Loader2 className="text-muted-foreground size-5 animate-spin" />
@@ -881,7 +922,11 @@ function SchemaView({
               )}
               {overview && (
                 <div className="text-muted-foreground bg-background/80 absolute bottom-2 left-2 rounded px-2 py-1 text-xs">
-                  타입 {overview.nodes.length} · 관계 종류 {overview.edges.length} · 객체{' '}
+                  타입 {overview.nodes.length} · 관계 종류{' '}
+                  {shownEdges.length === overview.edges.length
+                    ? overview.edges.length
+                    : `${shownEdges.length}/${overview.edges.length}`}
+                  {emptyEdges > 0 && !showEmpty && ` (0건 ${emptyEdges}개 숨김)`} · 객체{' '}
                   {overview.object_count.toLocaleString()} ·{' '}
                   {overview.counting ? (
                     '관계 수는 세는 중입니다 — 잠시 뒤 다시 열면 선 굵기가 보입니다'
@@ -918,6 +963,11 @@ function SchemaView({
             <p>
               객체 <strong>{picked.count.toLocaleString()}</strong>개
             </p>
+            {pickedHidden > 0 && (
+              <p className="text-muted-foreground text-xs">
+                0건 관계 {pickedHidden}개는 숨겼습니다 — 「0건 관계도 보기」 를 켜면 보입니다.
+              </p>
+            )}
             {pickedEdges.length > 0 && (
               <ul className="space-y-1">
                 {pickedEdges.map((edge) => (
@@ -957,7 +1007,8 @@ function SchemaView({
         ) : (
           <div className="text-muted-foreground rounded-md border border-dashed p-3">
             타입을 클릭하면 연결된 관계와 수가 나오고, 그 타입의 인스턴스 전부를 그릴 수 있습니다.
-            점선은 정의만 있고 아직 아무것도 안 이어진 관계입니다.
+            기본으로는 실제 연결이 1건 이상인 관계만 보입니다 — 「0건 관계도 보기」 를 켜면 정의만
+            있고 아직 아무것도 안 이어진 관계가 점선으로 함께 보입니다.
           </div>
         )}
       </aside>

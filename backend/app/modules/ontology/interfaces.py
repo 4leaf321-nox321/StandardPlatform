@@ -30,7 +30,8 @@
 from __future__ import annotations
 
 import copy
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -302,8 +303,47 @@ class Ends:
         )
 
 
+#: `held` 동안 읽은 설치 전체의 정의 — `db.info` 에 둔다(`bundles.journal` 과 같은 방식).
+_HELD = "ontology.interfaces.held"
+
+
+@contextmanager
+def held(db: Session) -> Iterator[None]:
+    """그 안에서는 설치 전체의 정의(`load` · `load_ends` · `refedges.kinds`)를 **한 번만**
+    읽는다.
+
+    뷰 · 지표를 줄줄이 다시 지어 보는 검사(`retype.breaking`)는 지표 하나를 지을 때마다 걸음의
+    상대(`scope.find`)에서 이것들을 다시 읽었다 — 타입 1,961개 · 지표 265개인 DB 에서 옮기기
+    미리 보기 한 번이 `load` 를 500번 불러 160초 걸렸다(2026-12-05). 안에서 정의를 바꾸면 그
+    바뀐 것을 못 본다 — 바꾸기 전 · 뒤를 따로 감싼다. 겹쳐 부르면 바깥 것을 쓴다."""
+    if _HELD in db.info:
+        yield
+        return
+    db.info[_HELD] = {}
+    try:
+        yield
+    finally:
+        db.info.pop(_HELD, None)
+
+
+def remembered[T](db: Session, name: str, build: Callable[[], T]) -> T:
+    """`held` 안이면 처음 지은 것을, 밖이면 늘 새로 — **돌려받은 것을 고치지 않는** 쪽만
+    쓴다."""
+    memo = db.info.get(_HELD)
+    if memo is None:
+        return build()
+    if name not in memo:
+        memo[name] = build()
+    found: T = memo[name]
+    return found
+
+
 def load_ends(db: Session) -> Ends:
     """`Ends` 를 한 벌 — 속성은 안 읽는다(`load` 보다 가볍다). 관계를 맺을 때마다 부른다."""
+    return remembered(db, "load_ends", lambda: _load_ends(db))
+
+
+def _load_ends(db: Session) -> Ends:
     out = Ends()
     extends_of: dict[str, list[str]] = {}
     for slug, label, extends in db.execute(
@@ -641,7 +681,13 @@ def _prop(row: PropertyDef) -> Prop:
 
 
 def load(db: Session) -> Catalog:
-    """지금 정의를 한 벌로. 타입 · 인터페이스는 수십 개라 통째로 읽어도 된다."""
+    """지금 정의를 한 벌로. 타입 · 인터페이스는 수십 개라 통째로 읽어도 된다 — 줄줄이 부르는
+    검사는 `held` 로 한 번만 읽는다. **돌려받은 것을 고쳐 「바뀐 뒤」 를 만드는 쪽**(정의
+    가져오기 · 관리 화면)은 `held` 안에서 부르지 않는다."""
+    return remembered(db, "load", lambda: _load(db))
+
+
+def _load(db: Session) -> Catalog:
     props: dict[tuple[str, Any], dict[str, Prop]] = {}
     for row in db.scalars(
         select(PropertyDef).where(PropertyDef.owner_kind.in_(("type", "interface")))

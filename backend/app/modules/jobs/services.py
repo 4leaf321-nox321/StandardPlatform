@@ -7,8 +7,11 @@
 
 from __future__ import annotations
 
+import hashlib
+import hmac
 import logging
 import os
+import secrets
 import socket
 import threading
 import uuid
@@ -349,10 +352,20 @@ def apply_child(db: Session, plan_id: uuid.UUID) -> Job | None:
     )
 
 
-def make_apply(db: Session, user: User, plan_job: Job, *, by_token: bool = False) -> Job:
+def make_apply(
+    db: Session,
+    user: User,
+    plan_job: Job,
+    *,
+    by_token: bool = False,
+    extra: dict[str, Any] | None = None,
+) -> Job:
     """계획 작업 → 적용 작업. **같은 파일 · 같은 지문.** `by_token` 은 적용을 토큰(AI ·
     스크립트)이 시켰나 — 계획을 사람이 세웠어도 적용이 토큰이면 사람만 정하는 것(검토함의
-    `human_only`)을 그 작업이 다시 막는다. 워커에는 요청의 토큰이 없어 작업 인자로 넘긴다."""
+    `human_only`)을 그 작업이 다시 막는다. 워커에는 요청의 토큰이 없어 작업 인자로 넘긴다.
+
+    종류가 `apply_kind` 를 적었으면 적용은 그 종류의 작업이다(이관 꾸러미 — ADR 0104).
+    `extra` 는 적용에만 붙는 인자(이관의 부서 맞춤표) — 검사는 같다."""
     spec = kinds.get(plan_job.kind)
     if spec is None or not spec.two_step:
         raise Conflict(code("JOBS", 8), "이 종류의 작업은 적용 단계가 없습니다.")
@@ -385,18 +398,113 @@ def make_apply(db: Session, user: User, plan_job: Job, *, by_token: bool = False
         if plan_job.input_file_id
         else None
     )
-    params = {**plan_job.params, "apply": True, "fingerprint": result.get("fingerprint")}
+    params = {
+        # 작업에 딸린 표(`_` 로 시작하는 칸 — 결과 파일의 한 번 쓰는 표)는 옮기지 않는다.
+        **{k: v for k, v in (plan_job.params or {}).items() if not k.startswith("_")},
+        **(extra or {}),
+        "apply": True,
+        "fingerprint": result.get("fingerprint"),
+    }
     if by_token:
         params["by_token"] = True
     return enqueue(
         db,
-        kind=plan_job.kind,
+        kind=spec.apply_kind or plan_job.kind,
         params=params,
         user=user,
         workspace_id=plan_job.workspace_id,
         input_file=input_file,
         parent=plan_job,
     )
+
+
+# --- 결과 파일의 한 번 쓰는 표 -------------------------------------------------------
+
+#: 표의 수명 — 화면이 받아 곧장 그 주소로 이동한다.
+DOWNLOAD_TICKET_TTL = timedelta(minutes=2)
+#: 표를 두는 자리 — 작업 인자의 이 칸(표마다 해시 · 낸 사람 · 만료의 목록). 화면 · 적용
+#: 작업에는 안 나간다(`_` 로 시작하는 칸, `routes._out` · `make_apply`).
+DOWNLOAD_TICKET_KEY = "_download_tickets"
+#: 한 작업에 살아 있는 표의 상한 — 두 번 누르기 · 관리자 둘이 서로의 표를 지우지 않게 여럿을
+#: 두되, 끝없이 쌓이지 않게(오래된 것부터 뺀다).
+DOWNLOAD_TICKETS_MAX = 20
+
+
+def _ticket_hash(ticket: str) -> str:
+    return hashlib.sha256(ticket.encode()).hexdigest()
+
+
+def _live_tickets(job: Job, now: datetime) -> list[dict[str, Any]]:
+    """그 작업의 아직 쓸 수 있는 표 — 만료된 것은 뺀다."""
+    out: list[dict[str, Any]] = []
+    for one in (job.params or {}).get(DOWNLOAD_TICKET_KEY) or []:
+        if not isinstance(one, dict):
+            continue
+        try:
+            if datetime.fromisoformat(str(one.get("expires_at"))) > now:
+                out.append(one)
+        except ValueError:
+            continue
+    return out
+
+
+def issue_download_ticket(db: Session, user: User, job: Job) -> tuple[str, datetime]:
+    """결과 파일을 **머리 없이** 받는 한 번 쓰는 표 — 수 GB 의 결과(이관 꾸러미)를 화면이
+    fetch → blob 으로 받으면 탭이 죽는다. 브라우저가 표가 든 주소로 이동하면 파일로 흘려
+    받는다. DB 에는 해시만 둔다(표가 새도 이 행으로는 못 받는다). 표는 여럿이 함께 살아 있을
+    수 있다(두 번 누르기 · 관리자 둘) — 만료된 것은 낼 때 치운다. **부르는 쪽이 커밋한다.**"""
+    if job.output_file_id is None:
+        raise NotFound(code("JOBS", 17), "이 작업에는 결과 파일이 없습니다.")
+    ticket = secrets.token_urlsafe(32)
+    now = datetime.now(UTC)
+    expires_at = now + DOWNLOAD_TICKET_TTL
+    held = _live_tickets(job, now)[-(DOWNLOAD_TICKETS_MAX - 1) :]
+    held.append(
+        {
+            "hash": _ticket_hash(ticket),
+            "user_id": str(user.id),
+            "expires_at": expires_at.isoformat(),
+        }
+    )
+    job.params = {**(job.params or {}), DOWNLOAD_TICKET_KEY: held}
+    db.flush()
+    return ticket, expires_at
+
+
+def redeem_download_ticket(db: Session, job_id: uuid.UUID, ticket: str) -> tuple[Job, User]:
+    """표를 쓴다 — **그 표는 한 번만**(맞으면 곧장 목록에서 빼고 커밋한다 — 그 뒤가 실패해도
+    다시 못 쓴다. 다른 표는 그대로). 표를 낸 사람이 지금도 로그인할 수 있고 그 작업을 볼 수
+    있어야 한다(그 사이 바뀔 수 있다). 없거나 · 썼거나 · 만료됐으면 401."""
+    refused = AppError(
+        code("JOBS", 34),
+        "다운로드 티켓이 없거나, 이미 사용했거나, 만료됐습니다 — 다시 다운로드하세요.",
+        status=401,
+    )
+    job = db.scalar(select(Job).where(Job.id == job_id).with_for_update())
+    if job is None:
+        db.rollback()
+        raise refused
+    now = datetime.now(UTC)
+    digest = _ticket_hash(ticket)
+    live = _live_tickets(job, now)
+    match = next(
+        (one for one in live if hmac.compare_digest(str(one.get("hash") or ""), digest)), None
+    )
+    if match is None:
+        db.rollback()
+        raise refused
+    job.params = {
+        **(job.params or {}),
+        DOWNLOAD_TICKET_KEY: [one for one in live if one is not match],
+    }
+    db.commit()
+    try:
+        holder = db.get(User, uuid.UUID(str(match.get("user_id"))))
+    except ValueError:
+        raise refused from None
+    if holder is None or not holder.can_sign_in:
+        raise refused
+    return get_visible(db, holder, job_id), holder
 
 
 # --- 워커 쪽 --------------------------------------------------------------------
@@ -662,6 +770,106 @@ def recover_stale(db: Session) -> int:
         wake(db)
     db.commit()
     return len(stale)
+
+
+# --- 오래 도는 작업 — 박동은 살아 있는데 끝나지 않는다 ---------------------------------
+
+
+@dataclass(frozen=True)
+class Overrun:
+    """예상 최대 소요를 넘긴 도는 작업 하나."""
+
+    job_id: uuid.UUID
+    kind: str
+    label: str
+    worker_id: str | None
+    started_at: datetime
+    seconds: float
+    """시작에서 지금까지(초)."""
+    limit: float
+    """그 종류의 예상 최대 소요에 설치 배율을 곱한 것(초)."""
+    stage: str
+
+
+def overruns(db: Session, *, now: datetime | None = None) -> list[Overrun]:
+    """그 종류의 예상 최대 소요(`kinds.max_seconds_of` 에 `job_overrun_factor` 를 곱한 것)보다
+    오래 도는 작업 — 오래 돈 차례로.
+
+    `recover_stale` 은 박동이 멎은 것만 거둔다 — 살아 있는 워커가 쥔 작업은 일부러 안
+    빼앗는다(말없이 오래 걸리는 단계를 두 번 돌리던 고장, 그 함수의 설명). 그래서 잠금을
+    기다리며 멈춘 질의 · 끝나지 않는 외부 읽기는 박동만 뛴 채 화면에서 영영 「진행 중」 이었고,
+    그 작업 뒤에 줄 선 일도 함께 섰다(2026-12-05 점검). 시작 시각은 이번 시도의 것이다
+    (`claim` 이 고친다) — 되살려 다시 돈 작업은 다시 잰다. 도는 작업은 워커 수만큼이라 칸만
+    읽어 파이썬에서 거른다(결과 · 인자는 안 읽는다)."""
+    factor = get_settings().job_overrun_factor
+    if factor <= 0:
+        return []
+    at = now or datetime.now(UTC)
+    out: list[Overrun] = []
+    for job_id, kind, worker_id, started_at, progress in db.execute(
+        select(Job.id, Job.kind, Job.worker_id, Job.started_at, Job.progress).where(
+            Job.status == "running", Job.started_at.is_not(None)
+        )
+    ):
+        spec = kinds.get(kind)
+        if spec is None:
+            continue
+        limit = kinds.max_seconds_of(spec) * factor
+        seconds = (at - started_at).total_seconds()
+        if seconds <= limit:
+            continue
+        stage = (progress or {}).get("stage") if isinstance(progress, dict) else None
+        out.append(
+            Overrun(
+                job_id=job_id,
+                kind=kind,
+                label=spec.label,
+                worker_id=worker_id,
+                started_at=started_at,
+                seconds=seconds,
+                limit=limit,
+                stage=str(stage or ""),
+            )
+        )
+    out.sort(key=lambda one: -one.seconds)
+    return out
+
+
+def _hours(seconds: float) -> str:
+    hours = seconds / 3600
+    return f"{hours:.0f}시간" if hours >= 10 else f"{hours:.1f}시간"
+
+
+def notify_overruns(db: Session, *, now: datetime | None = None) -> int:
+    """예상 최대 소요를 넘긴 작업마다 시스템 관리자에게 **한 번** 알린다 — 새로 알린 수. 워커의
+    살림살이가 부른다(`app/worker.py`). 커밋까지 한다.
+
+    작업을 죽이지 않는다 — 큰 설치에서는 정말 오래 걸리는 것일 수 있고, 멈춘 것인지는 진행
+    (단계 · 수)을 보고 사람이 판단한다. 「같은 알림」 은 링크(작업 id)로 가른다 — 워커를 다시
+    띄워도, 두 서버의 워커가 함께 봐도 작업마다 한 번이다(`every=None`)."""
+    found = overruns(db, now=now)
+    noticed = 0
+    for one in found:
+        if notifications.notify_system_admins_once(
+            db,
+            kind=notifications.JOB_OVERRUN,
+            title=f"작업 「{one.label}」 이(가) 예상보다 오래 실행 중입니다",
+            body=(
+                f"{_hours(one.seconds)}째 실행 중입니다(이 종류의 예상 최대 "
+                f"{_hours(one.limit)}, 워커 {one.worker_id or '-'}, 단계 "
+                f"「{one.stage or '-'}」). 워커의 박동은 살아 있어 자동으로 거두지 않습니다 — "
+                "작업 화면에서 진행이 멈춰 있으면 작업을 취소하거나 워커를 다시 시작하세요"
+                "(journalctl -u <slug>-worker). 큰 설치에서 정상적으로 오래 걸리는 것이면 "
+                "JOB_OVERRUN_FACTOR 로 문턱을 늘립니다."
+            ),
+            link=f"/jobs?job={one.job_id}",
+            now=now,
+            every=None,
+        ):
+            noticed += 1
+    if noticed:
+        db.commit()
+    return noticed
 
 
 LOST = "lost"
@@ -1245,6 +1453,9 @@ def stats(db: Session) -> list[extensions.StatItem]:
     return [
         extensions.StatItem(label="작업", count=int(jobs)),
         extensions.StatItem(label="작업 워커(살아 있는)", count=alive_workers(db)),
+        # 박동은 살아 있는데 그 종류의 예상 최대 소요를 넘긴 것 — 알림은 작업마다 한 번이라,
+        # 지금도 그런지는 여기서 본다(`overruns`).
+        extensions.StatItem(label="예상보다 오래 실행 중인 작업", count=len(overruns(db))),
         extensions.StatItem(
             label=f"작업 파일 (DB {int(in_db) // mb}MB · 저장소 {int(on_disk) // mb}MB)",
             count=int(files_count),

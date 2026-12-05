@@ -625,14 +625,37 @@ export interface DeletePlan {
 }
 
 /** 키 · slug 바꾸기의 계획 · 결과(ADR 0093) — 막는 것(`errors`)이 있으면 적용하지 않는다. */
+/** 무엇의 이름을 바꾸나 — 타입의 속성 키 · 타입 slug(ADR 0093), 관계 종류 · 인터페이스 slug ·
+ *  공통 속성 키 · 관계 속성 키(ADR 0108). */
+export type RenameKind =
+  | 'property'
+  | 'type'
+  | 'relation'
+  | 'interface'
+  | 'interface_property'
+  | 'relation_property'
+
+/** 키를 바꾸는 갈래 — 나머지는 slug 를 바꾼다. */
+export const KEY_RENAMES: readonly RenameKind[] = ['property', 'interface_property', 'relation_property']
+
+/** 이름 바꾸기 주소 — 각 갈래의 `…/rename` · `…/rename-key`(앞에 `/ontology`). */
+export function renamePath(kind: RenameKind, slug: string, key?: string): string {
+  const owner = kind === 'property' || kind === 'type'
+    ? 'types'
+    : kind.startsWith('relation') ? 'relation-types' : 'interfaces'
+  return KEY_RENAMES.includes(kind)
+    ? `/ontology/${owner}/${slug}/properties/${key ?? ''}/rename-key`
+    : `/ontology/${owner}/${slug}/rename`
+}
+
 export interface RenameOut {
-  kind: 'property' | 'type'
+  kind: RenameKind
   slug: string
   key: string | null
   to: string
   label: string
   applied: boolean
-  /** 값을 옮길 객체 수(키) — 2만 건이 넘으면 작업으로. */
+  /** 옮길 것의 수 — 값이 있는 객체(키), 관계(관계 종류 · 관계 속성). 2만 건이 넘으면 작업으로. */
   objects: number
   /** 바뀌는 자리와 건수. */
   places: { what: string; count: number }[]
@@ -640,6 +663,8 @@ export interface RenameOut {
   warnings: string[]
   errors: string[]
   core_consumers: string[]
+  /** 외부에 공개된 것을 바꾸나 — 참이면 적용에 `accept_core`(읽을 토큰이 없어도). */
+  core?: boolean
   snapshot_id: string | null
   /** 계획의 지문 — 요청 안에서 적용할 때 `expected_fingerprint` 로 그대로 보낸다(ONTOLOGY-0114). */
   fingerprint?: string
@@ -837,6 +862,12 @@ export const ontologyApi = {
   /** 타입 slug 변경(ADR 0093). */
   renameType: (slug: string, body: RenameRequest) =>
     api.post<RenameOut>(`/ontology/types/${slug}/rename`, body),
+  /** 관계 종류 · 인터페이스 slug, 공통 속성 · 관계 속성 키 변경(ADR 0108) — 옮길 것이 많으면
+   *  적용이 ONTOLOGY-0105, 같은 주소의 `/job` 으로. */
+  renameWide: (kind: RenameKind, slug: string, key: string | undefined, body: RenameRequest) =>
+    api.post<RenameOut>(renamePath(kind, slug, key), body),
+  renameWideJob: (kind: RenameKind, slug: string, key: string | undefined, body: RenameRequest) =>
+    api.post<Job>(`${renamePath(kind, slug, key)}/job`, body),
   /** 객체를 다른 타입으로 옮기기(ADR 0094) — 많으면 적용이 ONTOLOGY-0106, 작업으로. */
   moveType: (slug: string, body: MoveRequest) =>
     api.post<MoveOut>(`/ontology/types/${slug}/move`, body),

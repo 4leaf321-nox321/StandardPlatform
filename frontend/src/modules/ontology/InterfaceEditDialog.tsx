@@ -16,6 +16,7 @@ import type { InterfaceUsage, ListView } from '@/modules/ontology/api'
 import { commonProperties } from '@/modules/ontology/interfaces'
 import type { InterfaceWithProperties } from '@/modules/ontology/interfaces'
 import { ListViewEditor } from '@/modules/ontology/ListViewEditor'
+import { RenameDialog } from '@/modules/ontology/RenameDialog'
 import { ConfirmDialog } from '@/shared/components/ConfirmDialog'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { IconPickerButton } from '@/shared/components/IconPicker'
@@ -53,6 +54,8 @@ export function InterfaceEditDialog({ iface, interfaces, onClose, onChanged }: P
   const [error, setError] = useState<Error | null>(null)
   const [saving, setSaving] = useState(false)
   const [usage, setUsage] = useState<InterfaceUsage | null>(null)
+  /** slug 변경 창(ADR 0108). */
+  const [renaming, setRenaming] = useState(false)
 
   const others = interfaces.filter((one) => one.slug !== iface?.slug)
   const blocking = usage
@@ -110,15 +113,32 @@ export function InterfaceEditDialog({ iface, interfaces, onClose, onChanged }: P
                 <div className="grid grid-cols-2 gap-3">
                   <div className="space-y-1.5">
                     <Label htmlFor="iface-slug">slug</Label>
-                    <Input
-                      id="iface-slug"
-                      value={slug}
-                      readOnly={editing}
-                      disabled={editing}
-                      placeholder="equipment"
-                      className="font-mono"
-                      onChange={(event) => setSlug(event.target.value)}
-                    />
+                    <div className="flex gap-2">
+                      <Input
+                        id="iface-slug"
+                        value={slug}
+                        readOnly={editing}
+                        disabled={editing}
+                        placeholder="equipment"
+                        className="font-mono"
+                        onChange={(event) => setSlug(event.target.value)}
+                      />
+                      {editing && (
+                        <Button
+                          type="button"
+                          variant="outline"
+                          disabled={Boolean(iface?.managed_by)}
+                          title={
+                            iface?.managed_by
+                              ? `${iface.managed_by} 가 관리하는 정의라 여기서 변경하지 않습니다.`
+                              : undefined
+                          }
+                          onClick={() => setRenaming(true)}
+                        >
+                          slug 변경
+                        </Button>
+                      )}
+                    </div>
                   </div>
                   <div className="space-y-1.5">
                     <Label htmlFor="iface-label">이름</Label>
@@ -288,6 +308,19 @@ export function InterfaceEditDialog({ iface, interfaces, onClose, onChanged }: P
             onClose()
           }}
           onClose={() => setUsage(null)}
+        />
+      )}
+      {renaming && iface && (
+        <RenameDialog
+          kind="interface"
+          slug={iface.slug}
+          label={iface.label}
+          onDone={() => {
+            // 이 창이 들고 있는 정의는 옛 slug 다 — 닫고 다시 읽는다.
+            onChanged()
+            onClose()
+          }}
+          onClose={() => setRenaming(false)}
         />
       )}
     </>

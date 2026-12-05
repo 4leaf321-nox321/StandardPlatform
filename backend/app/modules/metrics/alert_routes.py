@@ -107,7 +107,7 @@ def my_events(
         .limit(limit)
     )
     if metric_slug is not None:
-        stmt = stmt.where(MetricAlert.metric_id == services.get(db, metric_slug).id)
+        stmt = stmt.where(MetricAlert.metric_id == services.get(db, metric_slug, user).id)
     if not baseline:
         stmt = stmt.where(MetricAlertEvent.baseline.is_(False))
     return [_event_out(row, alert, metric) for row, alert, metric in db.execute(stmt).tuples()]
@@ -118,7 +118,7 @@ def list_alerts(
     slug: str, user: User = Depends(current_user), db: Session = Depends(get_db)
 ) -> list[AlertOut]:
     """이 지표에 건 내 경보."""
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     rows = list(
         db.scalars(
             select(MetricAlert)
@@ -140,7 +140,7 @@ def create_alert(
     """경보 하나 — 한 번 돌려 지금 있는 결론을 「처음부터 있던 것」 으로 적고 돌려준다(알리지
     않는다). 다음 계산부터 처음 보는 결론이 알림이 된다."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     values = alerts.clean(payload.recipe, payload.params)
     outcome = alerts.evaluate(db, user, metric, payload.recipe, values)
     alert = MetricAlert(
@@ -178,7 +178,7 @@ def update_alert(
 ) -> AlertOut:
     """이름 · 켜고 끄기만. **인자는 못 바꾼다** — 바꾸면 지난 발생이 다른 물음의 것이 된다.
     인자를 바꾸려면 분석 탭에서 그 인자로 열어 새로 저장한다."""
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     alert = _mine(db, user, metric, alert_id)
     if payload.name is not None:
         alert.name = payload.name.strip()
@@ -197,7 +197,7 @@ def delete_alert(
     db: Session = Depends(get_db),
 ) -> None:
     """경보와 그 발생 기록을 함께 지운다."""
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     db.delete(_mine(db, user, metric, alert_id))
     db.commit()
 
@@ -213,7 +213,7 @@ def check_alert(
     안 본 것(`new` — 다음 계산 뒤 알림이 될 것). 미반영 구간이 있는 계산이면 새 결론은 알림이
     아니라 판정 유보가 된다(`held`)."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     alert = _mine(db, user, metric, alert_id)
     outcome = alerts.evaluate(db, user, metric, alert.recipe, alert.params or {})
     new = {
@@ -244,7 +244,7 @@ def alert_events(
     db: Session = Depends(get_db),
 ) -> list[AlertEventOut]:
     """이 경보의 발생 — 새것부터, 처음부터 있던 것도 함께(표시가 붙는다)."""
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     alert = _mine(db, user, metric, alert_id)
     rows = db.scalars(
         select(MetricAlertEvent)

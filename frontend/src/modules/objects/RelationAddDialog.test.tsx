@@ -6,7 +6,7 @@
  * - 구현한 타입이 없는 인터페이스는 「아무 타입이나」 가 아니다 — 이을 수 없다고 말한다.
  */
 
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -207,7 +207,11 @@ describe('제안으로 추가(ADR 0042)', () => {
     expect(await screen.findByText('제안함')).toBeInTheDocument()
     expect(onProposed).toHaveBeenCalled()
     expect(onAdded).not.toHaveBeenCalled()
-    expect(screen.getByRole('button', { name: '닫기' })).toBeInTheDocument()
+    // 바닥글의 「닫기」 — 창 모서리의 X 도 「닫기」 로 읽힌다.
+    const footer = screen
+      .getByRole('dialog')
+      .querySelector<HTMLElement>('[data-slot="dialog-footer"]')!
+    expect(within(footer).getByRole('button', { name: '닫기' })).toBeInTheDocument()
   })
 
   it('거절된 적 있으면 그 까닭을 보이고 「다시 제안」 이 again 으로 다시 보낸다', async () => {

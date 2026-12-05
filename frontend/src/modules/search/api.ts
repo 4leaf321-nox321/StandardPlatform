@@ -60,13 +60,25 @@ export interface SearchPost {
   snippet: string
 }
 
+export interface SearchExcluded {
+  slug: string
+  label: string
+  /** type · interface(구현 타입 전부) · group(사이드바 묶음 — 그 아래 묶음까지). */
+  kind: 'type' | 'interface' | 'group'
+  /** 그래서 빠진 타입의 수. */
+  types: number
+}
+
 export interface SearchResult {
   q: string
-  /** 줄로 볼 수 있는 수 — 섞어 볼 때는 기록을 뺀 수. */
+  /** 쪽을 넘겨 닿는 수 — 섞어 볼 때는 기록 · 부서 · 계정을 뺀 수. */
   total: number
   types: SearchTypeCount[]
   /** 섞어 볼 때 줄에 안 섞은 기록의 수 — 그 타입을 고르면 나온다. */
   records?: number
+  /** 부서 · 계정(투영 타입)에서 걸린 수 — 섞어 볼 때 첫 쪽에만 타입마다 다섯까지 얹고, `total` 에는
+   *  안 든다(`total` 은 쪽을 넘겨 닿는 수). */
+  projected?: number
   items: SearchHit[]
   limit: number
   offset: number
@@ -76,6 +88,8 @@ export interface SearchResult {
   posts?: SearchPost[]
   /** 그 말이 든 글 전부의 수 — 다섯보다 많으면 「게시판에서 모두 보기」. */
   posts_total?: number
+  /** 뺀 타입 · 묶음 — 수 · 줄 · 부서 · 계정 · 뜻이 가까운 것에서 함께 빠졌다. */
+  excluded?: SearchExcluded[]
   /** 뜻이 가까운 것 — `meaning` 으로 물은 첫 쪽에만, 글자로 찾은 줄은 뺀다. */
   meaning?: SearchMeaning[]
   /** ready · off(켠 타입이 없거나 끔) · unavailable(모델에 못 닿음) — 안 물었으면 빈 글자. */
@@ -89,10 +103,22 @@ export interface SearchResult {
   meaning_rerank?: string
 }
 
+export interface SearchFindOptions {
+  type?: string | null
+  offset?: number
+  meaning?: boolean
+  /** 뺄 타입 · 인터페이스(구현 타입 전부)의 slug. */
+  excludeTypes?: string[]
+  /** 뺄 사이드바 묶음의 slug — 그 아래 묶음의 타입까지 빠진다. */
+  excludeGroups?: string[]
+}
+
 export const searchApi = {
-  find: (q: string, options: { type?: string | null; offset?: number; meaning?: boolean } = {}) => {
+  find: (q: string, options: SearchFindOptions = {}) => {
     const params = new URLSearchParams({ q })
     if (options.type) params.set('type', options.type)
+    for (const one of options.excludeTypes ?? []) params.append('exclude_types', one)
+    for (const one of options.excludeGroups ?? []) params.append('exclude_groups', one)
     if (options.offset) params.set('offset', String(options.offset))
     // 뜻으로도 — 검색 화면의 첫 쪽만 묻는다(찾을 말을 뜻으로 바꾸는 데 한 번 더 든다).
     if (options.meaning && !options.offset) params.set('meaning', 'true')

@@ -9,6 +9,7 @@
  * - 글 ↔ 참조(ADR 0009): 참조로 바꿀 때는 가리킬 타입을 골라야 계획을 본다. 참조에서는 글 ·
  *   긴 글 · 선택으로만 간다.
  * - 값이 많은 타입은 작업으로 계획하고, 그 작업을 적용한다(진행률을 보이며 기다린다).
+ * - 작업을 기다리는 동안 Esc 로 닫히지 않고, 「작업 화면에서 계속 보기」 · 닫힘이 묻기를 멈춘다.
  */
 
 import { render, screen, waitFor } from '@testing-library/react'
@@ -257,5 +258,61 @@ describe('종류 변경 창', () => {
     expect(jobsApi.apply).toHaveBeenCalledWith('plan-job')
     // 적용은 계획 작업으로 — 요청 경로를 다시 부르지 않는다.
     expect(ontologyApi.retypeProperty).toHaveBeenCalledTimes(1)
+  })
+
+  describe('작업을 기다리는 동안', () => {
+    /** 값이 많아 작업으로 계획한다(ONTOLOGY-0067) — 끝나지 않는 그 작업을 기다리는 중까지. */
+    async function planAsJob() {
+      ontologyApi.retypeProperty.mockRejectedValue(
+        new ApiError(409, { error: { code: 'APP-ONTOLOGY-0067', message: '작업으로 돌립니다' } }),
+      )
+      ontologyApi.retypePropertyJob.mockResolvedValue({ id: 'plan-job' })
+      let seen: AbortSignal | undefined
+      jobsApi.waitFor.mockImplementation(
+        (_id: string, _tick: unknown, _poll: unknown, _giveUp: unknown, signal?: AbortSignal) => {
+          seen = signal
+          return new Promise((_resolve, reject) => {
+            signal?.addEventListener('abort', () =>
+              reject(new DOMException('Aborted', 'AbortError')),
+            )
+          })
+        },
+      )
+      const onClose = vi.fn()
+      const { RetypeDialog } = await import('@/modules/ontology/RetypeDialog')
+      const view = render(
+        <MemoryRouter>
+          <RetypeDialog
+            owner={{ kind: 'type', row: TYPE as never }}
+            property={WEIGHT}
+            onClose={onClose}
+            onDone={vi.fn()}
+          />
+        </MemoryRouter>,
+      )
+      await userEvent.click(screen.getByRole('button', { name: '계획 보기' }))
+      await waitFor(() => expect(jobsApi.waitFor).toHaveBeenCalled())
+      return { signal: () => seen, view, onClose }
+    }
+
+    it('Esc 로 닫히지 않고, 「작업 화면에서 계속 보기」 가 묻기를 멈추고 그 작업으로 간다', async () => {
+      const job = await planAsJob()
+      await userEvent.keyboard('{Escape}')
+      expect(job.onClose).not.toHaveBeenCalled()
+      expect(screen.queryByRole('button', { name: '취소' })).toBeNull()
+      const leave = screen.getByRole('link', { name: '작업 화면에서 계속 보기' })
+      expect(leave).toHaveAttribute('href', '/jobs?job=plan-job')
+      expect(job.signal()?.aborted).toBe(false)
+      await userEvent.click(leave)
+      expect(job.signal()?.aborted).toBe(true)
+      expect(job.onClose).toHaveBeenCalled()
+      expect(screen.queryByText(/Aborted/)).toBeNull()
+    })
+
+    it('창이 닫히면(언마운트) 묻기를 멈춘다', async () => {
+      const job = await planAsJob()
+      job.view.unmount()
+      expect(job.signal()?.aborted).toBe(true)
+    })
   })
 })

@@ -30,7 +30,7 @@ from __future__ import annotations
 import copy
 import re
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Collection, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -83,23 +83,47 @@ PROP = "properties."
 Progress = Callable[[str, int, int], None] | None
 
 
+#: 속성 키를 바꾸는 종류 — 타입의 칸, 인터페이스의 공통 속성(구현 타입 전부의 칸, ADR 0108).
+KEY_KINDS = ("property", "interface_property")
+
+
 @dataclass
 class Rename:
-    """무엇을 무엇으로 — `kind` 가 `property` 면 `type_slug` 타입의 키 `old` → `new`,
-    `type` 이면 slug `old` → `new`."""
+    """무엇을 무엇으로 — `old` → `new`. `kind` 마다 `type_slug` 가 그 주인이다:
+
+    - `property` — 타입 `type_slug` 의 속성 키, `type` — 타입 slug(ADR 0093)
+    - `interface_property` — 인터페이스 `type_slug` 의 공통 속성 키. 그 키는 구현 타입마다 제
+      칸으로도 있어 `owners`(인터페이스와 구현 타입 전부)의 칸이 함께 바뀐다(ADR 0108)
+    - `interface` — 인터페이스 slug, `relation` — 관계 종류 slug
+    - `relation_property` — 관계 종류 `type_slug` 의 선의 칸(관계 속성) 키"""
 
     kind: str
     type_slug: str
     old: str
     new: str
+    owners: frozenset[str] = frozenset()
+
+    def owns(self, owner: str | None) -> bool:
+        """`owner` 의 칸 `old` 가 바뀌나 — 타입의 칸이면 그 타입, 공통 속성이면 `owners`."""
+        if self.kind == "property":
+            return owner == self.type_slug
+        return self.kind == "interface_property" and owner in self.owners
 
     def key(self, owner: str | None, key: str) -> str:
-        if self.kind == "property" and owner == self.type_slug and key == self.old:
-            return self.new
-        return key
+        return self.new if key == self.old and self.owns(owner) else key
 
     def slug(self, slug: str) -> str:
-        return self.new if self.kind == "type" and slug == self.old else slug
+        """타입 · 인터페이스 slug — 둘은 이름을 나눠 쓰지 않는다(같은 이름이 둘일 수 없다)."""
+        return self.new if self.kind in ("type", "interface") and slug == self.old else slug
+
+    def relation(self, slug: str) -> str:
+        return self.new if self.kind == "relation" and slug == self.old else slug
+
+    def edge(self, relation: str | None, key: str) -> str:
+        """선의 칸(`out.bom~qty` 의 `qty`) — 그 걸음의 관계 종류가 바꾸는 종류일 때만."""
+        if self.kind == "relation_property" and relation == self.type_slug and key == self.old:
+            return self.new
+        return key
 
 
 @dataclass
@@ -121,12 +145,22 @@ class Plan:
     warnings: list[str] = field(default_factory=list)
     errors: list[str] = field(default_factory=list)
     core_consumers: list[str] = field(default_factory=list)
+    core: bool = False
+    """외부에 공개된 것을 바꾸나 — 공개 관계 종류 · 공개 타입이 구현한 인터페이스 · 공개
+    타입의 칸(ADR 0108). 참이면 적용에 `accept_core` 가 있어야 한다. 타입 하나의 키 · slug 는
+    라우터가 그 타입의 `core` 를 본다."""
     edits: list[Callable[[], None]] = field(default_factory=list, repr=False)
     """DB 에 적힌 자리를 바꾸는 일 — 정의 · 설정 · 주소. 객체 값은 따로(`move_values`)."""
 
     def place(self, what: str, count: int) -> None:
-        if count:
-            self.places.append(Place(what, count))
+        """같은 자리는 한 줄로 더한다 — 공통 속성은 구현 타입마다 같은 자리를 센다."""
+        if not count:
+            return
+        for one in self.places:
+            if one.what == what:
+                one.count += count
+                return
+        self.places.append(Place(what, count))
 
 
 # --- 주소 ------------------------------------------------------------------------
@@ -142,22 +176,35 @@ class Walker:
     def __init__(self, db: Session, rename: Rename) -> None:
         self.rename = rename
         self.ends = interfaces.load_ends(db)
-        self.types = {one.id: one.slug for one in db.scalars(select(ObjectType))}
-        self.props: dict[str, dict[str, PropertyDef]] = {}
-        for row in db.scalars(select(PropertyDef).where(PropertyDef.owner_kind == "type")):
-            owner = self.types.get(row.owner_id)
-            if owner is not None:
-                self.props.setdefault(owner, {})[row.key] = row
+        self.types = dict(db.execute(select(ObjectType.id, ObjectType.slug)).tuples().all())
+        # 걸음에 쓰는 것은 참조 칸의 대상뿐이다 — 정의 행을 통째로 읽지 않는다(타입 2천 개면
+        # 속성 수천 개).
+        self.refs: dict[str, dict[str, str]] = {}
+        for owner_id, key, target in db.execute(
+            select(PropertyDef.owner_id, PropertyDef.key, PropertyDef.ref_type_slug).where(
+                PropertyDef.owner_kind == "type", PropertyDef.ref_type_slug.is_not(None)
+            )
+        ):
+            owner = self.types.get(owner_id)
+            if owner is not None and target:
+                self.refs.setdefault(owner, {})[key] = target
         self.relations = {one.slug: one for one in db.scalars(select(RelationType))}
 
     def _single(self, slugs: Iterable[str] | None) -> str | None:
-        found = self.ends.expand(list(slugs or []))
-        return next(iter(found)) if found is not None and len(found) == 1 else None
+        wanted = list(slugs or [])
+        found = self.ends.expand(wanted)
+        if found is not None and len(found) == 1:
+            return next(iter(found))
+        # 끝이 인터페이스 하나면 그 인터페이스가 주인이다 — 공통 속성은 구현 타입 전부에 있어
+        # 그 키는 바꿀 수 있다(ADR 0108). 다른 바꾸기에는 「주인을 모름」 과 같다.
+        if len(wanted) == 1 and wanted[0] in self.ends.interfaces:
+            return wanted[0]
+        return None
 
     def _next(self, owner: str, kind: str, name: str) -> str | None:
         if kind == "ref":
-            prop = self.props.get(owner, {}).get(name)
-            return self._single([prop.ref_type_slug]) if prop and prop.ref_type_slug else None
+            target = self.refs.get(owner, {}).get(name)
+            return self._single([target]) if target else None
         if kind == "in" and ":" in name:
             return name.partition(":")[0]
         relation = self.relations.get(name)
@@ -176,15 +223,20 @@ class Walker:
             return value
         head, tilde, edge = value.partition("~")
         base, at, level = head.partition("@")
+        relation: str | None = None
         if base.startswith(PROP):
             base = PROP + self.rename.key(root, base[len(PROP) :])
         else:
             tokens = base.split(".")
             owner: str | None = root
             index = 0
-            while index + 1 < len(tokens) and tokens[index] in HOP_KINDS and owner:
+            # 주인을 놓쳐도(끝이 여럿인 관계) 끝까지 걷는다 — 관계 slug 와 `in.<타입>:<키>`
+            # 는 주인 없이도 그 이름만으로 정해지고, 그 뒤의 걸음이 주인을 되찾을 수 있다.
+            # 참조 칸의 키는 주인을 모르면 그대로 둔다(ADR 0108).
+            while index + 1 < len(tokens) and tokens[index] in HOP_KINDS:
                 kind, name = tokens[index], tokens[index + 1]
-                following = self._next(owner, kind, name)
+                following = self._next(owner or "", kind, name)
+                relation = None
                 if kind == "ref":
                     tokens[index + 1] = self.rename.key(owner, name)
                 elif kind == "in" and ":" in name:
@@ -192,17 +244,27 @@ class Walker:
                     tokens[index + 1] = (
                         f"{self.rename.slug(other)}:{self.rename.key(other, key)}"
                     )
+                else:
+                    tokens[index + 1] = self.rename.relation(name)
+                    relation = name
                 owner = following
                 index += 2
-            if owner and index == len(tokens) - 1:
-                tokens[index] = self.rename.key(owner, tokens[index])
+            if index == len(tokens) - 1:
+                relation = None
+                if owner:
+                    tokens[index] = self.rename.key(owner, tokens[index])
             base = ".".join(tokens)
+        if tilde:
+            # 선의 칸은 마지막 걸음이 관계일 때만 뜻이 있다(`out.bom~qty`).
+            edge = self.rename.edge(relation, edge)
         return base + (at + level if at else "") + (tilde + edge if tilde else "")
 
     def tree_relation(self, value: Any) -> Any:
-        """`ref:<타입>.<키>` — 참조 칸으로 세운 트리."""
-        if not isinstance(value, str) or not value.startswith("ref:"):
+        """트리를 세운 관계 — 관계 종류 slug, 또는 참조 칸으로 세운 `ref:<타입>.<키>`."""
+        if not isinstance(value, str):
             return value
+        if not value.startswith("ref:"):
+            return self.rename.relation(value)
         owner, _, key = value[len("ref:") :].partition(".")
         return f"ref:{self.rename.slug(owner)}.{self.rename.key(owner, key)}"
 
@@ -217,7 +279,7 @@ def list_view(spec: dict[str, Any] | None, rename: Rename, walker: Walker, owner
     if not isinstance(spec, dict):
         return spec
     out = copy.deepcopy(spec)
-    if rename.kind == "property" and owner == rename.type_slug:
+    if rename.owns(owner):
         old, new = PROP + rename.old, PROP + rename.new
         for name in ("columns", "search", "filters"):
             if name in out:
@@ -236,7 +298,7 @@ def list_view(spec: dict[str, Any] | None, rename: Rename, walker: Walker, owner
     tree = out.get("tree")
     if isinstance(tree, dict):
         tree = dict(tree)
-        if rename.kind == "property" and owner == rename.type_slug:
+        if rename.owns(owner):
             old, new = PROP + rename.old, PROP + rename.new
             if isinstance(tree.get("sort"), list):
                 tree["sort"] = _swap(tree["sort"], old, new)
@@ -299,7 +361,7 @@ def _areas(areas: list[Any], rename: Rename, walker: Walker) -> list[Any]:
         if not isinstance(area, dict):
             continue
         root = area.get("type_slug")
-        if rename.kind == "property" and root == rename.type_slug:
+        if rename.owns(root):
             for name in ("fields", "ref_line"):
                 if isinstance(area.get(name), list):
                     area[name] = _swap(area[name], rename.old, rename.new)
@@ -377,6 +439,7 @@ def _common_refusals(
 def _core(owner: ObjectType, consumers: list[str], out: Plan, what: str) -> None:
     if not owner.core:
         return
+    out.core = True
     out.core_consumers = consumers
     out.warnings.append(
         f"{owner.label}은(는) 외부에 공개 중입니다 — {what}은(는) 수신 시스템의 코드 · 주소에 "
@@ -445,6 +508,38 @@ def plan_property(
     old = prop.key
     out = Plan("property", owner.slug, old, to, f"{owner.label} · {prop.label}")
     rename = Rename("property", owner.slug, old, to)
+    type_property_parts(db, owner, prop, to, rename, out, skip_job=skip_job)
+    walker = Walker(db, rename)
+    _common_places(db, rename, walker, out)
+    alerts_warning(db, old, out)
+    env_warning(owner, old, to, out)
+    _core(owner, consumers, out, f"속성 키 「{old}」")
+    out.warnings.append(
+        "바깥에 적힌 것은 바꾸지 않습니다 — 정제 키트의 정의 · 칸 대응, 원천(datarelay) "
+        "레시피, "
+        f"MCP · 스크립트가 「{old}」 로 부르는 곳은 함께 고치십시오. 이 변경 전 스냅샷을 "
+        "복원하면 "
+        "옛 키가 빈 속성으로 되살아납니다."
+    )
+    return out
+
+
+def type_property_parts(
+    db: Session,
+    owner: ObjectType,
+    prop: PropertyDef,
+    to: str,
+    rename: Rename,
+    out: Plan,
+    *,
+    skip_job: uuid.UUID | None = None,
+    shared: bool = False,
+) -> None:
+    """타입 하나의 칸 `prop.key` → `to` — 막을 것과 그 타입에 딸린 자리(객체 값 · 정의 ·
+    타입 설정 · 데이터 소스 · 뜻 찾기 · 지도 · 검토함). 타입의 키 바꾸기와 공통 속성 키
+    바꾸기(구현 타입마다, `shared`, ADR 0108)가 함께 쓴다 — 주소(`_common_places`)와 바깥
+    알림은 부르는 쪽이 한 번."""
+    old = prop.key
     _common_refusals(db, owner, out.errors, skip_job)
     if prop.data_type in DETACHED_KINDS:
         out.errors.append(
@@ -452,12 +547,13 @@ def plan_property(
             "표가 "
             "이 키로 묶여 있습니다."
         )
-    bound = interfaces.bound_keys(interfaces.load(db), owner.slug).get(old)
-    if bound:
-        out.errors.append(
-            f"{prop.label}은(는) 인터페이스 「{bound}」 의 공통 속성이라 타입에서 바꾸지 "
-            "않습니다."
-        )
+    if not shared:
+        bound = interfaces.bound_keys(interfaces.load(db), owner.slug).get(old)
+        if bound:
+            out.errors.append(
+                f"{prop.label}은(는) 인터페이스 「{bound}」 의 공통 속성이라 타입에서 바꾸지 "
+                "않습니다 — 인터페이스에서 바꾸면 구현 타입 전부가 함께 바뀝니다."
+            )
     defs = list(
         db.scalars(
             select(PropertyDef).where(
@@ -479,13 +575,13 @@ def plan_property(
     orphan = _count_with(db, owner.id, to)
     if orphan:
         out.errors.append(
-            f"키 「{to}」 에 값이 남은 객체가 {orphan:,}건 있습니다(예전에 삭제한 속성의 "
-            "저장값) "
-            "— 섞이지 않게 다른 키를 고르십시오."
+            f"{owner.label}: 키 「{to}」 에 값이 남은 객체가 {orphan:,}건 있습니다(예전에 "
+            "삭제한 속성의 저장값) — 섞이지 않게 다른 키를 고르십시오."
         )
 
-    out.objects = _count_with(db, owner.id, old)
-    out.place("객체 값", out.objects)
+    count = _count_with(db, owner.id, old)
+    out.objects += count
+    out.place("객체 값", count)
     edited = db.scalar(
         select(func.count())
         .select_from(ObjectInstance)
@@ -511,13 +607,13 @@ def plan_property(
             out.edits.append(_setter(owner, name, value))
     out.place("타입 설정(앞머리 · 개정 칸 · 이름 틀)", len(settings))
 
-    walker = Walker(db, rename)
-    _common_places(db, rename, walker, out)
     _sources(db, owner, rename, out)
     _semantic(db, owner, rename, out)
     _graph_map(db, owner, rename, out)
     _review_ids(db, f"{owner.slug}:{old}:", f"{owner.slug}:{to}:", out)
 
+
+def alerts_warning(db: Session, old: str, out: Plan) -> None:
     alerts = db.scalar(
         select(func.count())
         .select_from(MetricAlert)
@@ -529,6 +625,9 @@ def plan_property(
             "칸이 이 "
             "속성이면 경보에서 수정하십시오."
         )
+
+
+def env_warning(owner: ObjectType, old: str, to: str, out: Plan) -> None:
     env = _env_mentions(f"{owner.slug}.{old}")
     if env:
         out.warnings.append(
@@ -536,15 +635,6 @@ def plan_property(
             f"「{owner.slug}.{to}」 "
             "로 고치십시오(바꾸지 않으면 그 색인 · 계산이 빠집니다)."
         )
-    _core(owner, consumers, out, f"속성 키 「{old}」")
-    out.warnings.append(
-        "바깥에 적힌 것은 바꾸지 않습니다 — 정제 키트의 정의 · 칸 대응, 원천(datarelay) "
-        "레시피, "
-        f"MCP · 스크립트가 「{old}」 로 부르는 곳은 함께 고치십시오. 이 변경 전 스냅샷을 "
-        "복원하면 "
-        "옛 키가 빈 속성으로 되살아납니다."
-    )
-    return out
 
 
 def _count_with(db: Session, type_id: uuid.UUID, key: str) -> int:
@@ -812,10 +902,20 @@ def apply_edits(db: Session, plan: Plan) -> None:
     db.flush()
 
 
-def residual(db: Session, plan: Plan, *, large_ref: bool) -> list[str]:
+def residual(
+    db: Session,
+    plan: Plan,
+    *,
+    large_ref: bool,
+    near: Collection[str] | None = None,
+    everywhere: bool = False,
+) -> list[str]:
     """바꾼 뒤에도 **깨지는** 뷰 · 지표 — 걸음의 상대가 여럿이라 못 바꾼 주소 등. 세이브포인트
     안에서 정의 · 주소를 바꿔 보고 되돌린다(`retype.breaking`). 큰 참조 칸은 키를 바꾸는 순간
-    참조 색인을 통째로 다시 세우는 트리거가 돌아 흉내가 비싸다 — 건너뛰고 그렇다고 말한다."""
+    참조 색인을 통째로 다시 세우는 트리거가 돌아 흉내가 비싸다 — 건너뛰고 그렇다고 말한다.
+
+    `near` — 다시 지을 뷰 · 지표의 뿌리(안 주면 계획의 타입). 관계 종류는 그 양끝, 끝을 안
+    정한 종류는 `everywhere`(전부, ADR 0108)."""
     from app.modules.ontology import retype
 
     if large_ref:
@@ -826,7 +926,13 @@ def residual(db: Session, plan: Plan, *, large_ref: bool) -> list[str]:
         ]
     return [
         f"바꾼 뒤에도 깨집니다(주소를 자동으로 못 바꿈) — {one}"
-        for one in retype.breaking(db, lambda: apply_edits(db, plan))
+        # 바꾸는 키 · slug 는 그 타입의 것이다 — 그 타입에서 걸음으로 닿지 않는 뷰 · 지표는
+        # 다시 짓지 않는다(`retype._around`).
+        for one in retype.breaking(
+            db,
+            lambda: apply_edits(db, plan),
+            near=None if everywhere else (near if near is not None else {plan.slug}),
+        )
     ]
 
 

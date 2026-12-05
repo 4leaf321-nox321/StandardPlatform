@@ -29,7 +29,9 @@ from app.database import SessionLocal, engine, get_db
 from app.logging_setup import setup_logging
 from app.modules.accounts import routes as accounts_routes
 from app.modules.accounts import services as accounts_services
+from app.modules.aiexamples import routes as aiexamples_routes
 from app.modules.audit import routes as audit_routes
+from app.modules.auth import delegation
 from app.modules.auth import routes as auth_routes
 from app.modules.board import models as board_models
 from app.modules.board import routes as board_routes
@@ -45,9 +47,11 @@ from app.modules.graph import cypherroutes as graph_cypher_routes
 from app.modules.graph import routes as graph_routes
 from app.modules.jobs import routes as jobs_routes
 from app.modules.jobs import services as jobs_services
+from app.modules.jobs import token_apply as jobs_token_apply
 from app.modules.metrics import insight_routes as metrics_insight_routes
 from app.modules.metrics import routes as metrics_routes
 from app.modules.metrics import services as metrics_services
+from app.modules.migration import routes as migration_routes
 from app.modules.notices import routes as notices_routes
 from app.modules.notifications import routes as notifications_routes
 from app.modules.objects import attachments as objects_attachments
@@ -60,10 +64,12 @@ from app.modules.objects import quality as objects_quality
 from app.modules.objects import review as objects_review
 from app.modules.objects import routes as objects_routes
 from app.modules.objects import services as objects_services
+from app.modules.objects import undelete as objects_undelete
 from app.modules.objects import watches as objects_watches
 from app.modules.ontology import profile as ontology_profile
 from app.modules.ontology import proposal_review as ontology_proposal_review
 from app.modules.ontology import proposal_routes as ontology_proposal_routes
+from app.modules.ontology import restriction_routes as ontology_restriction_routes
 from app.modules.ontology import routes as ontology_routes
 from app.modules.rdf import routes as rdf_routes
 from app.modules.review import links as review_links
@@ -75,6 +81,7 @@ from app.modules.server import performance as server_performance
 from app.modules.server import routes as server_routes
 from app.modules.server import services as server_services
 from app.modules.slides import routes as slides_routes
+from app.modules.slides import services as slides_services
 from app.modules.webhooks import routes as webhooks_routes
 from app.modules.webhooks import services as webhooks_services
 from app.modules.workspaces import routes as workspaces_routes
@@ -153,9 +160,13 @@ def _api_router(settings: Settings) -> APIRouter:
     # 도메인은 여전히 이 저장소에 없고, 여기 정의로 얹힌다.
     # 정의 제안(ADR 0096) — 정의 라우터와 경로가 겹치지 않지만 먼저 둔다(`/ontology/{…}`).
     router.include_router(ontology_proposal_routes.router)
+    router.include_router(ontology_restriction_routes.router)
     router.include_router(ontology_routes.router)
     # 문서(ADR 0053) — 객체 라우터보다 먼저(`/{type}/{id}/…` 의 넓은 경로에 먹히지 않게).
     router.include_router(objects_documents.router)
+    # 지운 객체 · 되살리기(ADR 0106) — `/{type}/deleted` 가 상세(`/{type}/{id}`)에
+    # 먹히지 않게 먼저.
+    router.include_router(objects_undelete.router)
     router.include_router(objects_routes.router)
     # 기록을 미리 세어 둔 값 — 물으면 데이터로 바로 답한다(ADR 0013).
     router.include_router(metrics_routes.router)
@@ -163,6 +174,9 @@ def _api_router(settings: Settings) -> APIRouter:
     router.include_router(metrics_insight_routes.router)
     # 정의 · 객체 · 관계를 한 묶음으로 — 로컬 정제 도구(pipeline/)가 부른다.
     router.include_router(bundles_routes.router)
+    # 데이터 이관(ADR 0104) — 시스템 관리자만. **토큰 범위를 등록하지 않는다**(아래 PAT 범위
+    # 참고).
+    router.include_router(migration_routes.router)
     router.include_router(graph_routes.router)
     # 밤 그래프 계산(ADR 0067) — 기대는 수 · 군집 · 비슷한 것 · 다리 역할.
     router.include_router(graph_calc_routes.router)
@@ -174,6 +188,8 @@ def _api_router(settings: Settings) -> APIRouter:
     router.include_router(server_routes.router)
     # 사람이 판단할 일을 한 곳에서 한꺼번에 — 원래 자리에서 읽어 모은다(ADR 0027).
     router.include_router(review_routes.router)
+    # 사람이 맞다고 한 「질문 → 호출」 — 비슷한 질문의 예시로 AI 에게 돌려준다(ADR 0111).
+    router.include_router(aiexamples_routes.router)
 
     # --- 확장의 라우터 ---------------------------------------------------
     # 코어는 확장을 import 하지 않는다. 이름으로 찾아 붙이는 자리가 여기 하나다.
@@ -230,6 +246,9 @@ def _register_extensions() -> None:
     extensions.register_workspace_content(metrics_services.workspace_content)
     # 객체에 붙는 첨부 — 객체가 있나 · 고칠 수 있나 · 파일 칸인가 · 이미지만인가(ADR 0012).
     extensions.register_attachment_owner("objects", objects_attachments.owner)
+    # 객체를 병합하면 장표의 주제 · 고른 기록도 이긴 쪽으로(ADR 0106). 안 걸면 장표가 지운 진
+    # 쪽을 들고 「주제가 없습니다」 를 말한다.
+    extensions.register_object_merge(slides_services.move_on_merge)
     # 게시글의 첨부 — 작성자가 자기 글에 붙이고 뗀다(ADR 0033). 안 걸면 첨부의 예전 규칙
     # (전역은 시스템 관리자만)이 걸려 작성자가 파일을 못 붙인다.
     extensions.register_attachment_owner(
@@ -324,6 +343,8 @@ def _register_extensions() -> None:
         "/api/objects/*/relations/export",
         # 전수 집계를 작업으로(ADR 0079) — 세어서 결과 파일을 주기만 한다.
         "/api/objects/*/census/job",
+        # 결과 파일을 브라우저가 바로 받는 한 번 쓰는 표(ADR 0104) — 받기와 같은 읽기다.
+        "/api/jobs/*/download-ticket",
     ):
         scopes.register_read_only_post_pattern(pattern)
     # **이름 풀기도 읽기다.** POST 인 이유는 이름을 오백 개까지 담기 때문이고(주소에 넣을 수
@@ -374,9 +395,16 @@ def _register_extensions() -> None:
     # 관리의 쓰기라 토큰에 열지 않았다 — 그러면 결론을 읽는 AI 가 사람이 「확인함」 이라
     # 한 것을 내리지 못한다(2026-10-25 사용자 결정, ADR 0032).
     scopes.register_write_scope("/api/insights", "ontology:write")
+    # 검증된 호출 예시(ADR 0111) — 저장 · 삭제는 그 설치의 모든 AI 를 끌고 가는 일이라 정의와
+    # 같은 범위다. 사람의 권한(시스템 관리자)이 그대로 막는다.
+    scopes.register_write_scope("/api/call-examples", "ontology:write")
+    # **데이터 이관(`/api/migration`, ADR 0104)은 일부러 열지 않는다** — 설치의 데이터 전부를
+    # 파일로 내보내거나 덮어쓰는 일이라 사람이 화면에서(시스템 관리자) 하거나 서버에서
+    # `scripts/migration.py` 로 한다. 열지 않았으므로 어떤 토큰으로도 그 POST 는 막힌다.
     # `import` 는 POST 지만 `dry_run` 이면 아무것도 안 바꾼다. 그래도 **읽기로
     # 열지 않는다** — 같은 경로가 적용도 하기 때문이다. 읽기 토큰은 `schema` 로
     # 본다.
+    _register_token_admin_only()
 
     # --- 여기에 도메인 확장을 더한다 ---------------------------------------
     #
@@ -390,6 +418,80 @@ def _register_extensions() -> None:
     #
     #   scopes.register_write_scope("/api/equipment", "equipment:write")
     #   scopes.register_read_only_post("/api/search/")
+
+
+#: **토큰이면 시스템 관리자만** 하는 쓰기 — MCP 의 위험 도구(`DESTRUCTIVE_TOOLS`, ADR 0030)가
+#: 부르는 REST 자리. 범위가 있어도, 부서 관리자가 화면에서는 할 수 있어도 토큰으로는 막는다
+#: (`shared/auth.py` 의 `_enforce_token_admin_only`). MCP 에서만 막던 때는 같은 토큰으로
+#: REST 를 바로 부르면 그대로 됐다(2026-12-05 점검). 정의의 쓰기는 사람에게도 시스템
+#: 관리자만이라 바뀌는 것이 없지만, 목록이 위험 도구와 한 줄씩 맞게 함께 적는다.
+#:
+#: **일부러 뺀 것** — 묶음 되돌리기(`/api/bundles/runs/{id}/undo`)는 정제 키트의 `run_undo` ·
+#: 명령 창의 `undo --apply` 가 쓰고(ADR 0100), 확장의 API(`/api/ext/…`)는 확장이 제 범위로 연다
+#: (MCP 의 `extension_call` 은 그대로 막는다). 계획의 적용은 키트가 넣는 종류만 연다
+#: (`jobs.token_apply`).
+_TOKEN_ADMIN_ONLY: tuple[tuple[str, str], ...] = (
+    # 객체 — 삭제(하나 · 여럿 · 참조를 비우고 작업으로) · 병합 · 복원 · 관계 해제 · 일괄 수정
+    ("DELETE", "/api/objects/*/*"),
+    ("POST", "/api/objects/*/bulk-delete"),
+    ("POST", "/api/objects/*/*/detach/job"),
+    ("POST", "/api/objects/*/*/merge"),
+    ("POST", "/api/objects/*/*/merge/job"),
+    ("POST", "/api/objects/*/*/restore"),
+    ("DELETE", "/api/objects/*/*/relations/*"),
+    ("POST", "/api/objects/*/bulk-edit"),
+    ("POST", "/api/objects/*/bulk-edit/*/undo"),
+    ("DELETE", "/api/attachments/*"),
+    # 정의 — 삭제 · 스냅샷 복원 · 종류 변경 · 고를 값 이름 변경 · 키 · slug 변경 · 옮기기
+    ("DELETE", "/api/ontology/groups/*"),
+    ("DELETE", "/api/ontology/types/*"),
+    ("DELETE", "/api/ontology/interfaces/*"),
+    ("DELETE", "/api/ontology/relation-types/*"),
+    ("DELETE", "/api/ontology/types/*/properties/*"),
+    ("DELETE", "/api/ontology/interfaces/*/properties/*"),
+    ("POST", "/api/ontology/snapshots/*/restore"),
+    ("POST", "/api/ontology/*/*/properties/*/retype"),
+    ("POST", "/api/ontology/*/*/properties/*/retype/job"),
+    ("POST", "/api/ontology/*/*/properties/*/rename-option"),
+    ("POST", "/api/ontology/types/*/rename"),
+    ("POST", "/api/ontology/types/*/properties/*/rename-key"),
+    ("POST", "/api/ontology/types/*/properties/*/rename-key/job"),
+    ("POST", "/api/ontology/types/*/move"),
+    ("POST", "/api/ontology/types/*/move/job"),
+    # 작업 — 여럿 한 번에 적용 · 취소, 작업 파일 정리
+    ("POST", "/api/jobs/apply"),
+    ("POST", "/api/jobs/*/cancel"),
+    ("POST", "/api/jobs/cancel"),
+    ("POST", "/api/jobs/maintenance/purge"),
+    # 검토함 — 적용 · 일괄 처리 · 묶음 복원
+    ("POST", "/api/review/apply"),
+    ("POST", "/api/review/bulk"),
+    ("POST", "/api/review/batches/*/undo"),
+    # 설정 삭제 — 지표 · 경보 · 데이터 소스 · 저장된 뷰 · 장표 · 장표 틀
+    ("DELETE", "/api/metrics/*"),
+    ("DELETE", "/api/metrics/*/alerts/*"),
+    ("DELETE", "/api/datasources/*"),
+    ("DELETE", "/api/objects/*/views/*"),
+    ("DELETE", "/api/slides/*"),
+    ("DELETE", "/api/slides/templates/*"),
+)
+
+
+def _register_token_admin_only() -> None:
+    for method, pattern in _TOKEN_ADMIN_ONLY:
+        if pattern == "/api/objects/*/*":
+            # 관계 제안의 철회(`DELETE /api/objects/relation-proposals/{id}`)는 같은 모양의
+            # 고정 경로다 — 지우기가 아니다(타입 slug 에는 `-` 가 못 든다).
+            scopes.register_token_admin_only(
+                method, pattern, unless=lambda _db, got: got[0] == "relation-proposals"
+            )
+        else:
+            scopes.register_token_admin_only(method, pattern)
+    # 한 건 적용 — 정제 키트가 사람의 확인 뒤에 넣는 종류(묶음 가져오기 · 되돌리기 · 문서
+    # 올리기)만 관리자가 아니어도 연다.
+    scopes.register_token_admin_only(
+        "POST", "/api/jobs/*/apply", unless=jobs_token_apply.kit_may_apply
+    )
 
 
 #: `index.html` 의 확장 메타에 박아 두고 요청마다 바꿔 끼우는 자리.
@@ -488,17 +590,49 @@ def _mount_spa(app: FastAPI, settings: Settings) -> None:
     logger.info("SPA 서빙: %s", dist)
 
 
+def _secret_problem(value: str, *, default: str | None = None) -> str | None:
+    """운영에 못 쓰는 비밀이면 까닭 — 기본값 · 예시의 자리표(`REPLACE_…`) · 32자 미만."""
+    if default is not None and value == default:
+        return "기본값입니다"
+    if value.strip().upper().startswith("REPLACE_"):
+        return f"예시 파일의 자리표 그대로입니다({value.strip()})"
+    # 하한은 위임 비밀의 진단과 같은 값이다(`delegation.SECRET_MIN_CHARS` — 32자).
+    # `deploy.sh` 는 `token_urlsafe(48)` · `openssl rand -hex 32`(둘 다 64자)를 만든다.
+    least = delegation.SECRET_MIN_CHARS
+    if len(value.strip()) < least:
+        return f"{len(value.strip())}자로 짧습니다(최소 {least}자)"
+    return None
+
+
 def _guard_production_secrets(settings: Settings) -> None:
-    """운영에서 기본 비밀키로 뜨는 것을 막는다.
+    """운영에서 기본 · 자리표 · 짧은 비밀키로 뜨는 것을 막는다.
 
     기본값이 그대로 배포되면 누구나 access 토큰을 위조할 수 있다. **경고 로그는
-    아무도 읽지 않으므로 기동 자체를 거부한다.**
+    아무도 읽지 않으므로 기동 자체를 거부한다.** 기본값만 보던 때는 예시 파일의 자리표
+    (`REPLACE_WITH_RANDOM_48_CHAR_SECRET` — 저장소가 공개라 누구나 안다)나 `secret` 같은 짧은
+    값으로도 운영이 떴다(2026-12-05 점검). 개발(`APP_ENV=development`)은 그대로 뜬다.
+
+    게이트웨이 위임 비밀(`HEAX_SSO_SECRET`)도 같다 — 그 비밀을 아는 쪽은 **아무 사람의
+    이메일로** 그 사람 명의의 토큰을 받는다(ADR 0028). 비우면 위임이 꺼질 뿐이라 비운 것은
+    막지 않고, 적었는데 짧거나 자리표면 막는다(전에는 서버 화면의 경고뿐이었다).
     """
     if settings.app_env != "production":
         return
-    if settings.jwt_secret == Settings.model_fields["jwt_secret"].default:
+    problem = _secret_problem(
+        settings.jwt_secret, default=Settings.model_fields["jwt_secret"].default
+    )
+    if problem:
         raise RuntimeError(
-            "JWT_SECRET 이 기본값입니다. .env 에 난수 값을 넣고 다시 시작하세요."
+            f"JWT_SECRET 이 {problem}. .env 에 난수 값(예: python3 -c 'import secrets; "
+            "print(secrets.token_urlsafe(48))')을 넣고 다시 시작하세요."
+        )
+    sso = settings.heax_sso_secret
+    problem = _secret_problem(sso) if sso.strip() else None
+    if problem:
+        raise RuntimeError(
+            f"HEAX_SSO_SECRET 이 {problem}. openssl rand -hex 32 로 다시 만들어 .env 에 넣고 "
+            "포털 담당에게 다시 전한 뒤 시작하세요(게이트웨이 위임을 안 쓰면 그 줄을 "
+            "비웁니다)."
         )
 
 

@@ -26,7 +26,7 @@ import hashlib
 import json
 import re
 import uuid
-from collections.abc import Callable, Iterable, Iterator, Mapping
+from collections.abc import Callable, Collection, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -38,7 +38,7 @@ from app.modules.accounts.models import User
 from app.modules.objects import bulk, rewrite, typecounts
 from app.modules.objects.models import ObjectInstance
 from app.modules.ontology import conversion, interfaces, views
-from app.modules.ontology.models import ObjectType, PropertyDef
+from app.modules.ontology.models import ObjectInterface, ObjectType, PropertyDef, RelationType
 from app.shared import audit, system_sources
 from app.shared.batches import chunks
 
@@ -1018,7 +1018,83 @@ def _metric_error(db: Session, metric: Any) -> str | None:
     return None
 
 
-def breaking(db: Session, mutate: Callable[[], None]) -> list[str]:
+def _around(db: Session, near: Collection[str]) -> set[uuid.UUID] | None:
+    """`near` 의 타입까지 **걸음으로 닿을 수 있는** 타입의 id — 어느 타입에서나 닿으면
+    None(전부).
+
+    뷰 · 지표는 자기 타입에서 걸음(참조 칸 `ref.` · 들어오는 참조 `in.타입:칸` · 관계)으로만
+    다른 타입의 정의를 읽는다(`paths.Resolver`). 그러니 `near` 와 이어지지 않은 타입에 뿌리를
+    둔 뷰 · 지표는 이 변경이 고친 정의에 닿지 않는다. 걸음은 방향을 안 가린다고 넉넉히
+    본다(들어오는 참조 · 반대 방향 관계가 있다). 인터페이스를 적은 끝은 구현 타입으로 편다.
+
+    - 원 표를 비추는 타입(부서 · 계정)은 칸 정의가 없어 그 너머로 걷지 못한다(`fields_of`) —
+      닿기만 하고 거쳐 가지 않는다. 안 그러면 부서를 가리키는 타입이 모두 하나로 이어진다.
+    - 끝을 안 정한 관계 종류: 양쪽 다 비었으면 걸음의 상대가 없어 거기서 멈춘다(잇지 않는다).
+      한쪽만 비었으면 **모든 타입**이 다른 쪽 끝(하나일 때)으로 걷는다 — 그 끝이 `near` 와
+      이어져 있으면 어디서나 닿으므로 None.
+    """
+    ends = interfaces.load_ends(db)
+    members: dict[str, set[str]] = {}
+    for slug, reach in ends.reach.items():
+        for one in reach:
+            members.setdefault(one, set()).add(slug)
+
+    def spread(slugs: Iterable[str | None]) -> set[str]:
+        return {each for one in slugs if one for each in members.get(one, {one})}
+
+    rows = db.execute(select(ObjectType.id, ObjectType.slug, ObjectType.kind_class)).all()
+    slug_of = {row.id: row.slug for row in rows}
+    sinks = {row.slug for row in rows if row.kind_class == "system"}
+    owners = dict(db.execute(select(ObjectInterface.id, ObjectInterface.slug)).tuples().all())
+    links: dict[str, set[str]] = {}
+
+    def tie(left: set[str], right: set[str]) -> None:
+        for one in left:
+            links.setdefault(one, set()).update(right)
+        for one in right:
+            links.setdefault(one, set()).update(left)
+
+    for owner_kind, owner_id, target in db.execute(
+        select(PropertyDef.owner_kind, PropertyDef.owner_id, PropertyDef.ref_type_slug).where(
+            PropertyDef.data_type == "object_ref",
+            PropertyDef.owner_kind.in_(("type", "interface")),
+        )
+    ):
+        owner = slug_of.get(owner_id) if owner_kind == "type" else owners.get(owner_id)
+        if owner and target:
+            tie(spread([owner]), spread([target]))
+    everywhere: set[str] = set()
+    for index, (src, dst) in enumerate(
+        db.execute(select(RelationType.src_type_slugs, RelationType.dst_type_slugs))
+    ):
+        if not src and not dst:
+            continue
+        if not src or not dst:
+            written = list(src or dst or [])
+            if len(written) == 1:
+                everywhere |= spread(written)
+            continue
+        # 관계 하나의 끝 전부를 한 마디에 — 끝끼리 서로 이으면 끝 수의 제곱이 된다(slug 에는
+        # `#` 이 안 들어가 타입과 안 겹친다).
+        tie({f"#관계{index}"}, spread(src) | spread(dst))
+    seen = spread(near)
+    todo = list(seen)
+    while todo:
+        one = todo.pop()
+        if one in sinks and one not in near:
+            continue
+        for other in links.get(one, ()):
+            if other not in seen:
+                seen.add(other)
+                todo.append(other)
+    if seen & everywhere:
+        return None
+    return {type_id for type_id, slug in slug_of.items() if slug in seen}
+
+
+def breaking(
+    db: Session, mutate: Callable[[], None], *, near: Collection[str] | None = None
+) -> list[str]:
     """저장된 뷰 · 홈 위젯 · **지표** 가운데 `mutate` 로 **새로** 깨지는 것.
 
     손으로 견주지 않고 **흉내 낸다** — 세이브포인트 안에서 바꾼 뒤, 저장할 때 · 계산할 때와
@@ -1026,22 +1102,44 @@ def breaking(db: Session, mutate: Callable[[], None]) -> list[str]:
     손으로 견주면 다른 타입의 뷰 · 지표를 놓친다. 원래 깨져 있던 것은 이 변경 탓이 아니라
     말하지 않는다. 속성 삭제(`ontology.routes`)와 종류 변경이 함께 쓴다 — 지표는 예전에 둘 다
     안 봤다(2026-10-08).
+
+    `near` — 변경이 정의를 고치는 타입(slug). 주면 그 타입에서 걸음으로 닿는 타입에 뿌리를 둔
+    뷰 · 지표(와 그것을 분모로 쓰는 지표)만 다시 짓는다(`_around`) — 이어지지 않은 타입의 것은
+    이 변경에 닿지 않는다. 변경이 **새 걸음**을 만들면(참조 칸의 대상을 다른 타입으로) 그
+    새 상대도 `near` 에 넣는다.
     """
     from app.modules.metrics.models import MetricDef
     from app.modules.objects.models import SavedView
 
     saved = list(db.scalars(select(SavedView)))
     metrics = list(db.scalars(select(MetricDef)))
+    roots = _around(db, near) if near is not None else None
+    if roots is not None:
+        saved = [one for one in saved if one.type_id in roots]
+        source_of = {one.slug: one.source_type_id for one in metrics}
+
+        def reaches(metric: MetricDef) -> bool:
+            if metric.source_type_id in roots:
+                return True
+            denominator = (metric.spec or {}).get("denominator")
+            wanted = denominator.get("metric") if isinstance(denominator, dict) else None
+            return source_of.get(str(wanted)) in roots
+
+        metrics = [one for one in metrics if reaches(one)]
     if not saved and not metrics:
         return []
-    before = {one.id: _view_error(db, one) for one in saved}
-    counted = {one.id: _metric_error(db, one) for one in metrics}
+    # 설치 전체의 정의는 바꾸기 전 · 뒤에 **한 번씩만** 읽는다(`interfaces.held`) — 지표 하나를
+    # 지을 때마다 다시 읽으면 뷰 · 지표 수 x 타입 수가 된다.
+    with interfaces.held(db):
+        before = {one.id: _view_error(db, one) for one in saved}
+        counted = {one.id: _metric_error(db, one) for one in metrics}
     savepoint = db.begin_nested()
     try:
         mutate()
         db.flush()
-        after = {one.id: _view_error(db, one) for one in saved}
-        recounted = {one.id: _metric_error(db, one) for one in metrics}
+        with interfaces.held(db):
+            after = {one.id: _view_error(db, one) for one in saved}
+            recounted = {one.id: _metric_error(db, one) for one in metrics}
     finally:
         savepoint.rollback()
     broken = [one for one in saved if before[one.id] is None and after[one.id] is not None]

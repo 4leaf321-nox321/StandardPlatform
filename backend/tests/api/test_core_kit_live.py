@@ -172,6 +172,12 @@ def test_키트가_고침_삭제_합치기_식별자_변경을_따라가_처음_
     assert _held(ours, vendor, part) == _held(fresh, vendor, part)
 
 
+#: 실제 창구에는 있고 시험장에는 아직 없는 칸 — 옛 이름(ADR 0108 §3). 코어 연동 키트(지시서 ·
+#: 정답 구현 · 시험장)는 이번에 따라가지 않는다(옛 키트는 모르고 지나간다) — 다음 키트 판에서
+#: 시험장에 넣고 여기서 뺀다.
+KIT_NOT_YET = {"previous_slugs"}
+
+
 def test_시험장의_응답_모양이_실제_창구와_같다(client: TestClient, admin: Signed) -> None:
     """받는 쪽 AI 는 시험장(가짜 SP)에 맞춰 만든다 — 칸 이름이 실제와 어긋나면 시험장에서만
     통하는 코드가 나온다. 실제 창구가 칸을 바꾸면 시험장도 같이 바꾸라고 여기서 깨진다."""
@@ -218,8 +224,9 @@ def test_시험장의_응답_모양이_실제_창구와_같다(client: TestClien
     assert set(fake_catalog) == set(real_catalog)
     real_type = next(one for one in real_catalog["types"] if one["slug"] == part)
     fake_type = next(one for one in fake_catalog["types"] if one["slug"] == "part")
-    assert set(fake_type) == set(real_type)
-    assert set(fake_type["relation_kinds"][0]) == set(real_type["relation_kinds"][0])
+    assert set(fake_type) == set(real_type) - KIT_NOT_YET
+    real_kind = set(real_type["relation_kinds"][0])
+    assert set(fake_type["relation_kinds"][0]) == real_kind - KIT_NOT_YET
     assert set(fake_type["relation_kinds"][0]["dst"][0]) == set(
         real_type["relation_kinds"][0]["dst"][0]
     )

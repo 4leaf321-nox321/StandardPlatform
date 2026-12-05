@@ -29,6 +29,26 @@ RestartSec=10
 TimeoutStopSec=120
 KillSignal=SIGTERM
 
+# ── 메모리 상한 ──────────────────────────────────────────────────────────────────────
+# 상한이 없으면 폭주한 작업(큰 묶음 내보내기 · 지도 계산 …)이 서버 메모리를 다 쓰고, 그때 커널의
+# OOM killer 는 **서버 전체에서** 가장 큰 프로세스를 고른다 — 단독 서버에서 그것은 대개
+# PostgreSQL 이다(DB 가 죽으면 앱 · 백업 · 다른 플랫폼까지 선다). 이 유닛(cgroup) 안에서 넘치면
+# **이 유닛 안의 것만** 죽는다: 워커가 다시 뜨고(Restart=on-failure), 하던 작업은 다른 워커의
+# 「멎은 작업 복구」 가 거둔다(다시 안 돌리는 종류는 「메모리를 다 써 강제 종료됐을 수 있습니다」).
+#   MemoryHigh  넘으면 늦춘다(캐시를 먼저 회수) — 죽이지 않는다
+#   MemoryMax   넘으면 이 유닛 안에서 OOM — 죽인다
+#   %           이 서버의 물리 메모리에 대한 비율. PostgreSQL(shared_buffers 25%, pg-tune.sh) · 웹 몫을 남긴다
+# **바꾸려면 이 파일이 아니라 드롭인으로** — 이 파일은 deploy.sh update 가 다시 쓴다. 드롭인은 남는다:
+#   sudo systemctl edit <slug>-worker      →  [Service] 아래 MemoryMax=24G 처럼 · 끄기는 MemoryMax=infinity
+#   sudo systemctl restart <slug>-worker
+# 한 서버에 플랫폼이 여럿이면 각 워커의 상한을 나눠 낮춘다(README 6장). cgroup v2(우분투 22.04 이상) 기준.
+MemoryHigh=40%
+MemoryMax=50%
+# 커널이 이 유닛의 프로세스를 죽이면 유닛을 멈추고(남은 것까지) 위의 Restart 로 다시 띄운다.
+OOMPolicy=stop
+# 서버 전체가 모자란 날(유닛 상한의 합이 메모리를 넘는다)에도 커널이 DB 보다 워커를 먼저 고르게.
+OOMScoreAdjust=500
+
 NoNewPrivileges=true
 ProtectSystem=full
 ProtectHome=false

@@ -46,6 +46,7 @@ from app.modules.accounts.models import User
 from app.modules.objects import explode, graph
 from app.modules.objects.models import ObjectInstance
 from app.modules.ontology.models import ObjectType, PropertyDef
+from app.shared import viewlimits
 from app.shared.permissions import visible_owner_clause
 
 
@@ -176,9 +177,14 @@ def compute(
         else []
     )
     labels = {d.key: d.label for d in defs}
+    # 보는 사람에게 가려진 칸(열람 제한, ADR 0112)의 합 · 평균은 싣지 않는다 — 모은 값도
+    # 값이다.
+    hidden = viewlimits.limits_of(user).masked_keys(object_type.id)
     out: list[Rollup] = []
     for spec in specs:
         key = str(spec["property"])
+        if key in hidden:
+            continue
         fn = str(spec.get("fn") or "sum")
         weighted = bool(spec.get("weighted"))
         leaves_only = bool(spec.get("leaves_only"))

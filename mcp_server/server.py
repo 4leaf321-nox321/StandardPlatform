@@ -95,7 +95,7 @@ BASE_INSTRUCTIONS = (
     "  지우거나 묶을 정의를 찾는다     ontology_check (후보만 — 정리는 미리 보기로)\n"
     "  속성 종류 · 고를 값 이름 · 승격  ontology_retype · ontology_rename_option · "
     "ontology_promote\n"
-    "  속성 키 · 타입 slug 바꾸기       ontology_rename (apply=false 로 먼저)\n"
+    "  키 · slug 바꾸기(관계 · 인터페이스도)  ontology_rename (apply=false 로 먼저)\n"
     "  같은 개념의 두 타입을 합치기     ontology_move (apply=false 로 먼저)\n"
     "  정의를 그때로 되돌린다          ontology_restore\n"
     "  이 설치에만 있는 기능           extensions_schema → extension_call\n"
@@ -321,6 +321,10 @@ def _admin_only(fn: Any) -> Any:
     `GET /api/auth/me` 한 번 — 토큰의 주인이 그 사이 관리자에서 빠지면 바로 막힌다.
 
     `extension_call` 은 확장의 **읽기(GET)** 에도 쓰이므로 읽기는 그대로 두고 쓰기만 막는다.
+
+    서버도 이 도구들이 부르는 자리를 **토큰이면 시스템 관리자만** 받는다(AUTH-0109 —
+    `backend/app/main.py` 의 `_TOKEN_ADMIN_ONLY`) — 이 서버를 안 거치고 REST 를 바로 부르는
+    길도 막힌다. 여기서는 그보다 먼저, 미리 보기부터 막는다.
     """
     if fn.__name__ not in DESTRUCTIVE_TOOLS:
         return fn
@@ -337,7 +341,10 @@ def _admin_only(fn: Any) -> Any:
         if isinstance(me, dict) and "error" in me:
             return me
         if not (isinstance(me, dict) and me.get("is_system_admin")):
-            return {"error": ADMIN_ONLY_MESSAGE.format(name=fn.__name__), "admin_only": True}
+            return {
+                "error": ADMIN_ONLY_MESSAGE.format(name=fn.__name__),
+                "admin_only": True,
+            }
         return await fn(ctx, *args, **kwargs)
 
     return inner
@@ -368,7 +375,7 @@ DESTRUCTIVE_TOOLS = frozenset(
         "ontology_restore",  # 정의 전체를 그때로 되돌린다
         "ontology_retype",  # 속성 종류 변경 — 모든 객체의 값을 바꾼다
         "ontology_rename_option",  # 고를 값 이름 변경 — 모든 객체의 값을 바꾼다
-        "ontology_rename",  # 속성 키 · 타입 slug 변경 — 값 · 설정 · 주소를 한 번에 바꾼다
+        "ontology_rename",  # 키 · slug 변경 — 값 · 선 · 설정 · 주소를 한 번에 바꾼다
         "ontology_move",  # 객체를 다른 타입으로 — 타입 전부의 객체가 옮겨 가고 병합된다
         "bulk_edit",  # 여러 객체의 한 칸을 한 값으로
         "bulk_edit_undo",
@@ -787,13 +794,11 @@ async def _post(
     path: str,
     json_body: Any,
     params: dict[str, Any] | list[tuple[str, Any]] | None = None,
+    extra_headers: dict[str, str] | None = None,
 ) -> Any:
+    headers = {**_forward_headers(ctx), **(extra_headers or {})}
     async with _client(120) as client:
-        return _unwrap(
-            await client.post(
-                path, json=json_body, params=params, headers=_forward_headers(ctx)
-            )
-        )
+        return _unwrap(await client.post(path, json=json_body, params=params, headers=headers))
 
 
 async def _patch(ctx: Context, path: str, json_body: Any) -> Any:
@@ -1153,6 +1158,8 @@ async def search(
     limit: int = 20,
     offset: int = 0,
     meaning: bool = False,
+    exclude_types: list[str] | None = None,
+    exclude_groups: list[str] | None = None,
 ) -> Any:
     """**타입을 모를 때** 이름·식별자·별칭으로 전부 찾는다 — 「앤시스 관련된 거 뭐 있어」.
     띄어 쓴 낱말은 한 칸(이름 · 식별자 · 별칭)에 **모두 든 것**을 찾는다 — 「S24 후면 커버」 로
@@ -1188,10 +1195,18 @@ async def search(
 
     **게시판 글**은 `posts`(제목 · 쓴 사람 · 때 · 맞은 자리 앞뒤 `snippet`, 새 글부터 다섯)와
     `posts_total` 로 따로 온다 — 좁히지 않은 첫 쪽에만. 사람이 쓴 글이라 기록의 값처럼 옮기지
-    않는다. 본문 · 댓글은 `board(post_id=)`, 나머지는 `board(q=)`."""
+    않는다. 본문 · 댓글은 `board(post_id=)`, 나머지는 `board(q=)`.
+
+    **어디를 빼고 찾기** — 「스마트폰 군만 빼고」: `exclude_types` 에 타입 · 인터페이스(구현
+    타입 전부) slug, `exclude_groups` 에 메뉴 묶음 slug(`ontology_schema` 의 `groups`). 수 ·
+    줄 · 부서 · 계정 · 뜻이 가까운 것에서 함께 빠지고, 답의 `excluded` 가 무엇을 뺐는지 말한다.
+    모르는 이름은 `[SEARCH-0001]` 로 거절된다(조용히 무시하지 않는다) — 짐작하지 말고 정의에서
+    slug 를 읽는다."""
     params: list[tuple[str, Any]] = [("q", q), ("limit", limit), ("offset", offset)]
     if type_slug:
         params.append(("type", type_slug))
+    params.extend(("exclude_types", one) for one in exclude_types or [])
+    params.extend(("exclude_groups", one) for one in exclude_groups or [])
     if meaning:
         # 안 물으면 안 보낸다 — 뜻으로 바꾸는 데 Ollama 를 한 번 더 부른다(GPU 없는 서버의
         # 비용).
@@ -1592,35 +1607,50 @@ async def ontology_rename(
     accept_core: bool = False,
     expected_fingerprint: str = "",
 ) -> Any:
-    """**키 · slug 바꾸기**(ADR 0093) — `kind="property"` 면 타입 `slug` 의 속성 키 `key` →
-    `to`, `kind="type"` 이면 타입 slug `slug` → `to`. 보이는 이름(label)은 `ontology_import` 로
-    바꾼다 — 이것은 주소 · 인자 · 내보내기에 박히는 이름이다. 시스템 관리자만.
+    """**키 · slug 바꾸기**(ADR 0093 · 0108) — `kind` 가 무엇을 바꾸나:
 
-    `apply=False`(기본)면 계획: `places`(바뀌는 자리와 건수 — 객체 값 · 속성 정의 · 화면 설정
-    · 저장된 뷰 · 지표 · 장표 틀의 주소 · 데이터 소스 칸 대응 · 참조 속성의 대상 · 관계 종류의
+    - `property` — 타입 `slug` 의 속성 키 `key` → `to`, `type` — 타입 slug `slug` → `to`
+    - `relation` — 관계 종류 slug, `interface` — 인터페이스 slug
+    - `interface_property` — 인터페이스 `slug` 의 공통 속성 키 `key`(구현 타입 전부의 칸 · 값이
+      함께 바뀐다 — 타입 쪽 `property` 로는 막힌다)
+    - `relation_property` — 관계 종류 `slug` 의 관계 속성 키 `key`(관계마다의 값이 함께 바뀐다)
+
+    보이는 이름(label)은 `ontology_import` 로 바꾼다 — 이것은 주소 · 인자 · 내보내기에 박히는
+    이름이다. 시스템 관리자만.
+
+    `apply=False`(기본)면 계획: `places`(바뀌는 자리와 건수 — 객체 값 · 선 · 정의 · 화면 설정
+    · 저장된 뷰 · 지표 · 장표 틀의 주소 · 데이터 소스 대응 · 참조 속성의 대상 · 관계 종류의
     끝 …), `warnings`(바꿀 수 없는 바깥 자리 — .env · 정제 키트 · 원천 레시피 · 수신 시스템 ·
     문서 본문의 링크, 그리고 바꾼 뒤에도 깨지는 뷰 · 지표), `errors`(막는 것 — 문서 · 파일
-    속성, 공통 속성, 원천 잠금, 확장이 쓰는 타입, 이미 있는 이름 · 남은 저장값, 그 타입을 쥔
-    작업). **계획을 사람에게 보이고** 확인받은 뒤 `apply=True` — 그때 계획의 `fingerprint` 를
-    `expected_fingerprint` 에 그대로 넘긴다(그 사이 계획이 달라졌으면 ONTOLOGY-0114 — 다시 미리
-    보고 사람에게 보인다). 공개 타입이면 `core_consumers` 를 보이고 `accept_core=True`.
+    속성, 원천 잠금, 확장이 쓰는 타입, 이미 있는 이름 · 남은 저장값, 그것을 쥔 작업, 같은 키를
+    다른 인터페이스도 정함 …). **계획을 사람에게 보이고** 확인받은 뒤 `apply=True` — 그때
+    계획의 `fingerprint` 를 `expected_fingerprint` 에 그대로 넘긴다(그 사이 계획이 달라졌으면
+    ONTOLOGY-0114 — 다시 미리 보고 사람에게 보인다). 외부에 공개된 것이면 `core_consumers` 를
+    보이고 `accept_core=True`.
 
-    키를 바꿀 때 값이 있는 객체가 2만 건을 넘으면 **작업이 된다**(계획 작업) — `result` 가
+    옮길 것(값이 있는 객체 · 관계)이 2만을 넘으면 **작업이 된다**(계획 작업) — `result` 가
     계획이다. 사람이 확인하면 `job_apply(job_id)`. 적용 뒤 이 도구 · 다른 도구를 부를 때는 새
-    이름을 쓴다(옛 slug 로 부르면 새 slug 를 말한다)."""
+    이름을 쓴다(옛 타입 slug 로 부르면 새 slug 를 말한다)."""
     body: dict[str, Any] = {"to": to, "apply": apply, "accept_core": accept_core}
     if apply and expected_fingerprint:
         body["expected_fingerprint"] = expected_fingerprint
-    if kind == "type":
-        return await _post(ctx, f"/api/ontology/types/{_seg(slug)}/rename", body)
-    if kind != "property":
-        return {"error": f"kind 는 property · type 중 하나입니다: {kind}"}
-    if not key:
-        return {"error": "property 의 키를 바꾸려면 key(지금 키)가 있어야 합니다."}
-    path = f"/api/ontology/types/{_seg(slug)}/properties/{_seg(key)}/rename-key"
+    whole = {"type": "types", "relation": "relation-types", "interface": "interfaces"}
+    keyed = {
+        "property": "types",
+        "interface_property": "interfaces",
+        "relation_property": "relation-types",
+    }
+    if kind in whole:
+        path = f"/api/ontology/{whole[kind]}/{_seg(slug)}/rename"
+    elif kind in keyed:
+        if not key:
+            return {"error": f"{kind} 의 키를 바꾸려면 key(지금 키)가 있어야 합니다."}
+        path = f"/api/ontology/{keyed[kind]}/{_seg(slug)}/properties/{_seg(key)}/rename-key"
+    else:
+        return {"error": f"kind 는 {', '.join([*keyed, *whole])} 중 하나입니다: {kind}"}
     got = await _post(ctx, path, body)
     if isinstance(got, dict) and "ONTOLOGY-0105" in str(got.get("error", "")):
-        # 값이 많은 타입 — 요청 안에서 안 끝나 작업이 된다. 작업은 늘 계획부터다(지문은 작업이
+        # 값 · 선이 많다 — 요청 안에서 안 끝나 작업이 된다. 작업은 늘 계획부터다(지문은 작업이
         # 제 것을 든다).
         planned = {k: v for k, v in body.items() if k != "expected_fingerprint"}
         job = await _post(ctx, f"{path}/job", {**planned, "apply": False})
@@ -2021,7 +2051,9 @@ async def objects_resolve_many(
     `near=True` 면 `none` 인 줄에 글자가 비슷한 짐작(`near`)을 싣는다 — 줄마다 비슷함을 세어
     느리니 `none` 인 줄만 다시 물을 때 켠다."""
     return await _post(
-        ctx, f"/api/objects/{_seg(type_slug)}/resolve-many", {"names": names, "near": near}
+        ctx,
+        f"/api/objects/{_seg(type_slug)}/resolve-many",
+        {"names": names, "near": near},
     )
 
 
@@ -2037,7 +2069,9 @@ async def aliases_pending(ctx: Context, type_slug: str, limit: int = 100) -> Any
     받은 뒤 `aliases_review` 로 확인하거나 지운다. **네가 스스로 확인해 주지 마라** —
     그러면 검수라는 자리가 없는 것과 같다."""
     return await _get(
-        ctx, f"/api/objects/{_seg(type_slug)}/aliases/pending", params=[("limit", str(limit))]
+        ctx,
+        f"/api/objects/{_seg(type_slug)}/aliases/pending",
+        params=[("limit", str(limit))],
     )
 
 
@@ -2114,7 +2148,9 @@ async def alias_candidate_apply(
         if value is not None:
             body["value"] = value
         return await _post(
-            ctx, f"/api/objects/alias-candidates/{quote(candidate_id, safe='')}/attach", body
+            ctx,
+            f"/api/objects/alias-candidates/{quote(candidate_id, safe='')}/attach",
+            body,
         )
     if action not in ("ignore", "restore"):
         return {"error": f"action 은 attach · ignore · restore 중 하나입니다: {action}"}
@@ -2129,7 +2165,9 @@ async def alias_candidate_apply(
             "next": "사람에게 보이고 확인받은 뒤 apply=True 로 부른다.",
         }
     got = await _post(
-        ctx, "/api/objects/alias-candidates/decide", {"ids": [candidate_id], "action": action}
+        ctx,
+        "/api/objects/alias-candidates/decide",
+        {"ids": [candidate_id], "action": action},
     )
     if isinstance(got, dict) and "error" not in got:
         return {"applied": True, "action": action, **got}
@@ -2564,6 +2602,7 @@ async def object_get(
     text_from: int = 0,
     as_of: str | None = None,
     all_periods: bool = False,
+    evidence: bool = False,
 ) -> Any:
     """객체 하나 — 속성·첨부·**관련 객체**(양방향)까지.
 
@@ -2582,7 +2621,13 @@ async def object_get(
 
     `url` 은 그 객체의 상세 화면이다 — 값을 옮길 때 함께 준다(사람이 눌러 확인한다).
     `freshness`(수집 현황)는 그 타입에 들어오는 원천의 최종 수집 시각 · 수집 실패 · 수집
-    지연이다."""
+    지연이다.
+
+    `evidence=True` 면 **칸마다 지금 값의 근거**(ADR 0110)를 `evidence` 에 싣는다 — 그 칸을
+    마지막으로 바꾼 기록의 원천 자리(`file` · `sheet` · `row` · `page` · `slide` · `quote`)와
+    그때. 「이 값은 어디서 왔나」 · 값을 옮길 때 근거(파일 · 쪽 · 인용)를 함께 말한다.
+    `evidence: null` 인 칸은 근거 없이 바뀐 값(사람이 고침 · 근거를 안 보낸 묶음)이다 —
+    근거를 지어내지 않는다."""
     params: list[tuple[str, Any]] = []
     if as_of:
         params.append(("as_of", as_of))
@@ -2591,6 +2636,13 @@ async def object_get(
     found = await _get(
         ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}", params=params or None
     )
+    if evidence and isinstance(found, dict) and "error" not in found:
+        proofs = await _get(ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/evidence")
+        found["evidence"] = (
+            proofs.get("fields", {})
+            if isinstance(proofs, dict) and "error" not in proofs
+            else proofs
+        )
     _clip(found, start=text_from, size=GET_TEXT)
     if isinstance(found, dict) and "error" not in found:
         base = await _screen_base(ctx)
@@ -2606,7 +2658,9 @@ async def object_history(ctx: Context, type_slug: str, object_id: str) -> Any:
     값 기록에는 `snapshot`(그 시점의 값 전체)이 붙는다. 되돌리기는 `object_restore(entry_id)` —
     **어느 시점으로 갈지는 사람이 정한다**(저장과 같은 검증을 거친다). 묶음 가져오기로 남은
     기록에는 `run`(그 묶음 판 · 관리 이름 · 원천의 실행 `origin` · 이 객체의 출처를 원천에서
-    보는 `trace_url`)이 붙는다 — 「어디서 왔나」 는 이것으로 답한다."""
+    보는 `trace_url`)이 붙는다 — 「어디서 왔나」 는 이것으로 답한다. 정제 키트가 행마다 근거를
+    보냈으면 `evidence`(그 줄의 파일 · 시트 · 행 · 쪽 · 인용, ADR 0110)도 붙는다 — 칸마다 지금
+    값의 근거만 필요하면 `object_get(evidence=True)`."""
     return await _get(ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/history")
 
 
@@ -3196,12 +3250,21 @@ async def object_create(
     properties: dict[str, Any] | None = None,
     workspace_slug: str | None = None,
     description: str = "",
+    idempotency_key: str | None = None,
 ) -> Any:
     """객체 하나를 만든다.
 
     `workspace_slug` 를 비우면 **전역**이 되고 시스템 관리자만 만들 수 있다. 기록 타입은 그
     부서의 구성원이면 넣고, 축 타입은 그 부서의 관리자만 넣는다.
-    속성은 정의에 없는 키를 넣으면 거절된다 — 먼저 `ontology_schema` 를 읽는다."""
+    속성은 정의에 없는 키를 넣으면 거절된다 — 먼저 `ontology_schema` 를 읽는다.
+
+    `idempotency_key` — **만들 것마다 새로 지은 키**(uuid, 또는 `시험기록-2026-12-05-3`
+    처럼 공백 없는 영문 · 숫자 · 기호 1~200자). 시간이 다 되거나 연결이 끊겨 들어갔는지 모를
+    때 **같은 인자 · 같은 키로 다시** 부르면 새로 만들지 않고 처음 만든 객체를 돌려준다
+    (24시간). 식별자가 없는 기록 타입은 이것 없이 다시 부르면 같은 기록이 둘 생긴다. 같은
+    키로 다른 내용을 보내면 422(OBJECTS-0168), 처음 만든 것을 그 뒤에 지웠으면
+    409(OBJECTS-0169) — 둘 다 새 키로 다시 만든다."""
+    extra = {"Idempotency-Key": idempotency_key} if idempotency_key else None
     return await _post(
         ctx,
         f"/api/objects/{_seg(type_slug)}",
@@ -3212,6 +3275,7 @@ async def object_create(
             "properties": properties or {},
             "workspace_slug": workspace_slug,
         },
+        extra_headers=extra,
     )
 
 
@@ -3433,25 +3497,64 @@ async def object_merge(
     return got
 
 
+#: 들어온 주소로 받을 **호스트의 모양** — 이름(글자 · 숫자 · `.` · `-` · `_`)이나 대괄호
+#: IPv6, 그 뒤 `:포트`. 이 값은 사람의 AI 가 셸에서 그대로 돌리는 `curl` 줄에 들어간다 —
+#: 따옴표 · 공백 · `;` · `/` · `@` 가 든 `Host` 는 그 줄을 다른 명령으로 바꾸거나 파일 · 표를
+#: 남의 주소로 보냈다(2026-12-05 점검). 모양이 다르면 주소를 만들지 않는다(`MCP_PUBLIC_URL`
+#: 을 적으라고 말한다).
+_HOST_SHAPE = re.compile(
+    r"(?:[A-Za-z0-9_](?:[A-Za-z0-9_.-]{0,251}[A-Za-z0-9_])?"  # 이름
+    r"|\[[0-9A-Fa-f:.]{2,45}\])"  # 대괄호 IPv6
+    r"(?::[0-9]{1,5})?"  # 포트
+)
+
+
+def _trusts_proxy() -> bool:
+    """앞의 프록시가 넘기는 `X-Forwarded-Host` 를 믿나 — **설치가 밝혔을 때만**
+    (`MCP_TRUST_PROXY`).
+
+    그 머리는 누구나 적을 수 있다 — 프록시 없이 받으면 부르는 쪽이 업로드 주소의 호스트를
+    마음대로 정한다. 이 저장소의 nginx 조각은 `Host` 를 그대로 넘기므로(`$host`) 켤 일이
+    없고, `X-Forwarded-Host` 만 넘기는 프록시 뒤에서만 켠다. (`X-Forwarded-Proto` 는 호스트를
+    못 바꾸므로 `http` · `https` 둘만 받는다 — nginx 의 TLS 뒤에서 https 를 알 길이 그것뿐
+    이다.)"""
+    return os.environ.get("MCP_TRUST_PROXY", "").strip().lower() in (
+        "1",
+        "true",
+        "yes",
+        "on",
+    )
+
+
 def _public_origin(ctx: Context) -> str | None:
     """사용자 PC 가 **이 MCP 에 들어온 주소**의 앞부분 — 업로드 주소를 거기에 붙인다.
 
     nginx 뒤면 `Host` 에 포트가 없다(`$host`) — 앱도 같은 호스트 · 같은 포트다. MCP
     포트로 바로 들어왔으면 앱은 그 -2 다(설치 규칙: MCP = 앱 +2). 그 둘로 안 되는 설치는
-    `MCP_PUBLIC_URL` 을 적고, 그때는 백엔드가 완전한 주소를 준다(`upload_url`)."""
+    `MCP_PUBLIC_URL` 을 적고, 그때는 백엔드가 완전한 주소를 준다(`upload_url` — 이것이 먼저다).
+
+    `X-Forwarded-Host` 는 `MCP_TRUST_PROXY` 를 켠 설치에서만 본다(`_trusts_proxy`). 호스트가
+    모양(`_HOST_SHAPE`)에 안 맞으면 None — 짐작으로 만든 주소가 남의 곳이거나 셸 명령이
+    된다."""
     req = getattr(getattr(ctx, "request_context", None), "request", None)
     headers = getattr(req, "headers", None) or {}
-    host = (headers.get("x-forwarded-host") or headers.get("host") or "").split(",")[0].strip()
-    if not host:
+    forwarded = headers.get("x-forwarded-host") if _trusts_proxy() else None
+    host = (forwarded or headers.get("host") or "").split(",")[0].strip()
+    if not host or not _HOST_SHAPE.fullmatch(host):
         return None
-    proto = (headers.get("x-forwarded-proto") or "").split(",")[0].strip()
-    if not proto:
+    proto = (headers.get("x-forwarded-proto") or "").split(",")[0].strip().lower()
+    if proto not in ("http", "https"):
         proto = getattr(getattr(req, "url", None), "scheme", None) or "http"
+    if proto not in ("http", "https"):
+        proto = "http"
     parts = urlsplit(f"//{host}")
+    try:
+        port = parts.port
+    except ValueError:  # 65535 를 넘는 포트 — 모양은 맞아도 주소가 아니다
+        return None
     if parts.hostname is None:
         return None
     name = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
-    port = parts.port
     if port is not None and port == int(os.environ.get("MCP_PORT", "8042")):
         port -= 2
     default = port is None or (proto, port) in (("http", 80), ("https", 443))
@@ -3575,14 +3678,23 @@ async def attachment_upload_prepare(
             origin = _public_origin(ctx)
             if origin is None:
                 return {
-                    "error": "이 MCP 에 들어온 주소를 알 수 없어 업로드 주소를 못 만듭니다 — "
-                    "운영자에게 `.env` 의 MCP_PUBLIC_URL 을 적어 달라고 하세요.",
+                    "error": "이 MCP 에 들어온 주소를 알 수 없거나 주소의 모양이 아니어서 "
+                    "업로드 주소를 못 만듭니다 — 운영자에게 `.env` 의 MCP_PUBLIC_URL 을 적어 "
+                    "달라고 하세요.",
                 }
             url = f"{origin}{issued['upload_path']}"
-        command = (
-            f"curl -sS -T {shlex.quote(path)} "
-            f"-H 'X-Upload-Ticket: {issued['ticket']}' "
-            f"'{url}?filename={quote(name, safe='')}'"
+        # **인자마다 셸 따옴표로 싼다** — 주소도. 주소를 손으로 `'…'` 에 넣던 때는 들어온
+        # `Host` 의 따옴표 하나가 그 줄을 끝내고 뒤를 명령으로 돌렸다(2026-12-05 점검).
+        command = " ".join(
+            [
+                "curl",
+                "-sS",
+                "-T",
+                shlex.quote(path),
+                "-H",
+                shlex.quote(f"X-Upload-Ticket: {issued['ticket']}"),
+                shlex.quote(f"{url}?filename={quote(name, safe='')}"),
+            ]
         )
         uploads.append({"local_path": path, "curl": command, "issued": issued})
     first = uploads[0]["issued"]
@@ -3777,7 +3889,10 @@ async def bundle_undo(ctx: Context, run_id: str, apply: bool = False) -> Any:
     가리키는 것이 생긴 객체, 합치기(참조를 옮긴 것이라 손으로 되돌린다). 그 목록도 함께
     사람에게 보여 준다 — 「되돌렸다」 만 말하면 남은 것을 아무도 모른다."""
     job = await _post(
-        ctx, f"/api/bundles/runs/{_seg(run_id)}/undo", None, {"apply": str(apply).lower()}
+        ctx,
+        f"/api/bundles/runs/{_seg(run_id)}/undo",
+        None,
+        {"apply": str(apply).lower()},
     )
     return await _wait_job(ctx, job, JOB_WAIT_MAX)
 
@@ -3914,7 +4029,11 @@ async def relation_proposals(
             ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/relation-proposals"
         )
     params: dict[str, Any] = {"status": status, "limit": limit, "offset": offset}
-    for name, value in (("relation", relation), ("type_slug", type_slug), ("origin", origin)):
+    for name, value in (
+        ("relation", relation),
+        ("type_slug", type_slug),
+        ("origin", origin),
+    ):
         if value:
             params[name] = value
     if mine:
@@ -4002,7 +4121,8 @@ async def relation_remove(
     진짜로 지운다(감사 기록에는 남는다). **틀리게 이은 것을 되돌리는 자리**다. 잘못
     이었는지 확실하지 않으면 끊지 말고 사람에게 `object_get` 결과를 보여 준다."""
     return await _delete(
-        ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/relations/{_seg(relation_id)}"
+        ctx,
+        f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/relations/{_seg(relation_id)}",
     )
 
 
@@ -4784,6 +4904,7 @@ async def insights(
     days: int | None = None,
     include_past: bool = False,
     limit: int = 20,
+    watching: bool = False,
 ) -> Any:
     """**눈여겨볼 것** — 플랫폼이 스스로 지표를 훑어 찾은 변화 · 차이(ADR 0032). 「요즘 뭐가
     이상해?」 「무엇부터 봐야 하나」 에 **먼저** 부른다 — 사람이 지표 · 기준 · 값을 골라 묻지
@@ -4804,8 +4925,12 @@ async def insights(
     - `held: true` 는 **판정 유보** — 미반영 구간이 있는 훑기에서 새로 선 결론이라
       (`detail.data_gap` 이 그 까닭) 결론으로 옮기지 않는다. 점수와 상관없이 목록 뒤에 선다.
     - 결론마다 `url`(그 분석 화면 — 사람이 눌러 확인한다)을 함께 준다.
+    - `watching=True` 면 결론 대신 **내가 알림 받는 지표**(ADR 0109)를 읽는다 — `visible`
+      이 거짓이면 지금은 그 지표의 결론을 못 봐 알림이 가지 않는다.
 
-    처리(그만 보기 · 지금 훑기 · 지표마다 끄기)는 `insight_manage`."""
+    처리(그만 보기 · 지금 훑기 · 지표마다 끄기 · 알림 받기)는 `insight_manage`."""
+    if watching:
+        return await _get(ctx, "/api/insights/watching")
     params: list[tuple[str, Any]] = [("limit", str(max(1, min(limit, 200))))]
     for key, value in (("metric", metric), ("kind", kind), ("days", days)):
         if value:
@@ -4815,8 +4940,9 @@ async def insights(
     return await _get(ctx, "/api/insights", params=params)
 
 
-#: `insight_manage` 의 일 — 결론 하나(`insight_id`)를 내리고 올리거나, 지표(`metric`)를 훑는다.
-_INSIGHT_ACTIONS = ("dismiss", "restore", "scan", "mute", "unmute")
+#: `insight_manage` 의 일 — 결론 하나(`insight_id`)를 내리고 올리거나, 지표(`metric`)를 훑거나,
+#: 그 지표의 알림 받기를 켜고 끈다.
+_INSIGHT_ACTIONS = ("dismiss", "restore", "scan", "mute", "unmute", "watch", "unwatch")
 
 
 @tool()
@@ -4826,8 +4952,8 @@ async def insight_manage(
     insight_id: str | None = None,
     metric: str | None = None,
 ) -> Any:
-    """**눈여겨볼 것을 처리한다**(ADR 0032) — 시스템 관리자만(서버가 본다). 모두 되돌릴 수
-    있다.
+    """**눈여겨볼 것을 처리한다**(ADR 0032) — `watch` · `unwatch` 말고는 시스템 관리자만(서버가
+    본다). 모두 되돌릴 수 있다.
 
     - `dismiss` · `restore` (`insight_id`) — 「그만 보기」 와 그 되돌리기. 그만 보면
       **모두에게서** 내려가고, 같은 결론은 다시 안 뜬다(값이 달라진 새 결론은 뜬다). 사람이
@@ -4835,7 +4961,10 @@ async def insight_manage(
     - `scan` (`metric` 은 선택) — 지금 훑기. 작업으로 들어가고, 평소에는 지표를 다시 센 뒤
       저절로 돈다. 비우면 켜진 지표 전부.
     - `mute` · `unmute` (`metric`) — 그 지표는 훑지 않기 · 다시 훑기. 결론이 잡음뿐인 지표에만,
-      사람이 정한 것만. 끈 지표의 결론은 「지남」 으로 남는다."""
+      사람이 정한 것만. 끈 지표의 결론은 「지남」 으로 남는다.
+    - `watch` · `unwatch` (`metric`) — **사람 자신의** 알림 받기(ADR 0109). 그 지표의 훑기에서
+      새 결론이 서면 훑기 한 번에 한 통이 그 사람에게 간다(판정 유보는 풀릴 때). 그 지표의
+      결론이 보이는 사람만 켠다(METRICS-0093). 사람이 「알려 줘」 라고 한 지표만 켠다."""
     name = (action or "").strip()
     if name not in _INSIGHT_ACTIONS:
         return {"error": f"action 은 {', '.join(_INSIGHT_ACTIONS)} 중 하나입니다: {action!r}"}
@@ -4853,7 +4982,69 @@ async def insight_manage(
         return await _post(ctx, "/api/insights/scan", {"metric": metric or None})
     if not metric:
         return {"error": f"{name} 은 metric(지표 slug)이 필요합니다."}
+    if name in ("watch", "unwatch"):
+        return await _put(
+            ctx, f"/api/insights/metrics/{_seg(metric)}/watch", {"on": name == "watch"}
+        )
     return await _put(ctx, f"/api/insights/metrics/{_seg(metric)}", {"off": name == "mute"})
+
+
+@tool()
+async def call_examples(ctx: Context, question: str = "", limit: int = 3) -> Any:
+    """**이 설치에서 사람이 맞다고 확인한 「질문 → 호출」**(ADR 0111) — 여러 도구를 엮거나
+    처음 보는 꼴의 질문이면 도구를 고르기 **전에** 부른다. 물은 질문을 그대로 `question` 에.
+
+    - 비슷한 것부터(`score` — `by` 가 「뜻」 이면 코사인 0.5 이상, 「글자」 면 두 글자씩
+      겹침) 최대 `limit`(5까지). 비면(`total: 0`) 평소대로 푼다.
+    - 받은 것은 **꼴**이다 — 도구 · 주소 · 조건의 짜임을 본뜨고, 값(이름 · 날짜 · 기준 ·
+      `$ref`)은 이 질문에 맞게 바꾼다. `note` 는 사람이 적은 요령.
+    - `stale` 이 있으면(가리키는 타입이 지금 없음) **본뜨지 않는다.**
+    - `question` 을 비우면 저장된 전부(최근 순)."""
+    params: list[tuple[str, Any]] = [("limit", str(max(1, min(limit, 5))))]
+    if question.strip():
+        params.append(("q", question.strip()[:300]))
+    return await _get(ctx, "/api/call-examples", params=params)
+
+
+@tool()
+async def call_example_save(
+    ctx: Context,
+    question: str,
+    calls: list[dict[str, Any]],
+    note: str = "",
+) -> Any:
+    """**맞게 푼 질문과 그 호출을 예시로 저장한다**(ADR 0111) — 다음에 비슷한 질문이 오면
+    `call_examples` 가 이 설치의 모든 AI 에게 돌려준다.
+
+    **사람이 대화에서 그 답이 맞다고 말한 뒤에만** 부른다 — 네가 「잘 풀었다」 고 판단해서,
+    또는 답이 틀렸을 수 있는데 저장하지 않는다. 시스템 관리자만 저장된다(서버가 본다 — 아니면
+    「관리자에게 이 질문을 예시로 저장해 달라고 하세요」 로 전한다).
+
+    - `question` — 사람이 물은 말 그대로(300자).
+    - `calls` — 답을 낸 호출만 차례대로, `[{"tool": "<도구 이름>", "args": {...}}]`(다섯
+      개까지). 헤매다 버린 호출 · 0건이 난 호출은 뺀다. 인자의 값은 그대로 둬도 된다 — 꼴로
+      쓰인다. 다른 부서가 못 볼 이름은 넣지 않는다.
+    - `note` — 다음 AI 가 알아야 할 요령(「참조 칸은 object_resolve 로 id 를 먼저」).
+    - 같은 질문을 다시 저장하면 그 예시를 바꾼다."""
+    names = {one.name for one in await mcp.list_tools()}
+    cleaned: list[dict[str, Any]] = []
+    for index, one in enumerate(calls or [], start=1):
+        if not isinstance(one, dict) or not isinstance(one.get("tool"), str):
+            return {"error": f'calls[{index}] 는 {{"tool", "args"}} 꼴이어야 합니다.'}
+        if one["tool"] not in names or one["tool"].startswith("call_example"):
+            return {
+                "error": f"calls[{index}] 의 도구 {one['tool']!r} 는 이 MCP 의 도구가 "
+                "아닙니다."
+            }
+        args = one.get("args") or {}
+        if not isinstance(args, dict):
+            return {"error": f"calls[{index}].args 는 {{이름: 값}} 이어야 합니다."}
+        cleaned.append({"tool": one["tool"], "args": args})
+    if not cleaned:
+        return {"error": "calls 가 비었습니다 — 답을 낸 호출을 차례대로 적습니다."}
+    return await _post(
+        ctx, "/api/call-examples", {"question": question, "calls": cleaned, "note": note}
+    )
 
 
 @tool()
@@ -5926,7 +6117,9 @@ async def slide_template_save(
             "`object_resolve` 로)를 줍니다. 저장 전에 세워 본 모양을 사람에게 보인다."
         }
     rendered = await _post(
-        ctx, "/api/slides/templates/preview", {"template": template, "subject_id": subject_id}
+        ctx,
+        "/api/slides/templates/preview",
+        {"template": template, "subject_id": subject_id},
     )
     if _failed(rendered):
         return rendered
@@ -6135,10 +6328,16 @@ if __name__ == "__main__":
     guard = transport_security(os.environ)
     mcp.settings.transport_security = guard
     if guard.enable_dns_rebinding_protection:
-        hosts, origins = ", ".join(guard.allowed_hosts), ", ".join(guard.allowed_origins)
+        hosts, origins = (
+            ", ".join(guard.allowed_hosts),
+            ", ".join(guard.allowed_origins),
+        )
         print(f"Host · Origin 검사: 켬 — Host {hosts} · Origin {origins}", flush=True)
     else:
-        print("Host · Origin 검사: 끔(받을 Host 없이 바깥에 열림 — 인증은 토큰)", flush=True)
+        print(
+            "Host · Origin 검사: 끔(받을 Host 없이 바깥에 열림 — 인증은 토큰)",
+            flush=True,
+        )
 
     # 라이브러리의 `run(transport="streamable-http")` 과 같되, 접속 요청의 토큰을 기억하는
     # 껍데기로 감싼다 — 안내문의 자동 요약을 그 사람의 눈으로 센다(ADR 0019).

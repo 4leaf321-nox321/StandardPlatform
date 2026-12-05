@@ -67,6 +67,25 @@ APPLY_FAILED = "apply_failed.json"
 #: 사이 상태를 묻지 못했다. 거절이 아니다: 적용 작업의 번호를 두고 `work_status` · 다음
 #: `run_apply` 가 다시 물어 `applied.json`(끝남) · `apply_failed.json`(실패)으로 옮긴다.
 APPLYING = "applying.json"
+#: **미리 볼 때 보낸 근거의 원천 지문**(ADR 0110) — 원천 파일마다 지문 · 그 파일에서 나온
+#: 객체 · 관계 수, 그때의 묶음 지문. 적용은 미리 본 그 지문만 넣으므로, 적용한 실행의 이것이
+#: 「지난번에 넣은 원천」 이다 — 작업 상태가 지금 `00-원천/` 과 견준다.
+SOURCES_LOCK = "sources.lock.json"
+#: 작업 폴더(`sp_work`)의 원천 자리와 실행 자리 — 근거의 지문을 여기 파일로 채운다.
+WORK_SOURCES = "00-원천"
+WORK_RUNS = "runs"
+#: 행의 `_source` 에서 플랫폼에 보내는 칸(ADR 0110). 플랫폼도 모르는 칸은 버린다.
+EVIDENCE_KEYS = (
+    "file",
+    "sheet",
+    "row",
+    "rows",
+    "rows_total",
+    "page",
+    "slide",
+    "quote",
+    "sha256",
+)
 
 #: 감사 기록에 남는 통로 이름 — 사람이 화면에서 넣은 것과 가른다.
 CLIENT = "sp-pipeline"
@@ -805,28 +824,186 @@ def _clean(row: dict[str, Any]) -> dict[str, Any]:
     return {key: value for key, value in row.items() if not str(key).startswith("_")}
 
 
+_HASHES: dict[tuple[str, int, int], str] = {}
+
+
+def file_sha(path: Path) -> str | None:
+    """파일의 sha256 — 없거나 못 읽으면 None. 작업 상태는 실행마다 묶음을 다시 세므로 (경로 ·
+    크기 · 고친 때)가 같으면 다시 읽지 않는다(원천은 수십 MB 문서일 수 있다)."""
+    try:
+        info = path.stat()
+    except OSError:
+        return None
+    if not path.is_file():
+        return None
+    key = (str(path), info.st_size, info.st_mtime_ns)
+    if key not in _HASHES:
+        made = hashlib.sha256()
+        try:
+            with path.open("rb") as handle:
+                for chunk in iter(lambda: handle.read(1 << 20), b""):
+                    made.update(chunk)
+        except OSError:
+            return None
+        _HASHES[key] = made.hexdigest()
+    return _HASHES[key]
+
+
+def source_name(value: Any) -> str:
+    """근거의 `file` 을 원천 자리의 이름으로 — 앞의 `00-원천/` 은 뗀다. 글이 아니면 빈 값."""
+    if not isinstance(value, str):
+        return ""
+    return value.strip().replace("\\", "/").removeprefix(f"{WORK_SOURCES}/")
+
+
+def work_sources(run_path: Path) -> Path | None:
+    """실행이 작업 폴더(`<작업>/runs/<실행>`) 안이면 그 작업의 `00-원천/`, 아니면 None."""
+    if run_path.parent.name != WORK_RUNS:
+        return None
+    base = run_path.parent.parent / WORK_SOURCES
+    return base if base.is_dir() else None
+
+
+def source_file(base: Path | None, name: str) -> Path | None:
+    """원천 자리 안의 그 파일 — 밖을 가리키는 이름(`..` · 절대 경로)은 None."""
+    if base is None or not name:
+        return None
+    try:
+        root = base.resolve()
+        target = (root / name).resolve()
+    except (OSError, ValueError):  # 이름에 NUL 같은 글자
+        return None
+    return target if root in target.parents else None
+
+
+def source_shas(run: Run) -> Callable[[str], str | None]:
+    """원천 이름 → 지문. **뽑을 때 적어 둔 것**(`bundle.json` 의 `sources` — 표 변환 ·
+    `work_write` 가 적는다)을 먼저, 없으면 지금 `00-원천/` 의 그 파일을."""
+    fixed = {
+        source_name(one.get("name")): str(one["sha256"])
+        for one in run.manifest.get("sources") or []
+        if isinstance(one, dict) and one.get("name") and one.get("sha256")
+    }
+    base = work_sources(run.path)
+
+    def find(name: str) -> str | None:
+        if name in fixed:
+            return fixed[name]
+        found = source_file(base, name)
+        return file_sha(found) if found else None
+
+    return find
+
+
+def row_evidence(
+    row: dict[str, Any], shas: Callable[[str], str | None]
+) -> dict[str, Any] | None:
+    """행의 `_source`(와 `_confidence`) → 플랫폼에 보낼 근거 하나(ADR 0110). 없으면 None."""
+    raw = row.get("_source")
+    out: dict[str, Any] = {}
+    if isinstance(raw, dict):
+        out = {key: raw[key] for key in EVIDENCE_KEYS if raw.get(key) not in (None, "", [])}
+    confidence = row.get("_confidence")
+    if isinstance(confidence, int | float) and not isinstance(confidence, bool):
+        out["confidence"] = confidence
+    name = source_name(out.get("file"))
+    if name:
+        out["file"] = name
+        if not out.get("sha256"):
+            sha = shas(name)
+            if sha:
+                out["sha256"] = sha
+    return out or None
+
+
+def _batch(rows: list[Any], shas: Callable[[str], str | None], **head: Any) -> dict[str, Any]:
+    """묶음 하나 — 행에서 `_` 칸을 떼고, 그 근거는 행과 같은 차례의 `sources` 로 옆에 둔다.
+    근거가 하나도 없으면 `sources` 를 싣지 않는다(허브에서 받은 묶음의 지문이 그대로다)."""
+    kept = [row for row in rows if isinstance(row, dict)]
+    out = {**head, "rows": [_clean(row) for row in kept]}
+    proofs = [row_evidence(row, shas) for row in kept]
+    if any(proofs):
+        out["sources"] = proofs
+    return out
+
+
+def remember_sources(run_path: Path, rows: list[Any]) -> list[str]:
+    """뽑은 행이 가리키는 원천의 **지금 지문**을 실행의 `bundle.json` `sources` 에 적는다 —
+    AI 가 행 파일을 쓸 때(`work_write`). 그 뒤 원천이 새 판으로 바뀌면 검사가 「뽑은 뒤
+    바뀜」 을 알고, 근거의 지문은 뽑은 그 판의 것이 된다. 이미 지문이 있는 이름은 그대로 두고,
+    사람 · AI 가 이름만 적어 둔 원천(`{"name", "received"}`)에는 지문을 더한다."""
+    base = work_sources(run_path)
+    manifest = _read_json(run_path / MANIFEST, [])
+    if base is None or not isinstance(manifest, dict):
+        return []
+    listed = manifest.get("sources") if isinstance(manifest.get("sources"), list) else []
+    by_name = {source_name(one.get("name")): one for one in listed if isinstance(one, dict)}
+    seen: set[str] = set()
+    added: list[str] = []
+    for row in rows:
+        raw = row.get("_source") if isinstance(row, dict) else None
+        name = source_name(raw.get("file")) if isinstance(raw, dict) else ""
+        if not name or name in seen:
+            continue
+        seen.add(name)
+        entry = by_name.get(name)
+        if entry is not None and entry.get("sha256"):
+            continue
+        found = source_file(base, name)
+        sha = file_sha(found) if found else None
+        if not sha:
+            continue
+        if entry is None:
+            entry = by_name[name] = {"name": name}
+            listed.append(entry)
+        entry["sha256"] = sha
+        added.append(name)
+    if added:
+        manifest["sources"] = listed
+        _write(run_path / MANIFEST, manifest)
+    return added
+
+
+def source_lock(body: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    """보낼 몸통의 근거를 원천 파일마다 — `{"sha256", "objects", "relations"}`(행 수)."""
+    files: dict[str, dict[str, Any]] = {}
+    for kind in ("objects", "relations"):
+        for batch in body.get(kind) or []:
+            for one in batch.get("sources") or []:
+                name = source_name((one or {}).get("file"))
+                if not name:
+                    continue
+                entry = files.setdefault(name, {"sha256": None, "objects": 0, "relations": 0})
+                entry[kind] += 1
+                if not entry["sha256"] and one.get("sha256"):
+                    entry["sha256"] = one["sha256"]
+    return files
+
+
 def payload(run: Run) -> dict[str, Any]:
     """플랫폼 `POST /api/bundles/import` 에 보내는 몸통(`apply` 제외).
 
     허브에서 받은 실행(`bundle.json` 의 `source`)이면 그 이름을 싣는다 — 플랫폼은 그 허브가
-    관리하는 정의 · 객체만 이 길로 고치게 한다."""
+    관리하는 정의 · 객체만 이 길로 고치게 한다.
+
+    행의 `_source` 는 행에서 떼어 **묶음의 `sources`**(행과 같은 차례)로 보낸다(ADR 0110) —
+    플랫폼은 그 줄이 만든 · 고친 기록에 근거로 남긴다. 옛 플랫폼은 묶음의 모르는 칸을 버리므로
+    그대로 들어간다(근거만 빠진다)."""
+    shas = source_shas(run)
     body = {
         "ontology": run.ontology,
         "objects": [
-            {
-                "type_slug": one.type_slug,
-                "workspace_slug": one.workspace_slug,
-                "rows": [_clean(row) for row in one.rows if isinstance(row, dict)],
+            _batch(
+                one.rows,
+                shas,
+                type_slug=one.type_slug,
+                workspace_slug=one.workspace_slug,
                 **one.extra,
-            }
+            )
             for one in run.objects
         ],
         "relations": [
-            {
-                "type_slug": one.type_slug,
-                "rows": [_clean(row) for row in one.rows if isinstance(row, dict)],
-                **one.extra,
-            }
+            _batch(one.rows, shas, type_slug=one.type_slug, **one.extra)
             for one in run.relations
         ],
     }
@@ -1038,11 +1215,49 @@ def validate(
             )
 
     _check_documents(run, report)
+    _check_sources(run, report)
 
     if run.unresolved:
         message = f"{UNRESOLVED}: 미해결 {len(run.unresolved)}건 — 사람이 판단한 뒤 비우세요"
         (report.warnings if allow_unresolved else report.errors).append(message)
     return report
+
+
+def _check_sources(run: Run, report: Report) -> None:
+    """**뽑은 뒤 원천이 바뀌었나**(ADR 0110) — 뽑을 때 적어 둔 지문(`bundle.json` 의
+    `sources`)과 지금 `00-원천/` 의 그 파일을 견준다. 다르면 이 실행의 행은 옛 판에서 왔다."""
+    base = work_sources(run.path)
+    if base is None:
+        return
+    named = {
+        source_name(row["_source"].get("file"))
+        for batch in [*run.objects, *run.relations]
+        for row in batch.rows
+        if isinstance(row, dict) and isinstance(row.get("_source"), dict)
+    }
+    missing = sorted(
+        name for name in named if name and not (source_file(base, name) or base).is_file()
+    )
+    if missing:
+        shown = ", ".join(missing[:5]) + (
+            f" 외 {len(missing) - 5}" if len(missing) > 5 else ""
+        )
+        report.warnings.append(
+            f"출처(_source.file)의 파일이 {WORK_SOURCES}/ 에 없습니다: {shown} — 원천이 "
+            f"바뀌어도 알 수 없습니다. {WORK_SOURCES}/ 의 파일 이름을 그대로 적는다"
+        )
+    for one in run.manifest.get("sources") or []:
+        if not isinstance(one, dict) or not one.get("sha256"):
+            continue
+        name = source_name(one.get("name"))
+        found = source_file(base, name)
+        current = file_sha(found) if found else None
+        if current and current != one["sha256"]:
+            report.warnings.append(
+                f"{WORK_SOURCES}/{name}: 이 실행을 뽑은 뒤 원천 파일이 바뀌었습니다 — 이 "
+                "행들은 옛 판에서 왔습니다. 새 판으로 넣을 것이면 그 파일만 다시 뽑아 새 "
+                "실행으로"
+            )
 
 
 def _rows(indexes: list[int], limit: int = 5) -> str:
@@ -2170,6 +2385,13 @@ def cmd_preview(
             "result": result,
         },
     )
+    # **보낸 근거의 원천 지문** — 적용은 미리 본 그 지문만 넣으므로, 적용하면 이것이 「지난번에
+    # 넣은 원천」 이 된다(작업 상태가 견준다).
+    lock = source_lock(body)
+    if lock:
+        _write(path / SOURCES_LOCK, {"at": _stamp(), "digest": digest(body), "files": lock})
+    else:
+        (path / SOURCES_LOCK).unlink(missing_ok=True)
     return bool(result.get("ok")), summarize(result)
 
 

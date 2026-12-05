@@ -543,6 +543,15 @@ def run_one(
         "unbucketed": int(totals[2]) if built.time is not None else 0,
         "unbucketed_cohort": int(totals[3]) if built.cohort is not None else 0,
         "negative_age": int(totals[4]),
+        # 경보 · 눈여겨볼 것을 다시 볼 까닭이 있나(`services.needs_rescan`)를 다음 계산이
+        # 이것과 견준다 — 닫힌 기간의 선(`query.closed_before` 와 같은 값), 분모 지표의 그때
+        # 실행.
+        "closed_before": cutoff.isoformat(),
+        "denominator_run": (
+            str(built.denominator.current_run_id)
+            if built.denominator is not None and built.denominator.current_run_id
+            else None
+        ),
     }
     through = data_through(db, metric, built, cells_run=cells_run, seen=seen)
     if through is not None:

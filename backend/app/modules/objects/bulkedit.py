@@ -33,7 +33,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
 from app.modules.audit.models import AuditEntry
-from app.modules.objects import humanedits
+from app.modules.objects import humanedits, keylock
 from app.modules.objects.models import OBJECT_STATUSES, ObjectInstance
 from app.modules.objects.services import (
     audit_state,
@@ -45,7 +45,7 @@ from app.modules.objects.services import (
 )
 from app.modules.ontology.models import ObjectType, PropertyDef
 from app.modules.ontology.services import validate_properties
-from app.shared import audit
+from app.shared import audit, viewlimits
 from app.shared.errors import AppError, Conflict, NotFound, code
 from app.shared.permissions import require_owner_edit, resolve_owner_workspace
 from app.shared.text import clean
@@ -128,6 +128,10 @@ def plan(
             f"한 번에 {MAX_ROWS}건까지입니다. 그보다 많으면 파일로 넣는 편이 낫습니다.",
             status=422,
         )
+    if field_name not in FIXED_FIELDS:
+        # 못 보는 칸(열람 제한, ADR 0112)에는 값을 넣지 못한다 — 계획의 「전」 값이 그 값을
+        # 연다.
+        viewlimits.require_writable(user, object_type.id, [field_name.split(".", 1)[-1]])
     defs = properties_of(db, object_type.id)
     found = EditPlan(field_label=_field_label(object_type, defs, field_name))
     by_id = {row.id: row for row in rows}
@@ -382,6 +386,17 @@ def apply_to(
         else:
             key = field_name.split(".", 1)[-1]
             row.properties = validate_properties(defs, {**(row.properties or {}), key: value})
+
+
+def writes_unique(object_type: ObjectType, defs: list[PropertyDef], field_name: str) -> bool:
+    """이 칸을 고치면 식별자 · 유일 값의 겹침을 볼 일이 생기나 — 유일 칸이거나, 범위가 부서인
+    타입의 부서 옮기기(옮겨 갈 부서에서 식별자 · 유일 값을 다시 본다)."""
+    if field_name == "workspace":
+        return object_type.key_scope == "workspace" and keylock.guarded(object_type, defs)
+    if field_name in FIXED_FIELDS:
+        return False
+    key = field_name.split(".", 1)[-1]
+    return any(one.key == key and one.unique for one in defs)
 
 
 def ids_of(raw: list[uuid.UUID]) -> list[uuid.UUID]:

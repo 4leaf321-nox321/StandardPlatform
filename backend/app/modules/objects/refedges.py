@@ -34,7 +34,7 @@ from app.modules.objects.models import ObjectInstance, ObjectRef
 from app.modules.ontology import interfaces
 from app.modules.ontology.models import ObjectType, PropertyDef
 from app.shared.batches import chunks
-from app.shared.permissions import sees_every_department, visible_owner_clause
+from app.shared.permissions import sees_everything, visible_owner_clause
 
 PREFIX = "ref:"
 _NAMESPACE = uuid.UUID("5f1f4b7e-2f7c-4b1e-9d3a-7c2e6f0a9b11")
@@ -80,7 +80,11 @@ class RefKind:
 
 def kinds(db: Session) -> dict[str, RefKind]:
     """이 설치의 참조 칸 전부 — 양 끝이 **객체 타입**(원 표 아님)인 것만. 대상이 인터페이스면
-    그 구현 타입들이 끝이다."""
+    그 구현 타입들이 끝이다. 줄줄이 부르는 검사에서는 한 번만 읽는다(`interfaces.held`)."""
+    return interfaces.remembered(db, "refedges.kinds", lambda: _kinds(db))
+
+
+def _kinds(db: Session) -> dict[str, RefKind]:
     types = {row.slug: row for row in db.scalars(select(ObjectType))}
     by_id = {row.id: row for row in types.values()}
     ends = interfaces.load_ends(db)
@@ -356,7 +360,7 @@ def degree_counts(
             # 색인에는 살아 있는 출발점만 있다(`refindex`) — 모두를 보는 사람이면 객체 표를 안
             # 거친다. 거치면 객체 2,000만 줄을 해시로 디스크에 쏟았다(모델 6천 개의 「+N」 에
             # 20초 · 임시 파일 1.7GB, ADR 0048).
-            if not sees_every_department(user):
+            if not sees_everything(user):
                 stmt = stmt.join(ObjectInstance, ObjectInstance.id == ObjectRef.src_id).where(
                     visible_owner_clause(user, ObjectInstance.owner_workspace_id)
                 )
@@ -390,7 +394,7 @@ def log_counts(db: Session, *, target: uuid.UUID, user: User) -> list[LogCount]:
         ObjectRef.dst_id == target,
         ObjectRef.src_type_id.in_({type_id for type_id, _ in by_pair}),
     )
-    if not sees_every_department(user):
+    if not sees_everything(user):
         stmt = stmt.join(ObjectInstance, ObjectInstance.id == ObjectRef.src_id).where(
             visible_owner_clause(user, ObjectInstance.owner_workspace_id)
         )

@@ -89,7 +89,7 @@ from app.shared import querycap, readguard, system_sources
 from app.shared.auth import current_user, require_system_admin
 from app.shared.batches import chunks
 from app.shared.errors import AppError, NotFound, code
-from app.shared.permissions import sees_every_department, visible_owner_clause
+from app.shared.permissions import sees_everything, visible_owner_clause
 from app.shared.system_sources import SystemRef
 
 router = APIRouter(prefix="/graph", tags=["graph"])
@@ -274,7 +274,7 @@ def overview(user: User = Depends(current_user), db: Session = Depends(get_db)) 
     # 설치에서 분 단위(운영 4분)다. 없거나 낡았으면 다시 세는 작업을 넣고, 그동안은 있는 값을
     # 그린다. 부서로 조회를 좁힌 설치는 사람마다 보이는 수가 달라 지금처럼 센다.
     snapshot: graphcounts.Snapshot | None = None
-    shared = sees_every_department(user)
+    shared = sees_everything(user)
     if shared:
         snapshot = graphcounts.read(db)
         if graphcounts.stale(snapshot):
@@ -1133,7 +1133,7 @@ def _subgraph(
         conditions.append(
             or_(ObjectInstance.label.ilike(needle), ObjectInstance.key.ilike(needle))
         )
-    if not (q and q.strip()) and sees_every_department(user):
+    if not (q and q.strip()) and sees_everything(user):
         # 계수표(ADR 0038) — 「2,000만 개 중 300개」 의 총수를 세려고 기록 타입을 통째로 훑으면
         # 그것만 10초 넘게 들었다(ADR 0048).
         counted = typecounts.counts(db)

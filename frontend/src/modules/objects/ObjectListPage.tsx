@@ -16,7 +16,18 @@ import {
   useParams,
   useSearchParams,
 } from 'react-router-dom'
-import { BarChart3, Download, FileUp, Images, Loader2, Pencil, Plus, Trash2, X } from 'lucide-react'
+import {
+  ArchiveRestore,
+  BarChart3,
+  Download,
+  FileUp,
+  Images,
+  Loader2,
+  Pencil,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-react'
 
 import { ontologyApi } from '@/modules/ontology/api'
 import type { OntologySchema } from '@/modules/ontology/api'
@@ -42,6 +53,7 @@ import { ObjectCreateDialog } from '@/modules/objects/ObjectCreateDialog'
 import { BulkDeleteDialog } from '@/modules/objects/BulkDeleteDialog'
 import { BulkEditDialog } from '@/modules/objects/BulkEditDialog'
 import { BulkUndoDialog } from '@/modules/objects/BulkUndoDialog'
+import { DeletedObjectsDialog } from '@/modules/objects/DeletedObjectsDialog'
 import { ObjectImportDialog } from '@/modules/objects/ObjectImportDialog'
 import { PhotoImportDialog } from '@/modules/objects/PhotoImportDialog'
 import { InterfaceListPage } from '@/modules/objects/InterfaceListPage'
@@ -142,7 +154,15 @@ function buildColumns(type: ObjectType, defs: PropertyDef[]): Column[] {
         return {
           id,
           label: def.label,
-          render: (row) => propertyText(def, row.properties[key], refNames(row)),
+          // 열람 제한(ADR 0112)으로 못 보는 칸은 빈 칸과 다르게 — 빈 칸은 「값이 없다」 로 읽힌다.
+          render: (row) =>
+            row.hidden_properties?.includes(key) ? (
+              <span className="text-muted-foreground text-xs" title="열람 제한">
+                (볼 수 없음)
+              </span>
+            ) : (
+              propertyText(def, row.properties[key], refNames(row))
+            ),
         }
       }
       return null
@@ -327,6 +347,8 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
   // 내 소속을 주고, 못 고르는 것은 서버가 행마다 이유를 적는다.
   const myWorkspaces = useResource(() => workspaceApi.list(), [])
   const [importing, setImporting] = useState(false)
+  /** 「지운 객체」 창(ADR 0106). */
+  const [showDeleted, setShowDeleted] = useState(false)
   /** 사진 일괄 업로드 창 — 파일 속성이 있는 타입에서만 선다. */
   const [importingPhotos, setImportingPhotos] = useState(false)
   /** 내보내기 실패 — 새 탭이 아니라 이 화면에 떠야 한다. 조용히 실패하면 아무 일도 안 일어난 것처럼 보인다. */
@@ -615,6 +637,14 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
                           </Button>
                         )}
                       </>
+                    )}
+                    {/* 지운 객체 — 되살릴 수 있는 사람(부서 관리자 · 기록을 만든 사람)이 찾는 자리.
+                        줄마다 되살릴 수 있나는 서버가 가른다(ADR 0106). */}
+                    {!managed && (canBulk || canCreateObject(user, type.usage)) && (
+                      <Button size="sm" variant="outline" onClick={() => setShowDeleted(true)}>
+                        <ArchiveRestore className="mr-1 size-4" />
+                        지운 객체
+                      </Button>
                     )}
                     {!managed && canCreateObject(user, type.usage) && (
                       <Button size="sm" onClick={() => setCreating(true)}>
@@ -1093,6 +1123,15 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
             list.reload()
             setPicked(new Set())
           }}
+        />
+      )}
+
+      {type && showDeleted && (
+        <DeletedObjectsDialog
+          typeSlug={typeSlug}
+          typeLabel={type.label}
+          onClose={() => setShowDeleted(false)}
+          onRestored={() => list.reload()}
         />
       )}
 

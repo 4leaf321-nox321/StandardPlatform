@@ -26,7 +26,7 @@ from app.modules.rdf import export, store
 from app.shared import cut_questions
 from app.shared.auth import current_user
 from app.shared.errors import AppError, Conflict, Forbidden, code
-from app.shared.permissions import sees_every_department
+from app.shared.permissions import sees_everything
 
 router = APIRouter(prefix="/rdf", tags=["rdf"])
 
@@ -350,7 +350,7 @@ def query(
     # (속성 경로 `+` · `^` 로 묻는다), 부서로 좁힌 설치에서는 모든 부서를 보는 사람만(사본에는
     # 부서 구분이 없다) — 그 밖은 지금처럼 메모리에 세운다.
     copy = store.available()
-    if copy is not None and not payload.infer and sees_every_department(user):
+    if copy is not None and not payload.infer and sees_everything(user):
         return _from_copy(copy, payload, names, prepared.algebra)
 
     # **안 좁혔으면 기록 타입은 뺀다**(ADR 0031) — 기록 수천만 건이 5만 객체 상한에 걸려 코어를
@@ -600,7 +600,7 @@ async def sparql_protocol(
             "`POST /api/rdf/query` 가 메모리에 세워 묻는다(객체 5만 개 상한).",
             status=503,
         )
-    if not sees_every_department(user):
+    if not sees_everything(user):
         raise Forbidden(
             code("RDF", 15),
             "SPARQL 사본은 모든 부서를 보는 사람만 묻습니다 — 사본에는 부서 구분이 없습니다"

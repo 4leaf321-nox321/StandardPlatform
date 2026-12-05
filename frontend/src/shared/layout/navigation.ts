@@ -27,6 +27,7 @@ import {
   ListChecks,
   Megaphone,
   MessagesSquare,
+  PackageOpen,
   Presentation,
   ScrollText,
   ShieldCheck,
@@ -244,6 +245,14 @@ export const NAV_GROUPS: NavGroup[] = [
         label: '데이터 소스',
         icon: DatabaseZap,
         to: '/admin/datasources',
+        audience: 'system_admin',
+      },
+      // 데이터만 다른 인스턴스로 옮기는 자리 — 꾸러미 하나로 내보내고, 받는 쪽이 미리 보고 적용한다
+      // (ADR 0104). DB 통째(덤프 · 복구)도, 계속 따라가는 길(코어 구독)도 아니다.
+      {
+        label: '데이터 이관',
+        icon: PackageOpen,
+        to: '/admin/migration',
         audience: 'system_admin',
       },
     ],

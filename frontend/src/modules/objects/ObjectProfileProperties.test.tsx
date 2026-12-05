@@ -168,4 +168,22 @@ describe('상세의 기본 정보', () => {
       '/o/sku/s1',
     )
   })
+
+  it('볼 수 없는 칸(열람 제한, ADR 0112)은 빈 칸과 다르게 알린다', async () => {
+    const shown = profileWith({ cost: 85000 }, [def('cost', '비용', { data_type: 'number' })])
+    objectApi.profile.mockResolvedValue({
+      ...shown,
+      object: { ...shown.object, hidden_properties: ['price', 'margin'] },
+    })
+    await mount()
+
+    expect(screen.getByText(/볼 수 없는 칸 2개 — price, margin/)).toBeInTheDocument()
+  })
+
+  it('볼 수 없는 칸이 없으면 안내도 없다', async () => {
+    objectApi.profile.mockResolvedValue(profileWith({}, []))
+    await mount()
+
+    expect(screen.queryByText(/볼 수 없는 칸/)).not.toBeInTheDocument()
+  })
 })

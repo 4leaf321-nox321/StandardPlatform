@@ -17,6 +17,8 @@ import pytest
 from app import worker as worker_module
 from app.modules.audit import retention
 from app.modules.jobs import services as job_services
+from app.modules.notifications import services as notification_services
+from app.modules.objects import idempotency
 from app.modules.server import performance
 from app.modules.webhooks import services as webhook_services
 from tests.unit.test_worker_heartbeat import _Clock
@@ -64,7 +66,13 @@ def _world(
         monkeypatch.setattr(services, name, counted(name))
     monkeypatch.setattr(performance, "purge_old_timings", counted("purge_old_timings"))
     monkeypatch.setattr(retention, "purge_old_access_logs", counted("purge_old_access_logs"))
+    monkeypatch.setattr(notification_services, "purge_old", counted("purge_old_notifications"))
+    monkeypatch.setattr(
+        webhook_services, "purge_old_deliveries", counted("purge_old_deliveries")
+    )
+    monkeypatch.setattr(idempotency, "purge", counted("purge_idempotency_keys"))
     monkeypatch.setattr(webhook_services, "pending_count", lambda _db: 0)
+    monkeypatch.setattr(services, "notify_overruns", counted("notify_overruns"))
     # 넣기(지도 · 계산 · 검토함 · 뜻 찾기 · 별칭)는 가짜 세션에서 돌 수 없다 — 조용히.
     for key in (
         "map_schedule",

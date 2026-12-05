@@ -58,6 +58,8 @@ export function checkSummary(job: Job): string {
     ['created', '소스 생성'],
     ['adopted', '기존 소스 사용'],
     ['resumed', '수신 재개'],
+    // 허브가 slug · 키를 바꾼 것을 같은 것으로 잇는다(ADR 0108).
+    ['followed', '바뀐 이름 이어 받음'],
     ['paused', '수신 중지'],
     ['restarted', '처음부터 다시 받음'],
     ['held', '정의 검토 대기'],
@@ -81,7 +83,9 @@ export function CoreSubscriptions({
   const [editing, setEditing] = useState<CoreSubscription | null>(null)
   const [removing, setRemoving] = useState<CoreSubscription | null>(null)
   const [applying, setApplying] = useState<CoreSubscription | null>(null)
-  const [busy, setBusy] = useState<string | null>(null)
+  /** 확인 중인 구독 — 구독마다 따로. 하나만 들면 B 를 누르는 순간 아직 도는 A 의 단추가 다시 살아나
+   *  같은 확인을 두 번 보냈고, A 가 끝나면 B 의 단추가 B 가 도는 중에 살아났다. */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set())
   const [error, setError] = useState<Error | null>(null)
   const [said, setSaid] = useState<{ id: string; text: string } | null>(null)
 
@@ -89,7 +93,7 @@ export function CoreSubscriptions({
   if (!list.error && rows.length === 0) return null
 
   async function check(row: CoreSubscription) {
-    setBusy(row.id)
+    setBusy((now) => new Set(now).add(row.id))
     setError(null)
     setSaid(null)
     try {
@@ -98,7 +102,11 @@ export function CoreSubscriptions({
     } catch (caught) {
       setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
     } finally {
-      setBusy(null)
+      setBusy((now) => {
+        const next = new Set(now)
+        next.delete(row.id)
+        return next
+      })
       list.reload()
       onChanged()
     }
@@ -127,11 +135,11 @@ export function CoreSubscriptions({
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={busy === row.id}
+                    disabled={busy.has(row.id)}
                     onClick={() => check(row)}
                   >
                     <RefreshCw className="mr-1 size-3.5" />
-                    {busy === row.id ? '확인 중' : '동기화'}
+                    {busy.has(row.id) ? '확인 중' : '동기화'}
                   </Button>
                   <Button size="sm" variant="outline" onClick={() => setEditing(row)}>
                     수정

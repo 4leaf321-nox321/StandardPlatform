@@ -31,13 +31,14 @@ import time
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import func, select
+from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.database import SessionLocal
 from app.modules.accounts.models import User
 from app.modules.jobs import services as job_services
@@ -457,6 +458,53 @@ def resend(db: Session, delivery: WebhookDelivery) -> None:
     delivery.last_error = None
     db.commit()
     dispatcher.kick()
+
+
+#: 한 번에 지우는 줄 수와 한 차례의 덩어리 수 — 접근 로그와 같다(`audit/retention`). 전송
+#: 기록은 본문(payload)을 통째로 들어 줄이 크다 — 한 문장으로 몇 달 치를 지우면 그동안 WAL 이
+#: 쌓이고 복제가 밀린다. 남은 것은 다음 차례(한 시간 뒤)가 이어 지운다.
+PURGE_BATCH = 20_000
+PURGE_MAX_BATCHES = 20
+
+
+def purge_old_deliveries(db: Session, *, now: datetime | None = None) -> int:
+    """보관 기간이 지난 전송 기록을 지운다 — 보낸 것(`ok`, 기본 30일)과 포기한 것(`failed`,
+    기본 90일)을 따로. **보낼 것(`pending`)은 안 지운다** — 받는 쪽이 오래 죽어 있었어도 그것은
+    아직 할 일이다. 지운 줄 수. 워커가 한 시간마다 부른다(`app/worker.py` 의 정리).
+
+    잰 때는 보낸 때(없으면 만든 때)다 — 오래된 전송을 「다시 보내기」 로 막 보냈는데 다음
+    정리가 그 줄을 지우면, 사람은 방금 누른 결과를 화면에서 못 본다. 지우는 주기가 없어
+    본문을 든 줄이 이벤트마다 쌓이기만 했다(2026-12-05 점검)."""
+    settings = get_settings()
+    at = now or datetime.now(UTC)
+    when = func.coalesce(WebhookDelivery.delivered_at, WebhookDelivery.created_at)
+    gone = 0
+    for status, days in (
+        ("ok", settings.webhook_delivery_ok_retention_days),
+        ("failed", settings.webhook_delivery_failed_retention_days),
+    ):
+        if days <= 0:
+            continue
+        cut = at - timedelta(days=days)
+        for _ in range(PURGE_MAX_BATCHES):
+            chunk = (
+                select(WebhookDelivery.id)
+                .where(WebhookDelivery.status == status, when < cut)
+                .limit(PURGE_BATCH)
+                .scalar_subquery()
+            )
+            removed = extensions.rows_changed(
+                db.execute(
+                    delete(WebhookDelivery)
+                    .where(WebhookDelivery.id.in_(chunk))
+                    .execution_options(synchronize_session=False)
+                )
+            )
+            db.commit()
+            gone += removed
+            if removed < PURGE_BATCH:
+                break
+    return gone
 
 
 def stats(db: Session) -> list[extensions.StatItem]:

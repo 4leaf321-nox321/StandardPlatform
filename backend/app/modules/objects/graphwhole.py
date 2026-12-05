@@ -71,7 +71,7 @@ from app.modules.objects import refedges, system, typecounts
 from app.modules.objects.graph import _link_other_visible
 from app.modules.objects.models import ObjectInstance, ObjectLink, ObjectRef, ObjectRelation
 from app.modules.ontology.models import ObjectType
-from app.shared.permissions import sees_every_department, visible_owner_clause
+from app.shared.permissions import sees_everything, visible_owner_clause
 from app.shared.system_sources import SystemRef
 
 #: 상한 — 정적 그리기의 **한 자리**(라우터 · 화면 안내가 이 값을 응답으로 받는다).
@@ -187,7 +187,7 @@ def seed_count(
 
     모든 부서를 보는 사람이면 계수표(ADR 0038)라 큰 타입도 즉시다. 부서로 조회를 좁힌 설치는
     보이는 것만 세야 해서 객체 표를 세되, 상한 + 1 에서 멈춘다(넘으면 「이상」)."""
-    if sees_every_department(user):
+    if sees_everything(user):
         counted = typecounts.counts(db)
         by_type = {one: counted.get(one, 0) for one in type_ids}
         return sum(by_type.values()) + systems, True, by_type
@@ -460,7 +460,7 @@ def _candidates(
         )
         # 색인에는 살아 있는 출발점만 있다(`refindex`) — 모두를 보는 사람이고 타입으로 안
         # 거르면 객체 표를 안 거친다(인기 모델 하나를 기록 10만 건이 가리킨다).
-        if filters.type_ids or not sees_every_department(user):
+        if filters.type_ids or not sees_everything(user):
             obj = aliased(ObjectInstance)
             side = side.join(obj, obj.id == ref.src_id).where(
                 visible_owner_clause(user, obj.owner_workspace_id)

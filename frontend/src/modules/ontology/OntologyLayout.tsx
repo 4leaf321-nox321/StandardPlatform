@@ -12,7 +12,17 @@
 
 import { useState } from 'react'
 import { NavLink, Outlet, useOutletContext } from 'react-router-dom'
-import { Boxes, Inbox, LayoutList, ListChecks, Radio, Shapes, Share2, Upload } from 'lucide-react'
+import {
+  Boxes,
+  EyeOff,
+  Inbox,
+  LayoutList,
+  ListChecks,
+  Radio,
+  Shapes,
+  Share2,
+  Upload,
+} from 'lucide-react'
 
 import { OntologyExportButton } from '@/modules/ontology/OntologyExportButton'
 import { ontologyApi } from '@/modules/ontology/api'
@@ -77,6 +87,14 @@ const SECTIONS = [
     icon: Radio,
     count: (schema: OntologySchema | null) =>
       schema?.types.filter((one) => one.core).length || undefined,
+  },
+  {
+    // **정한 부서만 보는 것**(ADR 0112) — 타입 전부 · 값이 맞는 객체 · 칸. 코어(밖으로 나가는 것)
+    // 다음에 둔다 — 둘 다 「누가 보나」 를 정하는 자리다.
+    to: 'restrictions',
+    label: '열람 제한',
+    icon: EyeOff,
+    count: () => undefined,
   },
   {
     // **정리할 것을 찾는 자리**(ADR 0092) — 아무것도 바꾸지 않고 후보만 센다. 맨 뒤다.

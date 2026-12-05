@@ -101,3 +101,15 @@ class WorkerOut(BaseModel):
     last_seen: datetime
     current_job_id: uuid.UUID | None
     alive: bool = Field(description="심장박동이 최근인가")
+
+
+class DownloadTicketOut(BaseModel):
+    """결과 파일을 **브라우저가 바로** 받는 한 번 쓰는 표 — 화면이 fetch → blob 으로 받으면 수
+    GB 의 이관 꾸러미가 탭의 메모리를 다 쓴다. 표가 든 주소(`url`)로 이동하면(머리 없이)
+    브라우저가 파일로 흘려 받는다."""
+
+    ticket: str
+    url: str
+    """`<접두어>/api/jobs/{id}/download?ticket=…` — 그대로 이동한다(Authorization 없이)."""
+    expires_at: datetime
+    expires_in_seconds: int

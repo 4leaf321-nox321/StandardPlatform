@@ -354,6 +354,36 @@ class MetricInsight(Base):
     )
 
 
+class MetricInsightWatch(Base):
+    """**이 지표에 새 눈여겨볼 것이 서면 나에게 알려 달라**(ADR 0109).
+
+    눈여겨볼 것은 훑기마다 결론을 줄 세우지만 스스로 알리지 않는다 — 한 지표를 맡은 사람은
+    화면을 날마다 열거나 안 열고 지나간다. 이것을 켠 사람에게 훑기 한 번에 한 통(새로 선 결론
+    수와 점수 높은 줄)을 보낸다. 화면의 말은 「알림 받기」 — 「구독」 은 코어 구독이 쓴다.
+
+    켤 때도 보낼 때도 **그 지표의 결론이 보이는 사람만**(`insights.visible_metric_ids`). 보낼
+    때 못 보게 됐으면 그 알림만 건너뛰고 이 줄은 남긴다 — 다시 보이면 다시 온다.
+    """
+
+    __tablename__ = "metric_insight_watches"
+    __table_args__ = (
+        UniqueConstraint("metric_id", "user_id", name="uq_metric_insight_watches_pair"),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    metric_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("metric_defs.id", ondelete="CASCADE"), index=True
+    )
+    user_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+
+
 class HomeMetric(Base):
     """**부서 홈에 올린 지표** — 어느 부서 홈의 몇 번째에, 무엇으로 나눠 볼지.
 

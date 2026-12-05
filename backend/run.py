@@ -32,6 +32,7 @@ import os
 import socket
 import subprocess
 import sys
+from collections.abc import Mapping
 from pathlib import Path
 
 import uvicorn
@@ -39,6 +40,26 @@ import uvicorn
 from app.config import get_settings
 
 MCP_DIR = Path(__file__).resolve().parents[1] / "mcp_server"
+
+
+def _mcp_env(api_port: int, mcp_port: int, base: Mapping[str, str]) -> dict[str, str]:
+    """개발용 MCP 자식의 환경 — 백엔드 주소 · 포트와 **이 설치의 이름**.
+
+    MCP 는 `APP_SLUG` 로 자기 이름(클라이언트에 보이는 서버 이름)을 정한다. 그런데 `.env` 는
+    앱의 설정(`get_settings`)이 읽을 뿐 환경에 올리지 않아서, `.env` 에 `APP_SLUG=paperdatahub`
+    를 적은 두 번째 인스턴스의 개발 MCP 가 `standardplatform` 으로 나섰다 — 한 PC 의 Claude 에
+    같은 이름 둘이 붙는다(2026-12-05 점검). 환경에 이미 있으면 그것을 둔다(손으로 준 값이
+    먼저)."""
+    settings = get_settings()
+    env = {
+        **base,
+        "PLATFORM_API_BASE": f"http://127.0.0.1:{api_port}",
+        "MCP_HOST": "127.0.0.1",
+        "MCP_PORT": str(mcp_port),
+    }
+    env.setdefault("APP_SLUG", settings.app_slug)
+    env.setdefault("APP_NAME", settings.app_name)
+    return env
 
 
 def _start_mcp(api_port: int, mcp_port: int) -> subprocess.Popen[bytes] | None:
@@ -61,13 +82,9 @@ def _start_mcp(api_port: int, mcp_port: int) -> subprocess.Popen[bytes] | None:
             file=sys.stderr,
         )
         return None
-    env = {
-        **os.environ,
-        "PLATFORM_API_BASE": f"http://127.0.0.1:{api_port}",
-        "MCP_HOST": "127.0.0.1",
-        "MCP_PORT": str(mcp_port),
-    }
-    child = subprocess.Popen([str(python), str(server)], cwd=MCP_DIR, env=env)
+    child = subprocess.Popen(
+        [str(python), str(server)], cwd=MCP_DIR, env=_mcp_env(api_port, mcp_port, os.environ)
+    )
     print(f"MCP 서버: http://127.0.0.1:{mcp_port}/mcp → 백엔드 http://127.0.0.1:{api_port}")
     return child
 

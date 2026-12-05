@@ -177,6 +177,43 @@ def test_셀이_든_부서를_모두_보는_사람에게만_보인다(
     assert _mine(client, admin, slug), "시스템 관리자는 늘 본다"
 
 
+@pytest.mark.usefixtures("department_scope")
+def test_분모_지표의_셀이_남의_부서면_비율의_결론도_가린다(
+    client: TestClient, admin: Signed, member: Signed, db: Session
+) -> None:
+    """결론의 내용에는 건수와 비율이 함께 실린다 — 둘이 있으면 분모(판매 대수)가 나온다. 분자의
+    셀만 보고 보이게 하면, 분자가 전역뿐인 인입률의 결론이 남의 부서 판매 대수를 비율로
+    내보였다(2026-12-05 점검)."""
+    _, slug = _setup(client, admin)
+    metric = db.scalar(select(MetricDef).where(MetricDef.slug == slug))
+    assert metric is not None
+    den = db.scalar(
+        select(MetricDef).where(MetricDef.slug == (metric.spec or {})["denominator"]["metric"])
+    )
+    assert den is not None
+    _scan(client, admin, slug)
+    assert _mine(client, member, slug), "분자 · 분모 모두 전역이면 모두에게 보인다"
+
+    other = Workspace(slug=f"d-{uuid.uuid4().hex[:6]}", name="다른 부서(분모)")
+    db.add(other)
+    db.commit()
+    # **분모** 의 한 칸이 남의 부서 기록이 된다 — 분자의 셀은 그대로 전역뿐이다.
+    db.execute(
+        text(
+            "UPDATE metric_values SET workspace_id = :ws WHERE ctid IN (SELECT ctid FROM "
+            "metric_values WHERE metric_id = :m AND run_id = :r LIMIT 1)"
+        ),
+        {"ws": other.id, "m": den.id, "r": den.cells_run_id or den.current_run_id},
+    )
+    db.commit()
+    _scan(client, admin, slug)
+    db.expire_all()
+    scanned = db.get(MetricDef, metric.id)
+    assert scanned is not None and str(other.id) in (scanned.insights_owners or [])
+    assert _mine(client, member, slug) == []
+    assert _mine(client, admin, slug), "시스템 관리자는 늘 본다"
+
+
 def test_끄면_훑지_않고_작업은_지표마다_하나만_든다(
     client: TestClient, admin: Signed, member: Signed, db: Session
 ) -> None:
@@ -481,3 +518,142 @@ def test_이미_선_결론은_원천이_멎어도_판정_유보로_돌리지_않
         db.commit()
     order = [one["id"] for one in _mine(client, admin, slug) if not one["past"]]
     assert order[-1] == top["id"] and order[0] != top["id"]
+
+
+# --- 알림 받기(ADR 0109) ------------------------------------------------------------------
+
+
+def _watch(client: TestClient, who: Signed, slug: str, on: bool = True) -> Any:
+    return client.put(
+        f"/api/insights/metrics/{slug}/watch", json={"on": on}, headers=who.headers
+    )
+
+
+def _watching(client: TestClient, who: Signed) -> list[dict[str, Any]]:
+    got = client.get("/api/insights/watching", headers=who.headers)
+    assert got.status_code == 200, got.text
+    return list(got.json())
+
+
+def test_알림_받기를_켜면_훑기마다_새로_선_결론을_한_통으로_받는다(
+    client: TestClient, admin: Signed, member: Signed, db: Session
+) -> None:
+    from tests.api.conftest import notifications_of
+
+    _, slug = _setup(client, admin)
+    on = _watch(client, member, slug)
+    assert on.status_code == 200 and on.json() == {"slug": slug, "watching": True}
+    assert _watch(client, member, slug).json()["watching"] is True  # 두 번 눌러도 한 줄
+    listed = _watching(client, member)
+    assert [(one["slug"], one["visible"], one["insights_off"]) for one in listed] == [
+        (slug, True, False)
+    ]
+
+    _scan(client, admin, slug)
+    found = [one for one in _mine(client, member, slug) if not one["held"]]
+    assert len(found) >= 2, found
+    got = notifications_of(client, member, "metric.insight")
+    assert len(got) == 1, got
+    label = listed[0]["label"]
+    assert got[0]["title"] == f"눈여겨볼 것 — {label}: 새로 {len(found)}건"
+    lines = got[0]["body"].split("\n")
+    top = found[0]  # 점수 높은 것부터
+    assert lines[0] == f"· {top['kind_label']}: {top['title']}"
+    assert len(lines) == min(len(found), insights.NOTICE_LINES) + (
+        1 if len(found) > insights.NOTICE_LINES else 0
+    )
+    assert got[0]["link"] == f"/metrics/{slug}?tab=insights"
+    assert notifications_of(client, admin, "metric.insight") == [], "켜지 않은 사람에게는 없다"
+
+    _scan(client, admin, slug)  # 같은 결론만 다시 섰다 — 새 알림 없음
+    assert len(notifications_of(client, member, "metric.insight")) == 1
+
+    off = _watch(client, member, slug, on=False)
+    assert off.json() == {"slug": slug, "watching": False}
+    assert _watching(client, member) == []
+    db.execute(
+        text(
+            "DELETE FROM metric_insights WHERE metric_id = (SELECT id FROM metric_defs "
+            "WHERE slug = :s)"
+        ),
+        {"s": slug},
+    )
+    db.commit()
+    _scan(client, admin, slug)  # 모두 새로 서도 끈 사람에게는 안 온다
+    assert len(notifications_of(client, member, "metric.insight")) == 1
+
+
+def test_결론_하나면_그_분석으로_열고_판정_유보는_풀릴_때_온다(
+    client: TestClient, admin: Signed, member: Signed, db: Session
+) -> None:
+    from tests.api.conftest import notifications_of
+    from tests.api.test_metric_data_through import _stamp
+
+    _, slug = _setup(client, admin)
+    _watch(client, member, slug)
+    _stamp(slug, source_through="2029-06-01")  # 미반영 구간 — 새로 선 결론은 모두 판정 유보
+    _scan(client, admin, slug)
+    held = [one for one in _mine(client, admin, slug) if not one["past"]]
+    assert held and all(one["held"] for one in held), held
+    assert notifications_of(client, member, "metric.insight") == []
+
+    # 하나만 남기고 지운 뒤 자료가 들어온다 — 그 하나가 풀려 「새로」 가 되고, 나머지는 처음
+    # 서는 것이라 함께 온다. 하나만 새로 서는 꼴을 보려고 다른 것은 「이미 선 것」 으로 둔다.
+    keep = held[0]["id"]
+    db.execute(
+        text(
+            "UPDATE metric_insights SET detail = detail - 'held' WHERE metric_id = (SELECT id "
+            "FROM metric_defs WHERE slug = :s) AND id <> :keep"
+        ),
+        {"s": slug, "keep": uuid.UUID(keep)},
+    )
+    db.commit()
+    _stamp(slug, source_through="2030-01-01")
+    _scan(client, admin, slug)
+    got = notifications_of(client, member, "metric.insight")
+    released = [one for one in _mine(client, admin, slug) if one["id"] == keep]
+    assert len(got) == 1 and released and released[0]["held"] is False, got
+    assert got[0]["title"].endswith(": 새로 1건")
+    assert got[0]["link"] == released[0]["link"], "한 건이면 그 분석 그 인자"
+
+
+@pytest.mark.usefixtures("department_scope")
+def test_알림_받기는_결론이_보이는_사람만_켜고_못_보게_되면_건너뛴다(
+    client: TestClient, admin: Signed, member: Signed, db: Session
+) -> None:
+    from tests.api.conftest import notifications_of
+
+    _, slug = _setup(client, admin)
+    missing = _watch(client, member, "no-such-metric")
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == code("METRICS", 94)
+    _scan(client, admin, slug)
+    assert _watch(client, member, slug).status_code == 200  # 전역 셀뿐 — 보인다
+    assert _watch(client, admin, slug).status_code == 200
+
+    other = Workspace(slug=f"w-{uuid.uuid4().hex[:6]}", name="다른 부서(알림)")
+    db.add(other)
+    db.commit()
+    metric = db.scalar(select(MetricDef).where(MetricDef.slug == slug))
+    assert metric is not None
+    db.execute(
+        text(
+            "UPDATE metric_values SET workspace_id = :ws WHERE ctid IN (SELECT ctid FROM "
+            "metric_values WHERE metric_id = :m AND run_id = :r LIMIT 1)"
+        ),
+        {"ws": other.id, "m": metric.id, "r": metric.cells_run_id},
+    )
+    db.execute(text("DELETE FROM metric_insights WHERE metric_id = :m"), {"m": metric.id})
+    db.commit()
+    _scan(client, admin, slug)  # 모두 새로 선다 — 이제 member 는 이 지표의 결론을 못 본다
+    assert notifications_of(client, member, "metric.insight") == []
+    assert len(notifications_of(client, admin, "metric.insight")) == 1
+    listed = _watching(client, member)
+    assert [(one["slug"], one["visible"]) for one in listed] == [(slug, False)], (
+        "켠 것은 남는다"
+    )
+
+    assert _watch(client, member, slug, on=False).json()["watching"] is False  # 끄기는 된다
+    refused = _watch(client, member, slug)
+    assert refused.status_code == 403
+    assert refused.json()["error"]["code"] == code("METRICS", 93)

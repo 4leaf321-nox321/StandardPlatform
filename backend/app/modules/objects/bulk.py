@@ -30,7 +30,7 @@ import csv
 import io
 import re
 import uuid
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any, cast
@@ -40,7 +40,16 @@ from sqlalchemy.orm import Session, load_only
 
 from app.modules.accounts.models import User
 from app.modules.bundles import journal
-from app.modules.objects import aliases, edges, humanedits, lineage, links, system
+from app.modules.objects import (
+    aliases,
+    edges,
+    humanedits,
+    keylock,
+    lineage,
+    links,
+    system,
+    uniqueindex,
+)
 from app.modules.objects import keys as key_history
 from app.modules.objects import relations as rel
 from app.modules.objects.models import (
@@ -56,12 +65,13 @@ from app.modules.objects.services import (
     properties_of,
     require_key_free,
     require_label_fits,
+    require_no_nul,
     stored_text,
 )
 from app.modules.ontology import conversion, interfaces, managed
 from app.modules.ontology.models import DETACHED_KINDS, ObjectType, PropertyDef, RelationType
 from app.modules.ontology.services import InvalidValue, merge_properties, validate_properties
-from app.shared import audit, copyin, tabular
+from app.shared import audit, copyin, tabular, viewlimits
 from app.shared.batches import any_of, chunks
 from app.shared.errors import AppError, Conflict, code
 from app.shared.permissions import (
@@ -145,6 +155,16 @@ class RowPlan:
     """`skip_missing` 로 **끝점을 못 찾아 건너뛴** 관계 줄 — `action` 은 `unchanged` 다. 부르는
     쪽이 그 줄을 모아 다음에 다시 넣는다(데이터 소스의 「기다리는 선」). 객체 줄이면 **필수
     참조를 못 찾아 건너뛴 줄**이다(`blank_missing` — 데이터 소스가 줄째 기다린다)."""
+
+
+def _proof(
+    evidence: Sequence[dict[str, Any] | None] | None, row: int
+) -> dict[str, Any] | None:
+    """`row`(1부터) 줄의 근거를 감사 기록에 붙일 꼴로 — `{"_evidence": …}`(ADR 0110)."""
+    if not evidence or row < 1 or row > len(evidence):
+        return None
+    found = evidence[row - 1]
+    return {"_evidence": found} if found else None
 
 
 @dataclass
@@ -736,6 +756,7 @@ def alias_values(raw: Any) -> tuple[list[aliases.Incoming], list[str]]:
     items = raw if isinstance(raw, list | tuple) else str(raw).split(MULTI_SEP)
     asked: list[aliases.Incoming] = []
     for one in items:
+        require_no_nul("별칭", *(_texts(one)))
         if isinstance(one, dict):
             value = str(one.get("value") or "").strip()
             kind = str(one.get("kind") or aliases.HUMAN).strip()
@@ -772,6 +793,13 @@ def alias_values(raw: Any) -> tuple[list[aliases.Incoming], list[str]]:
         unique.append(one)
     long = [one.value for one in unique if len(one.value) > aliases.MAX_VALUE]
     return [one for one in unique if len(one.value) <= aliases.MAX_VALUE], long
+
+
+def _texts(one: Any) -> list[str]:
+    """별칭 칸 하나의 글자들 — 글자이거나 `{value, source, note}`."""
+    if isinstance(one, dict):
+        return [str(value) for value in one.values() if value is not None]
+    return [str(one)]
 
 
 def _is_blank(raw: Any) -> bool:
@@ -1032,16 +1060,13 @@ def _read_index(
         if not wanted_values:
             continue
         hits: dict[str, list[tuple[uuid.UUID, uuid.UUID | None]]] = {}
+        # 타입 · 칸 키를 글자로 박은 식 — 큰 타입의 유일 칸 색인(`uniqueindex`)을 탄다.
+        stored = uniqueindex.value_of(definition.key)
         for batch in chunks(sorted(wanted_values)):
             for object_id, workspace_id, value in db.execute(
-                select(
-                    ObjectInstance.id,
-                    ObjectInstance.owner_workspace_id,
-                    ObjectInstance.properties[definition.key].astext,
-                ).where(
-                    ObjectInstance.type_id == object_type.id,
-                    ObjectInstance.deleted_at.is_(None),
-                    ObjectInstance.properties[definition.key].astext.in_(batch),
+                select(ObjectInstance.id, ObjectInstance.owner_workspace_id, stored).where(
+                    uniqueindex.in_type(object_type.id),
+                    uniqueindex.among(definition.key, batch),
                 )
             ):
                 hits.setdefault(str(value), []).append((object_id, workspace_id))
@@ -1256,8 +1281,13 @@ def plan_objects(
     human_edits: str = "keep",
     max_rows: int = MAX_ROWS,
     on_progress: Progress = None,
+    system_feed: bool = False,
 ) -> Plan:
     """행마다 무엇이 될지 — **아무것도 안 바꾼다.** `source` 는 허브에서 받는 묶음만 적는다.
+
+    열람 제한(ADR 0112) — 넣는 사람에게 가려진 타입이면 넣지 못하고, 가려진 칸의 열이 있으면
+    그 파일을 받지 않는다(못 보는 값을 덮거나 지우는 것도 그 값을 다루는 일이다). `system_feed`
+    (데이터 소스 동기화 — 원천이 보낸 것을 그대로 넣는 시스템 일)는 칸 검사를 건너뛴다.
 
     `human_edits` 는 **사람이 화면에서 고친 칸**을 어떻게 할지다. 기본 `keep` 은 비켜 가고 줄에
     적는다 — 원천을 다시 정제해 넣을 때마다 사람의 수정이 사라지면, 사람은 고치기를 그만둔다.
@@ -1277,6 +1307,12 @@ def plan_objects(
         plan.errors.append(refused)
         return plan
 
+    limits = viewlimits.limits_of(user)
+    if not system_feed and limits.hides_type(object_type.id):
+        plan.errors.append(
+            f"{object_type.label}은(는) 열람 제한이 걸린 타입이라 넣을 수 없습니다(ADR 0112)."
+        )
+        return plan
     defs = [d for d in properties_of(db, object_type.id) if d.data_type not in DETACHED_KINDS]
     headers = {key for row in rows for key in row}
     mapping, unknown = _column_map(defs, headers)
@@ -1284,6 +1320,13 @@ def plan_objects(
         plan.errors.append(
             f"모르는 열: {', '.join(unknown)}. 속성 키나 라벨로 적으세요 — "
             "템플릿을 받으면 열 이름이 있습니다."
+        )
+        return plan
+    masked = sorted(limits.masked_keys(object_type.id) & set(mapping.values()))
+    if masked and not system_feed:
+        plan.errors.append(
+            f"볼 수 없는 칸에는 값을 넣을 수 없습니다: {', '.join(masked)}(열람 제한) — "
+            "그 열을 빼고 올리세요."
         )
         return plan
     by_key = {d.key: d for d in defs}
@@ -1487,6 +1530,8 @@ def _plan_row(
             )
     if raw_label not in (_MISSING, None):
         require_label_fits(str(raw_label).strip())
+    if raw_description not in (_MISSING, None):
+        require_no_nul("설명", str(raw_description))
 
     if existing is None:
         if raw_label is _MISSING or raw_label is None or not str(raw_label).strip():
@@ -1795,8 +1840,14 @@ def apply_objects(
     on_progress: Progress = None,
     before_apply: Callable[[Plan], None] | None = None,
     commit: bool = True,
+    lock: bool = True,
+    evidence: Sequence[dict[str, Any] | None] | None = None,
+    system_feed: bool = False,
 ) -> Plan:
     """계획을 다시 세우고, 오류가 없을 때만 **한 트랜잭션으로** 넣는다.
+
+    `evidence` 는 행과 같은 차례의 근거(ADR 0110 — 묶음의 `sources`) — 그 줄이 만든 · 고친
+    객체의 감사 기록에 `_evidence` 로 싣는다. 「그대로」 인 줄은 기록이 없어 안 남는다.
 
     `pending` 을 주면 이 묶음이 만들 객체를 가리키는 칸은 빼고 넣는다(`Plan.deferred` — 부르는
     쪽이 다 넣은 뒤 채운다). `commit` 이 거짓이면 끝에서 커밋하지 않고 보내기만 한다(`flush`)
@@ -1806,7 +1857,15 @@ def apply_objects(
     있다. 그때 옛 계획대로 넣으면 그 사람의 변경이 조용히 덮인다. `before_apply` 는
     그 새 계획을 **쓰기 전에** 보는 자리다 — 워커가 미리 본 지문과 견준다. 끝에서
     커밋하므로, 쓰고 난 뒤에 견주면 늦다.
+
+    **계획을 다시 세우기 전에 타입을 혼자 쓰기로 잡는다**(`keylock`) — 계획이 본 「없음」 과
+    넣기 사이에 같은 식별자 · 유일 값이 끼지 못하게. 시간이 다 돼 다시 보낸 행으로 넣기 둘이
+    함께 들면, 둘째는 첫째가 끝난 뒤에 계획을 세워 첫째가 만든 것을 「그대로」 로 본다.
+    `lock=False` 는 **되돌릴 미리 보기**(묶음 가져오기의 미리 보기 — 바깥이 롤백한다)만 쓴다 —
+    남지 않을 쓰기로 그 타입의 만들기 · 고치기를 몇 분씩 세우지 않는다.
     """
+    if lock:
+        keylock.hold_type(db, object_type, properties_of(db, object_type.id))
     plan = plan_objects(
         db,
         user,
@@ -1820,6 +1879,7 @@ def apply_objects(
         human_edits=human_edits,
         max_rows=max_rows,
         on_progress=on_progress,
+        system_feed=system_feed,
     )
     if not plan.ok:
         return plan
@@ -1843,6 +1903,7 @@ def apply_objects(
         _tick(on_progress, "적용", row_plan.row, len(rows))
         if row_plan.action == "unchanged":
             continue
+        proof = _proof(evidence, row_plan.row)
         patch = index_data.patches[row_plan.row - 1]
         if isinstance(patch, AppError):  # pragma: no cover - 오류 줄이 있으면 적용하지 않는다
             raise patch
@@ -1895,6 +1956,7 @@ def apply_objects(
                 target_id=made,
                 target_label=name,
                 workspace_id=owner_workspace_id,
+                changes=proof,
                 reason="일괄 가져오기",
             )
             writes.maybe()
@@ -2005,7 +2067,7 @@ def apply_objects(
             target_id=target.id,
             target_label=f"{object_type.slug}:{target.label}",
             workspace_id=target.owner_workspace_id,
-            changes=moved,
+            changes={**moved, **(proof or {})},
             reason="일괄 가져오기",
         )
         writes.changed.append(target)
@@ -2090,6 +2152,7 @@ def export_rows(
             names[str(found[0])] = found[1] or found[2]
 
     names_of = aliases.human_of(db, [row.id for row in rows])
+    limits = viewlimits.limits_of(viewer)
     out: list[dict[str, Any]] = []
     for row in rows:
         record: dict[str, Any] = {
@@ -2103,8 +2166,11 @@ def export_rows(
             "valid_to_year": row.valid_to_year if row.valid_to_year is not None else "",
         }
         values = row.properties or {}
+        # 보는 사람에게 가려진 칸(열람 제한, ADR 0112)은 싣지 않는다 — 열을 빼도 줄이 값을 들고
+        # 있으면 다른 길(JSON)로 샌다.
+        masked = limits.masked_keys(row.type_id)
         for d in defs:
-            if d.data_type in DETACHED_KINDS:
+            if d.data_type in DETACHED_KINDS or d.key in masked:
                 continue
             raw = values.get(d.key)
             if raw is None:
@@ -3267,8 +3333,11 @@ def apply_relations(
     before_apply: Callable[[Plan], None] | None = None,
     mark: dict[str, Any] | None = None,
     datasource_id: uuid.UUID | None = None,
+    evidence: Sequence[dict[str, Any] | None] | None = None,
 ) -> Plan:
     """계획을 다시 세워 넣는다.
+
+    `evidence` 는 행과 같은 차례의 근거(ADR 0110) — 그 줄이 맺은 · 고친 선의 기록에 싣는다.
 
     `mark` 는 **새로 이은 선의 기록에 붙이는 표식**(`changes` 에 더한다 — `_` 로 시작하는 키라
     이력 · 알림이 칸으로 안 읽는다) — 이력에서 「어느 소스가 이었나」 를 읽게. `datasource_id`
@@ -3398,7 +3467,7 @@ def apply_relations(
                 target_table="object_relations",
                 target_id=edge.id,
                 target_label=row_plan.label,
-                changes=changes,
+                changes={**changes, **(_proof(evidence, row_plan.row) or {})},
                 reason="일괄 가져오기",
             )
             writes.changed.append(edge)
@@ -3496,6 +3565,7 @@ def apply_relations(
                     valid_to=period[1],
                 ),
                 **(mark or {}),
+                **(_proof(evidence, row_plan.row) or {}),
             },
             reason="일괄 가져오기",
         )

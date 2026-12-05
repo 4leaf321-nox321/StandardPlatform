@@ -17,7 +17,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select, text, update
+from sqlalchemy import delete, func, select, text, update
 
 from app.config import get_settings
 from app.database import SessionLocal
@@ -131,11 +131,20 @@ def test_집계가_실패하면_여섯_시간_뒤에_다시_본다(client: TestC
     now = datetime.now(UTC)
     with SessionLocal() as db:
         db.execute(update(MapCounted).values(counted_at=now - timedelta(hours=2)))
+        # 「마지막으로 끝난 지도 작업」 은 넣은 때(`created_at`) 차례다
+        # (`mapbuild._last_finished`). 넣은 때를 DB 의 기본값(`now()`)에 맡기면, 방금 끝난 전체
+        # 배치와 이 줄 사이에 시계가 뒤로 튀는 날(이 PC — 1초 남짓) 이 실패가 전체 배치보다
+        # **앞**으로 읽혀 집계가 바로
+        # 들어갔다(부하에서만 떨어지던 까닭). 지금까지의 어느 지도 작업보다 뒤로 못 박는다.
+        latest = db.scalar(
+            select(func.max(Job.created_at)).where(Job.kind.in_(mapbuild.KINDS))
+        )
         failed = Job(
             kind="graph_map_count",
             status="failed",
             params={},
             error="잠깐의 실패",
+            created_at=max(filter(None, (latest, now))) + timedelta(seconds=1),
             finished_at=now - timedelta(hours=1),
         )
         db.add(failed)

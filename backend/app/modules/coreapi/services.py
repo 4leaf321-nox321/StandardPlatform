@@ -38,6 +38,16 @@
 무덤(`merged_into` 가 제 `key`)이 된다 — 그대로 보내면 받는 쪽은 이긴 쪽의 행을 비활성으로
 만든다. 그 무덤은 빼고, 이긴 쪽이 이 흐름에 따로 오지 않을 때만 그 자리에 이긴 쪽의 지금 행을
 한 번 보낸다(`_without_same_key_graves` — 두 번 보내면 형제 SP 가 같은 식별자로 거절한다).
+
+## 이름을 바꾼 것(ADR 0108)
+
+타입 slug · 속성 키 · 관계 종류 slug 를 바꾸면(ADR 0093 · 0108) 카탈로그에서 옛 이름이
+사라지고 새 이름이 처음 보는 것으로 선다. 받는 쪽은 옛 것을 「공개 해제」 로, 새 것을 새 타입 ·
+칸으로 읽어 같은 객체를 처음부터 다시 받았다. 그래서 바꾼 적이 있는 것에 **옛 이름**
+(`previous_slugs` · `previous_keys`, 옛 것부터)을 싣는다 — 근거는 이름 바꾸기의 감사 기록이고
+한 번의 질의로 읽는다(`renames`). 옛 이름은 판(`revision`)에 든다. 정의 창구도 같은 것을
+싣는다(`previous_names` — 인터페이스와 그 칸까지). 감사 기록이 보관 기한으로 지워지면 그만큼
+짧아진다.
 """
 
 from __future__ import annotations
@@ -48,6 +58,7 @@ import json
 import re
 import uuid
 import zipfile
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -81,6 +92,7 @@ from app.modules.coreapi.schemas import (
     CoreGroupOut,
     CorePageOut,
     CorePeriodOut,
+    CorePreviousNamesOut,
     CorePropertyOut,
     CorePullOut,
     CoreRelationEndOut,
@@ -104,18 +116,20 @@ from app.modules.objects.models import (
     ObjectRelationTombstone,
 )
 from app.modules.objects.services import properties_of
+from app.modules.ontology import interfaces
 from app.modules.ontology.interfaces import Ends, load_ends
 from app.modules.ontology.models import (
     DETACHED_KINDS,
     NavGroup,
+    ObjectInterface,
     ObjectType,
     PropertyDef,
     RelationType,
 )
 from app.modules.workspaces.models import WorkspaceMember
-from app.shared import audit
+from app.shared import audit, viewlimits
 from app.shared.errors import NotFound, code
-from app.shared.permissions import sees_every_department, visible_owner_clause
+from app.shared.permissions import sees_everything, visible_owner_clause
 
 if TYPE_CHECKING:
     from app.modules.ontology import move
@@ -259,7 +273,9 @@ def consumers(db: Session) -> list[CoreConsumerOut]:
     return out
 
 
-def _property_out(definition: PropertyDef) -> CorePropertyOut:
+def _property_out(
+    definition: PropertyDef, previous: list[str] | None = None
+) -> CorePropertyOut:
     return CorePropertyOut(
         key=definition.key,
         label=definition.label,
@@ -270,10 +286,126 @@ def _property_out(definition: PropertyDef) -> CorePropertyOut:
         enum_options=list(definition.enum_options or []),
         ref_type_slug=definition.ref_type_slug,
         help=definition.help,
+        previous_keys=list(previous or []),
     )
 
 
-def _mark(object_type: ObjectType, defs: list[PropertyDef], kinds: list[str]) -> str:
+#: 이름 바꾸기의 감사 기록(ADR 0093 · 0108) → 그 기록이 말하는 정의의 갈래. 대상(`target_id`)은
+#: 갈래의 정의 id 다 — 속성 키는 그 속성의 주인(타입 · 인터페이스)의 id.
+RENAME_ACTIONS = {
+    "ontology.type.rename": "type",
+    "ontology.property.rename": "type_property",
+    "ontology.interface.rename": "interface",
+    "ontology.interface_property.rename": "interface_property",
+    "ontology.relation.rename": "relation",
+}
+
+#: 이름 바꾸기 한 번 — (차례, 때, 옛 이름, 새 이름).
+Renamed = tuple[int, datetime, str, str]
+
+
+@dataclass
+class Renames:
+    """이름 바꾸기의 감사 기록을 **한 번** 읽어 둔 것 — 받는 쪽에 옛 이름을 싣는 데 쓴다
+    (ADR 0108).
+
+    정의마다 묻지 않는다 — 공개 타입이 2천 개인 설치가 있고, 카탈로그는 코어 구독이 확인할
+    때마다 부른다. 기록은 이름을 바꿀 때마다 한 줄이라 몇 줄 안 된다. 감사 기록은 보관 기한으로
+    지워질 수 있다 — 지워진 만큼 옛 이름이 짧아진다(없으면 빈 목록)."""
+
+    trail: dict[tuple[str, uuid.UUID], list[Renamed]] = field(default_factory=dict)
+    bound: dict[str, dict[str, uuid.UUID]] | None = None
+    """타입 slug → (공통 속성 키 → 그 키를 정한 인터페이스 id) — 인터페이스에서 키를 바꾼
+    기록이 있을 때만 센다(`interfaces.load` 는 정의 전부를 읽는다)."""
+
+    def of(self, kind: str, target: uuid.UUID, current: str) -> list[str]:
+        """그 정의의 옛 이름들 — 옛 것부터, 지금 이름은 빼고."""
+        return walk_back(self.trail.get((kind, target), []), current)
+
+    def keys_of(self, db: Session, owner: ObjectType, definition: PropertyDef) -> list[str]:
+        """타입 속성의 옛 키 — 그 타입에서 바꾼 기록과, 공통 속성이면 그것을 정한
+        인터페이스에서 바꾼 기록을 차례대로 합쳐 거꾸로 따라간다. 속성이 생기기 전의 기록은
+        보지 않는다 — 같은 키를 예전에 다른 속성이 쓰다 바꿨을 수 있다(삭제 뒤 같은 키로 다시
+        만든 속성)."""
+        chain = list(self.trail.get(("type_property", owner.id), []))
+        iface = self._bound(db).get(owner.slug, {}).get(definition.key)
+        if iface is not None:
+            chain = sorted(chain + self.trail.get(("interface_property", iface), []))
+        return walk_back(chain, definition.key, floor=definition.created_at)
+
+    def _bound(self, db: Session) -> dict[str, dict[str, uuid.UUID]]:
+        if self.bound is not None:
+            return self.bound
+        self.bound = {}
+        if not any(kind == "interface_property" for kind, _ in self.trail):
+            return self.bound
+        catalog = interfaces.load(db)
+        ids = dict(db.execute(select(ObjectInterface.slug, ObjectInterface.id)).tuples().all())
+        for slug in catalog.types:
+            self.bound[slug] = {
+                key: ids[owner]
+                for key, owner in interfaces.bound_keys(catalog, slug).items()
+                if owner in ids
+            }
+        return self.bound
+
+
+def renames(db: Session) -> Renames:
+    """이름 바꾸기의 감사 기록 전부를 한 질의로(`action` 색인) — 차례(`seq`)대로."""
+    out = Renames()
+    for seq, action, target, at, old, new in db.execute(
+        select(
+            AuditEntry.seq,
+            AuditEntry.action,
+            AuditEntry.target_id,
+            AuditEntry.created_at,
+            AuditEntry.changes["from"].astext,
+            AuditEntry.changes["to"].astext,
+        )
+        .where(AuditEntry.action.in_(tuple(RENAME_ACTIONS)), AuditEntry.target_id.is_not(None))
+        .order_by(AuditEntry.seq)
+    ):
+        if old and new and old != new:
+            out.trail.setdefault((RENAME_ACTIONS[action], target), []).append(
+                (int(seq), at, str(old), str(new))
+            )
+    return out
+
+
+def walk_back(
+    chain: list[Renamed], current: str, *, floor: datetime | None = None
+) -> list[str]:
+    """지금 이름에서 **거꾸로** 따라간 옛 이름들 — 옛 것부터, 지금 이름과 겹친 것은 빼고.
+
+    한 주인의 기록에는 여러 칸의 바꾸기가 섞여 있다(`w→weight`, `x→y`, `weight→kg`) — 지금
+    이름(`kg`)으로 온 기록만 골라 그 옛 이름으로 갈아타며 앞으로 간다(`[w, weight]`). 되돌려
+    바꾼 것(`a→b→a`)은 지금 이름을 빼 `[b]` 다. `floor` 보다 앞선 기록은 보지 않는다."""
+    name = current
+    found: list[str] = []
+    for _, at, old, new in reversed(chain):
+        if floor is not None and at < floor:
+            break
+        if new == name:
+            name = old
+            found.append(old)
+    out: list[str] = []
+    for one in reversed(found):
+        if one != current and one not in out:
+            out.append(one)
+    return out
+
+
+def _was(previous: list[str]) -> str:
+    """판의 재료에 붙일 옛 이름 — 바뀐 적 없으면 빈 글(예전 판 그대로)."""
+    return f"<{'/'.join(previous)}" if previous else ""
+
+
+def _mark(
+    object_type: ObjectType,
+    defs: list[PropertyDef],
+    kinds: list[str],
+    previous: CoreTypeOut | None = None,
+) -> str:
     """타입 하나의 **받는 쪽 코드가 기대는 모양** — 판(`revision`)의 재료.
 
     칸 이름과 자료형만으로는 모자란다. 한 값이 배열이 되거나(`multi`), 참조가 다른 타입을
@@ -286,15 +418,22 @@ def _mark(object_type: ObjectType, defs: list[PropertyDef], kinds: list[str]) ->
        정렬 규칙(`C.UTF-8` · `en_US.utf8`)마다 달라 같은 정의가 설치마다 다른 판이 된다 —
        CI 에서 「이름만 바꿨는데 판이 바뀌었다」 로 깨졌다(로컬에서는 통과). 화면에서 칸
        순서를 바꾼 것도 판을 바꿨다.
+
+    **옛 이름도 든다**(`previous` — 그 타입의 카탈로그 한 줄, ADR 0108) — 받는 쪽은 판이 바뀌면
+    정의를 다시 읽고, 거기서 옛 이름으로 받던 것을 새 이름으로 이어 받는다. 바뀐 적 없는 타입 ·
+    칸의 재료는 예전 그대로다(올리기만 해서 모든 받는 쪽이 처음부터 다시 받지 않게).
     """
+    was = {one.key: one.previous_keys for one in previous.properties} if previous else {}
     columns = ",".join(
         f"{one.key}:{one.data_type}"
         + ("[]" if one.multi else "")
         + (f">{one.ref_type_slug}" if one.ref_type_slug else "")
         + ("=" + "/".join(one.enum_options) if one.enum_options else "")
+        + _was(was.get(one.key) or [])
         for one in sorted(defs, key=lambda one: one.key)
     )
-    return f"{object_type.slug}:{columns};{','.join(sorted(kinds))}"
+    slug = object_type.slug + _was(previous.previous_slugs if previous else [])
+    return f"{slug}:{columns};{','.join(sorted(kinds))}"
 
 
 def revision_of(marks: list[str]) -> str:
@@ -334,7 +473,7 @@ def catalog(db: Session, user: User, *, base: str) -> CoreCatalogOut:
     ids = [one.id for one in types]
     counts: dict[uuid.UUID, int] = {}
     latest_of: dict[uuid.UUID, datetime] = {}
-    if ids and sees_every_department(user):
+    if ids and sees_everything(user):
         # 모든 부서를 보면 계수표(ADR 0038) — 객체 표를 세지 않는다.
         everything = typecounts.counts(db)
         counts = {type_id: everything[type_id] for type_id in ids if type_id in everything}
@@ -361,30 +500,34 @@ def catalog(db: Session, user: User, *, base: str) -> CoreCatalogOut:
     open_slugs = {one.slug for one in types}
     ends = load_ends(db)
     trail = _trail(db)
+    # 옛 이름(ADR 0108) — 감사 기록을 한 번 읽어 타입 · 칸 · 관계 종류가 함께 쓴다.
+    renamed = renames(db)
     for object_type in types:
         defs = _shown_defs(db, object_type)
         count = counts.get(object_type.id, 0)
         latest = latest_of.get(object_type.id)
-        opened = open_relation_kinds(db, object_type, open_slugs, ends)
+        opened = open_relation_kinds(db, object_type, open_slugs, ends, renamed=renamed)
         kinds = [one.slug for one in opened]
         moved_to, moved_at = moved_of(trail, object_type, set(ids))
-        out.append(
-            CoreTypeOut(
-                slug=object_type.slug,
-                label=object_type.label,
-                description=object_type.description,
-                count=count,
-                updated_at=_stamp(latest),
-                properties=[_property_out(one) for one in defs],
-                endpoint=f"{base}/{object_type.slug}",
-                relations_endpoint=(f"{base}/{object_type.slug}/relations" if kinds else None),
-                relations=kinds,
-                relation_kinds=opened,
-                moved_at=moved_at,
-                moved_to=moved_to,
-            )
+        item = CoreTypeOut(
+            slug=object_type.slug,
+            label=object_type.label,
+            description=object_type.description,
+            count=count,
+            updated_at=_stamp(latest),
+            properties=[
+                _property_out(one, renamed.keys_of(db, object_type, one)) for one in defs
+            ],
+            endpoint=f"{base}/{object_type.slug}",
+            relations_endpoint=(f"{base}/{object_type.slug}/relations" if kinds else None),
+            relations=kinds,
+            relation_kinds=opened,
+            moved_at=moved_at,
+            moved_to=moved_to,
+            previous_slugs=renamed.of("type", object_type.id, object_type.slug),
         )
-        mark = _mark(object_type, defs, [_kind_mark(one) for one in opened])
+        out.append(item)
+        mark = _mark(object_type, defs, [_kind_mark(one) for one in opened], item)
         if moved_at:
             # **옮긴 일은 판에 든다** — 받는 쪽이 가진 행이 있는 곳이 바뀌었다. 옮긴 적 없는
             # 타입의 판 재료는 예전 그대로다(올리기만 해서 모든 받는 쪽이 처음부터 다시 받지
@@ -504,6 +647,11 @@ def definitions(
         changed=changed,
         ontology=found.ontology if changed else None,
         added=added if changed else {},
+        previous=(
+            previous_names(db, types, found.defs_of, found.ontology)
+            if changed
+            else CorePreviousNamesOut()
+        ),
         outside=found.outside,
         groups=[
             CoreGroupOut(
@@ -514,6 +662,49 @@ def definitions(
             for one in sorted(carried.values(), key=lambda one: (one.sort_order, one.slug))
         ],
     )
+
+
+def previous_names(
+    db: Session,
+    types: list[ObjectType],
+    defs_of: dict[str, list[PropertyDef]],
+    ontology: dict[str, Any],
+) -> CorePreviousNamesOut:
+    """정의 창구에 실린 것의 옛 이름(ADR 0108) — 카탈로그와 같은 기록 · 같은 규칙(`Renames`).
+
+    카탈로그에 없는 둘을 더 싣는다: **인터페이스**의 옛 slug 와 **인터페이스의 칸**(공통
+    속성)의 옛 키 — 받는 쪽은 정의를 그 설치의 이름으로 옮겨 맞추므로
+    (`subscriptions.localize`) 인터페이스 쪽도 알아야 새 이름의 인터페이스 · 칸을 새로 더하지
+    않는다."""
+    renamed = renames(db)
+    out = CorePreviousNamesOut()
+    if not renamed.trail:
+        return out
+    for one in types:
+        if was := renamed.of("type", one.id, one.slug):
+            out.types[one.slug] = was
+        for definition in defs_of.get(one.slug, []):
+            if was := renamed.keys_of(db, one, definition):
+                out.properties[f"{one.slug}.{definition.key}"] = was
+    carried = {str(one.get("slug")) for one in ontology.get("interfaces") or []}
+    rows = list(db.scalars(select(ObjectInterface).where(ObjectInterface.slug.in_(carried))))
+    for row in rows:
+        if was := renamed.of("interface", row.id, row.slug):
+            out.interfaces[row.slug] = was
+    by_id = {row.id: row.slug for row in rows}
+    for definition in db.scalars(
+        select(PropertyDef).where(
+            PropertyDef.owner_kind == "interface", PropertyDef.owner_id.in_(list(by_id))
+        )
+    ):
+        chain = renamed.trail.get(("interface_property", definition.owner_id), [])
+        if was := walk_back(chain, definition.key, floor=definition.created_at):
+            out.properties[f"{by_id[definition.owner_id]}.{definition.key}"] = was
+    kinds = {str(one.get("slug")) for one in ontology.get("relation_types") or []}
+    for kind in db.scalars(select(RelationType).where(RelationType.slug.in_(kinds))):
+        if was := renamed.of("relation", kind.id, kind.slug):
+            out.relation_types[kind.slug] = was
+    return out
 
 
 def _ref_keys(
@@ -609,7 +800,10 @@ def page(
     started = _cursor(cursor)[2] if cursor else None
     now = watermark(db)
     as_of = min(started, now) if started is not None else now
-    defs = _shown_defs(db, object_type)
+    # 토큰 주인에게 가려진 칸(열람 제한, ADR 0112)은 줄에 싣지 않는다 — 카탈로그의 칸 목록은
+    # 그대로다(정의는 누구나 본다). 받는 쪽에는 그 칸이 비어 온다.
+    masked = viewlimits.limits_of(user).masked_keys(object_type.id)
+    defs = [one for one in _shown_defs(db, object_type) if one.key not in masked]
     seen = visible_owner_clause(user, ObjectInstance.owner_workspace_id)
     shown: ColumnElement[bool] = seen
     if since is not None and not user.is_system_admin:
@@ -901,7 +1095,12 @@ def _open_end(
 
 
 def open_relation_kinds(
-    db: Session, object_type: ObjectType, open_slugs: set[str], ends: Ends | None = None
+    db: Session,
+    object_type: ObjectType,
+    open_slugs: set[str],
+    ends: Ends | None = None,
+    *,
+    renamed: Renames | None = None,
 ) -> list[CoreRelationKindOut]:
     """이 타입에서 **출발하는, 양끝을 열 수 있는** 관계 종류와 그 약속(`_open_end`).
 
@@ -910,7 +1109,8 @@ def open_relation_kinds(
     열린 것이 있으면 열고, 선마다 끝 객체의 타입이 열렸는지 본다(`relations`).
 
     `ends` 는 타입 · 인터페이스를 펴는 표(`interfaces.load_ends`) — 카탈로그는 타입마다 이것을
-    부르므로 한 번 읽어 넘긴다.
+    부르므로 한 번 읽어 넘긴다. `renamed` 를 주면 종류마다 옛 slug 를 싣는다(카탈로그,
+    ADR 0108).
     """
     ends = ends if ends is not None else load_ends(db)
     out: list[CoreRelationKindOut] = []
@@ -932,6 +1132,7 @@ def open_relation_kinds(
                 effectivity=bool(kind.effectivity),
                 quantity_key=kind.quantity_key or "",
                 lineage_source=kind.lineage_source or "",
+                previous_slugs=renamed.of("relation", kind.id, kind.slug) if renamed else [],
             )
         )
     return out
@@ -945,6 +1146,8 @@ def _kind_mark(kind: CoreRelationKindOut) -> str:
     # 유효 기간을 켜면 선에 기간 칸이 실린다 — 구조가 바뀐 것이라 판에 든다(끈 종류는 예전
     # 값 그대로, ADR 0039).
     slug = f"{kind.slug}@period" if kind.effectivity else kind.slug
+    # 옛 slug(ADR 0108)도 — 바뀐 적 없는 종류는 예전 값 그대로.
+    slug += _was(kind.previous_slugs)
     if not any(end.interface for end in kind.src + kind.dst):
         return slug
     dst = sorted({one for end in kind.dst for one in end.types})

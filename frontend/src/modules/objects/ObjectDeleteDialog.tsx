@@ -282,8 +282,10 @@ export function ObjectDeleteDialog({
                         <span className="font-medium">다른 {typeLabel}에 병합 후 삭제</span>
                         <span className="text-muted-foreground block text-xs">
                           <b>같은 것이 둘로 갈렸을 때</b>(「ACME」 와 「ACME Inc.」 처럼). 이긴 쪽만
-                          남기고, 이 객체를 가리키던 참조와 관계를 전부 그리로 옮깁니다. 옛 주소로
-                          들어오면 이긴 쪽으로 갑니다. 같은 {typeLabel}끼리만 됩니다.
+                          남기고, 이 객체를 가리키던 참조와 관계를 전부 그리로 옮깁니다. 별칭 ·
+                          첨부 · 문서 본문 · 연도 · 지켜보기 · 장표도 함께 갑니다(문서는 둘 다
+                          본문이 있으면 이긴 쪽 본문 뒤에 붙입니다). 옛 주소로 들어오면 이긴 쪽으로
+                          갑니다. 같은 {typeLabel}끼리만 되고, 병합한 객체는 되살리지 않습니다.
                         </span>
                       </span>
                     </label>

@@ -485,12 +485,14 @@ class OntologyCheckOut(BaseModel):
 
 
 class RenameRequest(BaseModel):
-    """속성 키 · 타입 slug 바꾸기(ADR 0093) — `apply=false`(기본)면 계획만."""
+    """속성 키 · 타입 slug 바꾸기(ADR 0093), 관계 종류 · 인터페이스 slug · 공통 속성 · 관계
+    칸 키 바꾸기(ADR 0108) — `apply=false`(기본)면 계획만."""
 
     to: str = Field(min_length=1, max_length=64)
     apply: bool = False
     accept_core: bool = False
-    """외부 공개 타입이면 수신 시스템에 통보했음을 확인 — 없으면 적용을 막는다."""
+    """외부 공개 타입(공개 관계 종류 · 공개 타입이 구현한 인터페이스)이면 수신 시스템에
+    통보했음을 확인 — 없으면 적용을 막는다."""
     expected_fingerprint: str | None = Field(default=None, max_length=128)
     """미리 본 계획의 지문(`fingerprint`) — 주면 적용 직전 계획이 그것과 같을 때만 바꾼다
     (다르면 ONTOLOGY-114). 안 주면 지금 계획대로."""
@@ -506,18 +508,24 @@ class RenameOut(BaseModel):
     (`errors`)**. 막는 것이 하나라도 있으면 적용하지 않는다."""
 
     kind: str
-    """`property` · `type`."""
+    """`property` · `type`(ADR 0093) · `relation` · `interface` · `interface_property` ·
+    `relation_property`(ADR 0108)."""
     slug: str
+    """타입 · 관계 종류 · 인터페이스의 (지금) slug."""
     key: str | None = None
     to: str
     label: str
     applied: bool
     objects: int
-    """값을 옮길 객체 수(속성) — 2만 건이 넘으면 작업으로(`…/rename-key/job`)."""
+    """옮길 것의 수 — 속성 · 공통 속성은 값이 있는 객체, 관계 종류는 선, 관계 칸은 값이 있는
+    선. 2만이 넘으면 작업으로(각 주소의 `…/job`)."""
     places: list[RenamePlaceOut]
     warnings: list[str]
     errors: list[str]
     core_consumers: list[str] = Field(default_factory=list)
+    core: bool = False
+    """외부에 공개된 것을 바꾸나 — 참이면 적용에 `accept_core` 가 있어야 한다(ONTOLOGY-46).
+    `core_consumers` 는 읽을 수 있는 토큰이라 비어 있어도 공개일 수 있다."""
     snapshot_id: uuid.UUID | None = None
     fingerprint: str = ""
     """계획의 지문 — 작업의 적용이 「미리 본 것과 같은가」 를 본다. 요청 안에서 적용하면
@@ -1023,3 +1031,63 @@ class ProposalOut(BaseModel):
     """「다시 셈」 의 응답에서 — 계획이 달라졌나."""
     review_link: str = "/review?kind=definition_proposal"
     """적용 · 거절하는 곳(시스템 관리자)."""
+
+
+# --- 열람 제한(ADR 0112) ------------------------------------------------------------------
+
+
+class ViewRestrictionIn(BaseModel):
+    """규칙 하나 — 타입 전부(`type`) · 값이 맞는 객체(`row`) · 칸(`field`). 볼 수 있는 사람은
+    고른 부서의 구성원과 시스템 관리자."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    type_slug: str = Field(min_length=1, max_length=64)
+    kind: Literal["type", "row", "field"]
+    key: str = Field(default="", max_length=48, description="값 · 칸 규칙의 속성 키")
+    values: list[str] = Field(
+        default_factory=list, max_length=50, description="값 규칙 — 이 값이면 가린다"
+    )
+    workspaces: list[str] = Field(
+        min_length=1, max_length=20, description="볼 수 있는 부서의 slug"
+    )
+    note: str = Field(default="", max_length=300, description="왜 가리나")
+
+
+class ViewRestrictionPatch(BaseModel):
+    """바꿀 것만 — 종류 · 타입 · 칸은 못 바꾼다(지우고 새로 만든다)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    values: list[str] | None = Field(default=None, max_length=50)
+    workspaces: list[str] | None = Field(default=None, min_length=1, max_length=20)
+    note: str | None = Field(default=None, max_length=300)
+
+
+class ViewRestrictionWorkspaceOut(BaseModel):
+    slug: str | None
+    """지워진 부서면 None."""
+    name: str
+
+
+class ViewRestrictionOut(BaseModel):
+    id: uuid.UUID
+    type_slug: str
+    type_label: str
+    kind: str
+    kind_label: str
+    key: str
+    key_label: str
+    values: list[str]
+    workspaces: list[ViewRestrictionWorkspaceOut]
+    note: str
+    applies_to_me: bool
+    """이 규칙이 묻는 사람에게 걸리나 — 걸리면 그 사람(과 그 사람의 AI)에게 가려진다."""
+    created_by_label: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class ViewRestrictionsOut(BaseModel):
+    items: list[ViewRestrictionOut]
+    total: int

@@ -108,7 +108,7 @@ SELECT type_id, sum(delta) FROM gone GROUP BY type_id HAVING sum(delta) <> 0
 def counts(db: Session) -> dict[uuid.UUID, int]:
     """타입마다 지우지 않은 객체 수 — **부서와 상관없이 전부.** 보는 사람마다 보이는 것만
     세야 하는 자리(`VIEW_SCOPE=department`)는 이것을 쓰지 않는다
-    (`permissions.sees_every_department`)."""
+    (`permissions.sees_everything`)."""
     rows = db.execute(
         text("SELECT type_id, sum(delta), count(*) FROM object_type_counts GROUP BY type_id")
     ).all()

@@ -38,6 +38,11 @@ class CorePropertyOut(BaseModel):
     """`object_ref` 면 가리키는 코어 타입. 값은 그 타입의 **`key`** 로 나간다 — id 로 주면
     받는 쪽에서 아무것도 못 가리킨다."""
     help: str = ""
+    previous_keys: list[str] = Field(default_factory=list)
+    """이 칸의 **옛 키**(옛 것부터, 지금 키는 제외) — 허브가 키를 바꾼 적이 있으면(ADR 0093 ·
+    0108). 받는 쪽은 옛 키로 받던 칸을 이 키로 이어 받는다 — 없으면 새 키가 처음 보는 칸이 되어
+    옛 칸의 값이 거기서 멈춘다. 공통 속성(인터페이스의 칸)은 인터페이스에서 바꾼 기록을 따른다.
+    감사 기록이 보관 기한으로 지워지면 비어 온다. 판(`revision`)에 든다."""
 
 
 class CoreRelationEndOut(BaseModel):
@@ -74,6 +79,9 @@ class CoreRelationKindOut(BaseModel):
     """계보 관계인가(ADR 0041) — `src`(출발이 원천) · `dst`(도착이 원천) · 빈 값(계보 아님).
     원천은 만드는 데 쓰인 것이고 다른 끝이 파생물이다(W3C PROV 의 `wasDerivedFrom` 과 같은 뜻 —
     파생물 → 원천). 선의 모양은 그대로라 판(`revision`)에 들지 않는다."""
+    previous_slugs: list[str] = Field(default_factory=list)
+    """이 종류의 **옛 slug**(옛 것부터, 지금 slug 는 제외) — 허브가 slug 를 바꾼 적이 있으면
+    (ADR 0108). 받는 쪽은 옛 slug 로 받던 선을 이 종류로 이어 받는다. 판(`revision`)에 든다."""
 
 
 class CoreTypeOut(BaseModel):
@@ -109,6 +117,13 @@ class CoreTypeOut(BaseModel):
     행을 지우지 말고 비활성으로 두고, 그 행을 가리키던 선 · 참조를 `moved_to` 의 같은
     `key` 로 옮긴다. `moved_at` 이 있는데 이 칸이 비었으면 **공개하지 않은 타입으로 옮겨**
     이 창구로는 더 받을 수 없다 — 그 행들은 사라진 것(`hidden`)처럼 다룬다."""
+    previous_slugs: list[str] = Field(default_factory=list)
+    """이 타입의 **옛 slug**(옛 것부터, 지금 slug 는 제외) — 허브가 slug 를 바꾼 적이 있으면
+    (ADR 0093 · 0108). 받는 쪽은 옛 slug 로 받던 것을 이 타입으로 이어 받는다 — 없으면 옛
+    slug 는 「공개 해제」 로, 새 slug 는 처음 보는 타입으로 읽혀 같은 객체를 처음부터 다시
+    받는다. 같은 slug 를 다른 타입이 다시 쓸 수 있으니(ADR 0093 §4) 옛 slug 가 지금
+    카탈로그에 없을 때만 따라간다. 감사 기록이 보관 기한으로 지워지면 비어 온다. 판
+    (`revision`)에 든다."""
 
 
 class CoreCatalogOut(BaseModel):
@@ -130,6 +145,20 @@ class CoreGroupOut(BaseModel):
     slug: str
     label: str
     parent_slug: str | None = None
+
+
+class CorePreviousNamesOut(BaseModel):
+    """정의 창구에 싣는 **옛 이름**(ADR 0108) — 지금 이름 → 옛 이름들(옛 것부터, 지금 이름은
+    제외). 바뀐 적 없는 것은 싣지 않는다.
+
+    정의(`ontology`)는 가져오기와 같은 모양이라 칸을 더하지 않는다 — 0.4.96 까지의 받는 쪽은
+    모르는 칸을 거절한다(`bundles/export._shared`). 그래서 옆에 따로 싣는다."""
+
+    types: dict[str, list[str]] = Field(default_factory=dict)
+    interfaces: dict[str, list[str]] = Field(default_factory=dict)
+    relation_types: dict[str, list[str]] = Field(default_factory=dict)
+    properties: dict[str, list[str]] = Field(default_factory=dict)
+    """`<타입 · 인터페이스 slug>.<지금 키>` → 옛 키들."""
 
 
 class CoreDefinitionsOut(BaseModel):
@@ -159,6 +188,10 @@ class CoreDefinitionsOut(BaseModel):
     groups: list[CoreGroupOut] = Field(default_factory=list)
     """이 설치의 사이드바 묶음 중 공개 타입이 든 것(상위 묶음까지) — 구독의 범위를 고르는
     자리."""
+    previous: CorePreviousNamesOut = Field(default_factory=CorePreviousNamesOut)
+    """실린 타입 · 인터페이스 · 관계 종류 · 속성의 옛 이름 — 받는 쪽이 옛 이름으로 받아 둔
+    정의를 새 이름의 것으로 이어 맞춘다(새로 더하지 않는다). `changed` 가 거짓이면 비어
+    온다."""
 
 
 class CoreConsumerOut(BaseModel):

@@ -17,6 +17,7 @@ from app.modules.board import services as board
 from app.modules.objects import display, misses
 from app.modules.search import services
 from app.modules.search.schemas import (
+    SearchExcludedOut,
     SearchHitOut,
     SearchMeaningOut,
     SearchOut,
@@ -44,17 +45,35 @@ def search(
             "찾을 말을 뜻으로 바꾸는 데 한 번 더 든다"
         ),
     ),
+    exclude_types: list[str] = Query(
+        default=[],
+        description="뺄 타입 · 인터페이스(구현 타입 전부)의 slug — 여럿이면 되풀어 적는다",
+    ),
+    exclude_groups: list[str] = Query(
+        default=[], description="뺄 메뉴 묶음의 slug — 그 묶음의 타입 전부가 빠진다"
+    ),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> SearchOut:
     """이름·식별자·별칭으로 타입을 가리지 않고 찾는다.
 
     **볼 수 있는 것만 나온다**(`visible_owner_clause`). 남의 부서 것이 수에만 잡혀도
-    그것은 샌 것이다.
+    그것은 샌 것이다. 뺄 타입 · 묶음은 어디서나 빠진다 — 모르는 이름은 422(SEARCH-0001).
     """
     capped = clamp_limit(limit)
-    found = services.search(db, user, q, type_slug=type_slug, limit=capped, offset=offset)
-    if found.total == 0 and found.records == 0 and offset == 0:
+    dropped = services.excluded(db, exclude_types, exclude_groups)
+    skip = services.excluded_ids(dropped)
+    found = services.search(
+        db, user, q, type_slug=type_slug, limit=capped, offset=offset, exclude=skip
+    )
+    if (
+        found.total == 0
+        and found.records == 0
+        and found.projected == 0
+        and offset == 0
+        and not dropped
+    ):
+        # 뺀 것이 있으면 남기지 않는다 — 뺀 곳에 있었을 수 있다(「없는 말」 이 아니다).
         # **못 찾은 말은 별칭 후보로 남는다** — 응답 뒤에, 실패해도 이 답과 무관하게. 타입을
         # 안 골랐으면 범위는 「통합 검색」(빈 글자)이다.
         misses.note(background, user, type_slug or "", q, "search")
@@ -76,7 +95,7 @@ def search(
             db,
             user,
             q,
-            among=services.type_ids_for(db, type_slug),
+            among=services.meaning_among(db, type_slug, skip),
             exclude=[one.id for one in found.hits],
         )
     # 보여 줄 이름(ADR 0088) — 찾기는 이름 · 식별자 · 별칭 그대로, 보이는 줄만 앞머리를 붙인다.
@@ -96,6 +115,7 @@ def search(
             for one in found.types
         ],
         records=found.records,
+        projected=found.projected,
         items=[
             SearchHitOut(
                 id=one.id,
@@ -126,6 +146,12 @@ def search(
             for post, comments in posts
         ],
         posts_total=posts_total,
+        excluded=[
+            SearchExcludedOut(
+                slug=one.slug, label=one.label, kind=one.kind, types=len(one.type_ids)
+            )
+            for one in dropped
+        ],
         meaning=[
             SearchMeaningOut(
                 id=one.row.id,

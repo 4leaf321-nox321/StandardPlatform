@@ -37,14 +37,16 @@ export default function MetricsPage() {
   const list = useResource(() => metricsApi.list(), [])
   const [editing, setEditing] = useState<Metric | 'new' | null>(null)
   const [removing, setRemoving] = useState<Metric | null>(null)
-  const [busy, setBusy] = useState<string | null>(null)
+  /** 다시 계산 중인 지표 — 지표마다 따로. 하나만 들면 B 를 누르는 순간 아직 도는 A 의 단추가 다시
+   *  살아나 같은 계산을 두 번 세웠고, A 가 끝나면 B 의 단추가 B 가 도는 중에 살아났다. */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set())
   const [error, setError] = useState<Error | null>(null)
 
   const metrics = list.data ?? []
 
   async function recompute(metric: Metric) {
     setError(null)
-    setBusy(metric.slug)
+    setBusy((now) => new Set(now).add(metric.slug))
     try {
       const job = await metricsApi.recompute(metric.slug)
       const done = await jobsApi.waitFor(job.id)
@@ -55,7 +57,11 @@ export default function MetricsPage() {
     } catch (caught) {
       setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
     } finally {
-      setBusy(null)
+      setBusy((now) => {
+        const next = new Set(now)
+        next.delete(metric.slug)
+        return next
+      })
     }
   }
 
@@ -130,11 +136,11 @@ export default function MetricsPage() {
                       <Button
                         size="sm"
                         variant="outline"
-                        disabled={busy === metric.slug}
+                        disabled={busy.has(metric.slug)}
                         onClick={() => recompute(metric)}
                       >
                         <RefreshCw
-                          className={`mr-1 size-3.5 ${busy === metric.slug ? 'animate-spin' : ''}`}
+                          className={`mr-1 size-3.5 ${busy.has(metric.slug) ? 'animate-spin' : ''}`}
                         />
                         지금 다시 계산
                       </Button>

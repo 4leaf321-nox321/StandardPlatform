@@ -28,6 +28,8 @@
 | 서버 화면의 「쌓인 것」 | `extensions.register_stats` |
 | 부서 삭제 확인 | `extensions.register_workspace_reference` |
 | 기계 자격의 쓰기 경로 | `scopes.register_write_scope` |
+| 위험한 쓰기는 토큰이면 시스템 관리자만(AUTH-0109) | `scopes.register_token_admin_only` |
+| 객체 병합 때 이 표의 행을 이긴 쪽으로(ADR 0106) | `extensions.register_object_merge` |
 
 첨부는 등록이 필요 없다 — `owner_table`·`owner_id` 로 **느슨하게 가리키므로**
 도메인이 무엇이든 `AttachmentList` 를 한 줄 끼우면 된다. 대신 그 자료의 소유 부서를
@@ -128,6 +130,14 @@
 좁힐 수 있고, 그 판정은 `visible_owner_clause` · `sees_every_department` 둘만 읽는다 — 쿼리마다
 따로 거르지 않는다. 남의 부서 것을 가리는 길(이름 가리기 · 수만 말하기)은 좁힌 설치를 위해
 남아 있고, 그 시험은 `department_scope` 를 켜고 돈다. 쓰기는 어느 쪽이든 소유 부서의 관리자다.
+
+**열람 제한은 부서 범위 위에 얹힌 둘째 판정이다**([ADR 0112](docs/adr/0112-온톨로지-기준-열람-제한.md)) —
+타입 전부 · 값이 맞는 객체 · 칸 하나를 정한 부서만 본다. 객체를 가리는 것(타입 · 값 규칙)은
+`visible_owner_clause` 가 객체 표에 걸릴 때 함께 붙으므로 새 길도 그 함수를 지나면 따라온다. 칸
+규칙은 그렇지 않다 — **객체의 `properties` 를 밖으로 내는 새 길**(응답 · 파일 · 알림 · 사본)을 만들면
+`viewlimits.limits_of(user).mask(...)` 로 빼고, 칸으로 거르거나 묶는 길은 `require_readable`, 쓰는 길은
+`require_writable` 을 부른다. 전부를 보고 미리 만든 것(그래프 · SPARQL 사본 · 지표 칸)을 내보이는 문은
+`sees_every_department` 가 아니라 `sees_everything` 이다.
 
 ## 데이터
 

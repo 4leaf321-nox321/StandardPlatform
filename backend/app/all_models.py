@@ -27,6 +27,7 @@ from app.extensions.caegroup.models import (
 )
 from app.extensions.jajuverify.models import JvGroup, JvMeeting, JvPresence, JvRow
 from app.modules.accounts.models import User
+from app.modules.aiexamples.models import CallExample
 from app.modules.audit.models import AccessLog, AuditEntry, CutQuestion, RequestTiming
 from app.modules.auth.models import PersonalAccessToken, PortalLaunchJti, RefreshToken
 from app.modules.board.models import BoardComment, BoardPost
@@ -54,6 +55,7 @@ from app.modules.metrics.models import (
     MetricAlertEvent,
     MetricDef,
     MetricInsight,
+    MetricInsightWatch,
     MetricRun,
     MetricValue,
 )
@@ -61,6 +63,7 @@ from app.modules.notices.models import Notice, NoticeRead
 from app.modules.notifications.models import Notification
 from app.modules.objects.models import (
     GraphEdgeSnapshot,
+    IdempotencyKey,
     ObjectAlias,
     ObjectDocument,
     ObjectDocumentMention,
@@ -85,6 +88,7 @@ from app.modules.ontology.models import (
     OntologySnapshot,
     PropertyDef,
     RelationType,
+    ViewRestriction,
 )
 from app.modules.review.models import ReviewAutoRule, ReviewDecision
 from app.modules.semantic.models import ObjectEmbedding, SemanticMark, SemanticTarget
@@ -109,6 +113,7 @@ __all__ = [
     "CaeDtPair",
     "CaeDtSetting",
     "CaeDtStaff",
+    "CallExample",
     "CoreSubscription",
     "CutQuestion",
     "DataSource",
@@ -120,6 +125,7 @@ __all__ = [
     "GraphCalcSimilar",
     "GraphEdgeSnapshot",
     "HomeMetric",
+    "IdempotencyKey",
     "Job",
     "JobFile",
     "JvGroup",
@@ -138,6 +144,7 @@ __all__ = [
     "MetricAlertEvent",
     "MetricDef",
     "MetricInsight",
+    "MetricInsightWatch",
     "MetricRun",
     "MetricValue",
     "NavGroup",
@@ -179,6 +186,7 @@ __all__ = [
     "SlideRef",
     "SlideTemplate",
     "User",
+    "ViewRestriction",
     "Webhook",
     "WebhookDelivery",
     "WorkerHeartbeat",

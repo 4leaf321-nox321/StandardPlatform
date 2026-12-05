@@ -242,6 +242,59 @@ def test_그새_정의가_바뀌면_적용을_막고_다시_셈하면_새_계획
     assert {one["key"] for one in props} >= {"country", "grade"}
 
 
+def test_그새_정의가_바뀌어도_같은_제안을_다시_보내면_둘이_되지_않고_다시_센다(
+    client: TestClient, admin: Signed, member: Signed, db: Session
+) -> None:
+    """같은 사람 · 같은 원천 · 같은 정의면 계획이 달라졌어도 앞 제안 하나다. 예전에는 저장된
+    계획의 지문으로 겹침을 봐서, 제안 뒤 정의가 조금만 바뀌어도 시간이 다 돼 다시 보낸 AI 의
+    같은 제안이 P1 곁에 P2 로 섰다 — 하나를 적용하면 다른 하나는 영영 「다시 셈」 이다."""
+    slug = f"vendor_{_hex()}"
+    schema = _schema(slug, extra=[{"key": "grade", "label": "등급", "data_type": "text"}])
+    first = _propose(client, member, {"schema": schema, "source": "contract-kit"})
+    assert first.status_code == 201, first.text
+    proposal = first.json()
+    # 그 사이 관리자가 같은 타입을 국가만으로 먼저 만들었다 — 계획이 달라진다.
+    direct = client.post(
+        "/api/ontology/import",
+        params={"dry_run": "false"},
+        json=_schema(slug),
+        headers=admin.headers,
+    )
+    assert direct.status_code == 200 and direct.json()["applied"] is True, direct.text
+
+    # 키의 차례만 다른 같은 정의 — JSONB 로 견준다.
+    resent_schema = {
+        "types": [{**dict(reversed(list(schema["types"][0].items())))}],
+    }
+    again = _propose(client, member, {"schema": resent_schema, "source": "contract-kit"})
+    assert again.status_code == 200, again.text
+    assert again.json()["id"] == proposal["id"] and again.json()["created"] is False
+    # 앞 제안의 계획을 지금 정의로 다시 셌다.
+    assert again.json()["fingerprint"] != proposal["fingerprint"]
+    assert again.json()["summary"] == f"속성 새로 1({slug}.grade)"
+    row = _row(db, proposal["id"])
+    assert row.fingerprint == again.json()["fingerprint"]
+    opened = [
+        one
+        for one in db.scalars(
+            select(OntologyProposal).where(OntologyProposal.status == "proposed")
+        )
+        if any(t.get("slug") == slug for t in (one.schema or {}).get("types", []))
+    ]
+    assert [str(one.id) for one in opened] == [proposal["id"]]
+    replans = db.scalars(
+        select(AuditEntry).where(
+            AuditEntry.action == "ontology.proposal.replan",
+            AuditEntry.target_id == row.id,
+        )
+    ).all()
+    assert len(replans) == 1 and replans[0].changes == {"changed": True, "resent": True}
+
+    # 원천이 다르면 다른 제안이다(누가 · 어디서 낸 것인지가 다르다).
+    other = _propose(client, member, {"schema": schema, "source": "other-kit"})
+    assert other.status_code == 201 and other.json()["id"] != proposal["id"], other.text
+
+
 def test_거절은_되돌리고_철회는_제안한_사람만(
     client: TestClient, admin: Signed, member: Signed, manager: Signed, db: Session
 ) -> None:

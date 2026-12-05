@@ -374,4 +374,25 @@ describe('변경 이력의 원천(ADR 0087)', () => {
     expect(screen.queryByRole('link', { name: '원천에서 추적' })).toBeNull()
     expect(screen.queryByRole('link', { name: '실행 보기' })).toBeNull()
   })
+
+  it('근거를 실어 온 기록은 원천의 자리와 원문 인용을 적는다', async () => {
+    objectApi.history.mockResolvedValue([
+      {
+        ...ENTRIES[2],
+        id: 'v1',
+        evidence: { file: '비교표.pdf', page: 3, quote: '무게는 1.2kg 이다.' },
+      },
+      {
+        ...ENTRIES[0],
+        id: 'v2',
+        evidence: { file: '툴목록.xlsx', sheet: 'CFD', row: 12 },
+      },
+      { ...ENTRIES[1], id: 'v3' },
+    ])
+    await mount()
+    expect(await screen.findByText('근거: 비교표.pdf · 3쪽')).toBeInTheDocument()
+    expect(screen.getByText('무게는 1.2kg 이다.')).toBeInTheDocument()
+    expect(screen.getByText('근거: 툴목록.xlsx · 시트 CFD · 12행')).toBeInTheDocument()
+    expect(screen.getAllByText(/^근거: /)).toHaveLength(2)
+  })
 })

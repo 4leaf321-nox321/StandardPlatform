@@ -97,6 +97,36 @@ def _enforce_token_scope(request: Request, token_scopes: list[str], path: str) -
         )
 
 
+#: 토큰으로 위험한 쓰기를 부른 시스템 관리자 아닌 사람에게 — MCP 의 안내(ADR 0030)와 같은 뜻.
+ADMIN_ONLY_MESSAGE = (
+    "삭제 · 병합 · 복원 · 일괄 수정 · 계획의 적용 · 취소는 액세스 토큰(AI · 스크립트)으로는 "
+    "시스템 관리자만 합니다 — 화면에서 하거나 시스템 관리자에게 요청하세요."
+)
+
+
+def _enforce_token_admin_only(request: Request, db: Session, user: User, path: str) -> None:
+    """**위험한 쓰기는 토큰이면 시스템 관리자만**(ADR 0030 을 서버로) — `scopes` 에 등록된
+    모양.
+
+    MCP 서버가 위험 도구를 막아도 같은 토큰으로 REST 를 바로 부르면 그대로 됐다 — 막는 자리가
+    부르는 쪽(MCP)에만 있으면 그 쪽을 안 거치는 길(스크립트 · 다른 AI 클라이언트)이 남는다.
+    범위 검사 다음에 본다: 범위가 없는 토큰에는 「범위가 없다」 가 먼저다(고칠 것이 그것이다).
+    정제 키트가 사람의 확인 뒤에 넣는 적용(묶음 가져오기 · 되돌리기 · 문서 올리기, ADR 0099 ·
+    0100)은 규칙의 `unless` 가 연다."""
+    if user.is_system_admin:
+        return
+    rule = scopes.token_admin_only(request.method, path)
+    if rule is None:
+        return
+    if rule.unless is not None and rule.unless(db, rule.captured(path)):
+        return
+    raise Forbidden(
+        code("AUTH", 109),
+        ADMIN_ONLY_MESSAGE,
+        details={"path": path, "method": request.method, "admin_only": True},
+    )
+
+
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     token = _bearer(request)
     if token is None:
@@ -120,6 +150,7 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
             set_actor_client(delegation.CLIENT)
             request.scope[ACTION_SCOPE_KEY] = GATEWAY_API
         _enforce_token_scope(request, list(pat.scopes or []), scope_path(request))
+        _enforce_token_admin_only(request, db, user, scope_path(request))
         # 한 요청이 **범위 둘**을 요구할 때(정의가 든 묶음) 라우트가 더 물을 수 있게 남긴다.
         # 사람 세션에는 없다 — 범위는 기계 자격에만 있는 개념이다.
         request.state.token_scopes = list(pat.scopes or [])

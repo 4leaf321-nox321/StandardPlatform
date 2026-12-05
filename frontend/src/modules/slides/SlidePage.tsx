@@ -29,7 +29,17 @@ import { Input } from '@/shared/components/ui/input'
 import { useResource } from '@/shared/hooks/useResource'
 import { shownDateTime } from '@/shared/lib/datetime'
 
+/**
+ * 장표마다 새로 그린다(`key`). 같은 화면에서 다른 장표로 옮기면(주소의 id 만 바뀜) React 는 이
+ * 화면을 그대로 두는데, 그때 앞 장표의 수정 결과(`fresh`)가 새 장표의 읽은 값보다 앞서 앞 장표가
+ * 계속 보였다 — 열려 있던 제목 수정 · 선택 창 · 오류도 함께 따라왔다.
+ */
 export default function SlidePage() {
+  const { slideId = '' } = useParams()
+  return <SlideView key={slideId} />
+}
+
+function SlideView() {
   const { slideId = '' } = useParams()
   const navigate = useNavigate()
   const loaded = useResource(() => slideApi.get(slideId), [slideId])

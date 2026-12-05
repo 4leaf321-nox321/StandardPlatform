@@ -36,6 +36,7 @@ from app.modules.ontology import (
     interfaces,
     managed,
     quantity,
+    restrictions,
     retype,
     revision,
     revived,
@@ -1791,6 +1792,7 @@ def apply(
                 )
         object_type.list_view = views.validate_list_view(object_type.list_view or {}, defs)
         object_type.label_prefix = views.validate_label_prefix(object_type.label_prefix, defs)
+        restrictions.require_names_open(db, object_type)
         object_type.form_view = views.validate_form_view(
             object_type.form_view or {}, defs, what="폼 화면"
         )

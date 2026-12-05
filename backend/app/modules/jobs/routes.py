@@ -27,6 +27,7 @@ from app.modules.jobs import files as job_files
 from app.modules.jobs import kinds, services
 from app.modules.jobs.models import Job, JobFile, WorkerHeartbeat
 from app.modules.jobs.schemas import (
+    DownloadTicketOut,
     JobBulkIn,
     JobBulkResultOut,
     JobListOut,
@@ -36,6 +37,7 @@ from app.modules.jobs.schemas import (
     WorkerOut,
 )
 from app.modules.workspaces.models import Workspace
+from app.shared.access_log import USER_ID_SCOPE_KEY
 from app.shared.auth import current_user, require_system_admin
 from app.shared.errors import AppError, Forbidden, NotFound, code
 from app.shared.pagination import clamp_limit
@@ -64,7 +66,12 @@ def _out(db: Session, row: Job, result: Any = _FULL) -> JobOut:
         kind=row.kind,
         kind_label=spec.label if spec else row.kind,
         status=row.status,
-        params={k: v for k, v in (row.params or {}).items() if k != "fingerprint"},
+        # 지문 · 작업에 딸린 표(`_` 로 시작 — 결과 파일의 한 번 쓰는 표)는 내보내지 않는다.
+        params={
+            k: v
+            for k, v in (row.params or {}).items()
+            if k != "fingerprint" and not k.startswith("_")
+        },
         progress=JobProgress(**(row.progress or {})),
         result=services.trim_rows(row.result) if result is _FULL else result,
         error=row.error,
@@ -269,7 +276,10 @@ def _from_token(request: Request) -> bool:
 #: 이동(`workspaces.services.REASSIGN_KIND` — jobs 가 workspaces 를 import 하지 않게 이름만
 #: 적는다). 정의 제안의 적용은 검토함 작업(`review_*`)으로 가는데, 그 작업은 사람만 정하는
 #: 종류가 아닌 줄도 싣는다 — 그쪽은 `by_token` 으로 줄마다 막는다(`review.services`).
-HUMAN_ONLY_KINDS = frozenset({"workspace_reassign"})
+#: 이관 꾸러미의 계획(`migration_plan`, ADR 0104)도 — 설치의 데이터 전부를 덮는 일이라
+#: 토큰으로는 넣을 길도 없다(`/api/migration` 은 토큰에 열지 않았다). 여기서 막지 않으면
+#: `objects:write` 토큰이 이 일반 적용 경로로 남이 세운 계획을 적용한다.
+HUMAN_ONLY_KINDS = frozenset({"workspace_reassign", "migration_plan"})
 
 
 def _require_apply_scope(request: Request, plan_job: Job) -> None:
@@ -302,6 +312,22 @@ def _require_apply_scope(request: Request, plan_job: Job) -> None:
         )
 
 
+def _require_generic_apply(plan_job: Job) -> None:
+    """**전용 적용 경로가 있는 종류**(`Kind.apply_kind` — 이관 꾸러미, ADR 0104)는 여기서
+    적용하지 않는다. 그 적용은 사람이 고른 부서 맞춤표와 미리 본 지문을 함께 받아야 한다 —
+    여기로 들어오면 맞춤표 없이(없는 부서의 객체가 전부 전역으로) 적용된다."""
+    spec = kinds.get(plan_job.kind)
+    if spec is not None and spec.apply_kind:
+        where = spec.apply_route.replace("{job_id}", str(plan_job.id)) or "그 화면"
+        raise AppError(
+            code("JOBS", 33),
+            f"{spec.label}의 계획은 이 경로로 적용하지 않습니다 — {where} 에서 적용하세요"
+            "(부서 맞춤표와 미리 본 지문을 함께 받습니다).",
+            status=409,
+            details={"apply_route": where},
+        )
+
+
 @router.post("/apply", response_model=list[JobBulkResultOut])
 def apply_many(
     payload: JobBulkIn,
@@ -319,6 +345,7 @@ def apply_many(
     for job_id in payload.ids:
         try:
             plan_job = services.get_visible(db, user, job_id)
+            _require_generic_apply(plan_job)
             _require_apply_scope(request, plan_job)
             made = services.make_apply(db, user, plan_job, by_token=_from_token(request))
             db.commit()
@@ -373,6 +400,7 @@ def apply_job(
 ) -> JobOut:
     """계획을 본 뒤 **사람이 누르는 자리.** 같은 파일 · 같은 지문으로 적용 작업을 만든다."""
     plan_job = services.get_visible(db, user, job_id)
+    _require_generic_apply(plan_job)
     _require_apply_scope(request, plan_job)
     job = services.make_apply(db, user, plan_job, by_token=_from_token(request))
     db.commit()
@@ -434,11 +462,43 @@ def _cell(value: Any) -> str:
     return str(value)
 
 
+@router.post("/{job_id}/download-ticket", response_model=DownloadTicketOut)
+def download_ticket(
+    job_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)
+) -> DownloadTicketOut:
+    """결과 파일을 **브라우저가 바로** 받는 한 번 쓰는 표(2분) — 받은 `url` 로 이동하면
+    (Authorization 없이) 파일로 흘려 받는다. 화면이 fetch → blob 으로 받으면 수 GB 의 결과(이관
+    꾸러미)가 탭의 메모리를 다 쓴다. 볼 수 있는 작업이면 낸다(받기와 같은 규칙)."""
+    job = services.get_visible(db, user, job_id)
+    ticket, expires_at = services.issue_download_ticket(db, user, job)
+    db.commit()
+    return DownloadTicketOut(
+        ticket=ticket,
+        url=f"{get_settings().base_path}/api/jobs/{job_id}/download?ticket={ticket}",
+        expires_at=expires_at,
+        expires_in_seconds=int(services.DOWNLOAD_TICKET_TTL.total_seconds()),
+    )
+
+
 @router.get("/{job_id}/download")
 def download_output(
-    job_id: uuid.UUID, user: User = Depends(current_user), db: Session = Depends(get_db)
+    job_id: uuid.UUID,
+    request: Request,
+    ticket: str | None = Query(
+        default=None,
+        min_length=20,
+        max_length=200,
+        description="한 번 쓰는 표(`POST /api/jobs/{id}/download-ticket`) — 주면 "
+        "Authorization 없이 받는다",
+    ),
+    db: Session = Depends(get_db),
 ) -> Response:
-    job = services.get_visible(db, user, job_id)
+    if ticket is not None:
+        job, holder = services.redeem_download_ticket(db, job_id, ticket)
+        # 접근 로그가 「누가」 를 알게 — 머리가 없으니 인증 의존성이 적지 않았다.
+        request.scope[USER_ID_SCOPE_KEY] = holder.id
+    else:
+        job = services.get_visible(db, current_user(request, db), job_id)
     if job.output_file_id is None:
         raise NotFound(code("JOBS", 17), "이 작업에는 결과 파일이 없습니다.")
     stored = db.get(JobFile, job.output_file_id)

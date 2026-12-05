@@ -1,11 +1,11 @@
 /**
  * 검토함이 지키는 것 — **한꺼번에 확인하기 쉽게, 그러나 누르기 전에 무엇이 되는지 보이고.**
  *
- * 키보드(j/k 이동 · x 선택 · a 추천대로 · i 무시 · 숫자로 후보), 「추천대로 모두」 의 미리 보기 →
- * 적용(막힌 것은 따로 센다), 고른 것의 무시, 큰 묶음은 작업으로.
+ * 키보드(j/k 이동 · x 선택 · a 추천대로 · i 무시 · 숫자로 후보 — 끌 수 있고 메뉴가 떠 있으면 쉰다),
+ * 「추천대로 모두」 의 미리 보기 → 적용(막힌 것은 따로 센다), 고른 것의 무시, 큰 묶음은 작업으로.
  */
 
-import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -28,6 +28,12 @@ vi.mock('@/modules/review/api', async (importOriginal) => {
 })
 const jobsApi = vi.hoisted(() => ({ waitFor: vi.fn(), apply: vi.fn(), download: vi.fn() }))
 vi.mock('@/modules/jobs/api', () => ({ jobsApi }))
+/** 보는 사람 — 「단축키 사용」 은 사람마다 기억한다. 기본은 로그인 정보 없이 그린다. */
+const auth = vi.hoisted(() => ({ value: null as null | { user: { id: string } } }))
+vi.mock('@/shared/auth/AuthContext', async (importOriginal) => {
+  const real = await importOriginal<typeof import('@/shared/auth/AuthContext')>()
+  return { ...real, useOptionalAuth: () => auth.value }
+})
 
 function item(id: string, extra: Record<string, unknown> = {}) {
   return {
@@ -195,6 +201,8 @@ function rowOf(id: string): HTMLElement {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  auth.value = null
+  window.localStorage.clear()
   reviewApi.kinds.mockResolvedValue(infos)
   serve([item('r1'), item('r2')])
   reviewApi.batches.mockResolvedValue([])
@@ -257,6 +265,46 @@ describe('검토함', () => {
     // 막히는 것이 있으면 바로 적용하지 않고 미리 보기를 띄운다.
     expect(await screen.findByRole('dialog')).toBeInTheDocument()
     expect(reviewApi.apply).not.toHaveBeenCalled()
+  })
+
+  it('메뉴가 떠 있을 때 친 글자는 단축키가 아니다 — 메뉴의 글자 찾기가 「추천대로」 가 되지 않는다', async () => {
+    await open()
+    fireEvent.keyDown(window, { key: 'x' })
+    await waitFor(() => expect(within(rowOf('r1')).getByRole('checkbox')).toBeChecked())
+    await userEvent.click(screen.getByRole('button', { name: '다른 것으로' }))
+    await screen.findByRole('menuitem', { name: /r1 후보 A/ })
+    await userEvent.keyboard('a')
+    await userEvent.keyboard('j')
+    fireEvent.keyDown(window, { key: 'i' })
+    expect(reviewApi.plan).not.toHaveBeenCalled()
+    expect(rowOf('r1')).toHaveAttribute('data-focused', 'true')
+  })
+
+  it('「단축키 사용」 을 끄면 글자가 아무것도 하지 않고, 보는 사람마다 기억한다', async () => {
+    auth.value = { user: { id: 'u1' } }
+    await open()
+    await userEvent.click(screen.getByRole('checkbox', { name: '단축키 사용' }))
+    expect(screen.queryByLabelText('단축키')).toBeNull()
+    fireEvent.keyDown(window, { key: 'j' })
+    fireEvent.keyDown(window, { key: 'a' })
+    expect(rowOf('r1')).toHaveAttribute('data-focused', 'true')
+    expect(reviewApi.plan).not.toHaveBeenCalled()
+
+    // 다른 사람은 켠 그대로다.
+    cleanup()
+    auth.value = { user: { id: 'u2' } }
+    await open()
+    expect(screen.getByRole('checkbox', { name: '단축키 사용' })).toBeChecked()
+
+    // 끈 사람이 다시 열면 꺼진 채다 — 켜면 다시 돈다.
+    cleanup()
+    auth.value = { user: { id: 'u1' } }
+    await open()
+    const toggle = screen.getByRole('checkbox', { name: '단축키 사용' })
+    expect(toggle).not.toBeChecked()
+    await userEvent.click(toggle)
+    fireEvent.keyDown(window, { key: 'j' })
+    await waitFor(() => expect(rowOf('r2')).toHaveAttribute('data-focused', 'true'))
   })
 
   it('추천대로 모두 — 문턱과 거르기로 미리 보고, 막힌 것은 따로 센 뒤 적용한다', async () => {

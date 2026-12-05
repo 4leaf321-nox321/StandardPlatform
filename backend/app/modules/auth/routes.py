@@ -356,10 +356,15 @@ def create_token(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> PatCreateResponse:
-    raw, pat = services.create_pat(
-        db, user, payload.name, payload.expires_in_days, payload.scopes
+    raw, pat, replaced = services.create_pat(
+        db,
+        user,
+        payload.name,
+        payload.expires_in_days,
+        payload.scopes,
+        purpose=payload.purpose,
     )
-    return PatCreateResponse(token=raw, pat=pat)
+    return PatCreateResponse(token=raw, pat=pat, replaced=replaced)
 
 
 @router.get("/tokens", response_model=list[PatOut])

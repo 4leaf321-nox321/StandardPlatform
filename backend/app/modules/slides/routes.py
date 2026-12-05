@@ -53,7 +53,7 @@ from app.shared.pagination import Page, clamp_limit
 from app.shared.permissions import (
     can_edit_authored,
     require_authored_edit,
-    sees_every_department,
+    sees_everything,
     visible_owner_clause,
 )
 
@@ -621,7 +621,7 @@ def _subject_hidden(user: User) -> ColumnElement[bool] | None:
     합쳐졌으면 못 보는 것으로 친다** — 끝까지 따라가는 `follow_merges` 와 어긋나면 목록은 가린
     장표가 검색에는 옛 제목으로 걸려 주제의 이름이 드러났다(0.4.107 재점검). 보이는 주제를
     가린 제목으로만 찾게 되는 쪽(드묾)이 낫다. 모든 부서를 보는 사람이면 None."""
-    if sees_every_department(user):
+    if sees_everything(user):
         return None
     subject = aliased(ObjectInstance)
     winner = aliased(ObjectInstance)

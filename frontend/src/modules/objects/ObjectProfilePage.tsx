@@ -6,7 +6,7 @@
 
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
-import { Bell, BellOff, Pencil, Trash2, Waypoints } from 'lucide-react'
+import { Bell, BellOff, EyeOff, Pencil, Trash2, Waypoints } from 'lucide-react'
 
 import { AttachmentList } from '@/modules/files/AttachmentList'
 import { GraphMetricsPanel } from '@/modules/graph/GraphMetricsPanel'
@@ -30,6 +30,7 @@ import { refNames, shownName } from '@/modules/objects/names'
 import { PropertyFields, groupBySection, propertyText } from '@/modules/objects/PropertyFields'
 import type { PropertyValues } from '@/modules/objects/PropertyFields'
 import { ObjectDeleteDialog } from '@/modules/objects/ObjectDeleteDialog'
+import { DeletedNotice } from '@/modules/objects/DeletedNotice'
 import { ObjectHistory } from '@/modules/objects/ObjectHistory'
 import { DocumentPanel } from '@/modules/objects/DocumentPanel'
 import { MentionsPanel } from '@/modules/objects/MentionsPanel'
@@ -183,7 +184,23 @@ function ObjectProfile() {
     }
   }, [actualType, navigate, typeSlug, objectId])
 
-  if (profile.error) return <ErrorNotice error={profile.error} />
+  if (profile.error) {
+    // 지운 객체의 주소(OBJECTS-0167) — 「없다」 대신 지웠다는 것과 되살리기(ADR 0106).
+    const gone = profile.error instanceof ApiError ? profile.error.details : {}
+    if (typeof gone.deleted_at === 'string') {
+      return (
+        <DeletedNotice
+          typeSlug={typeSlug}
+          objectId={objectId}
+          label={typeof gone.label === 'string' ? gone.label : ''}
+          deletedAt={gone.deleted_at}
+          canUndelete={gone.can_undelete === true}
+          onRestored={profile.reload}
+        />
+      )
+    }
+    return <ErrorNotice error={profile.error} />
+  }
   if (!profile.data || !row) {
     return profile.loading ? null : <EmptyState title="객체를 찾을 수 없습니다" />
   }
@@ -395,6 +412,16 @@ function ObjectProfile() {
                 note={row.description}
                 view={objectType?.detail_view}
               />
+            )}
+            {/* 열람 제한(ADR 0112) — 빈 칸과 「못 보는 칸」 이 같아 보이면 값이 없는 줄로 안다. */}
+            {(row.hidden_properties ?? []).length > 0 && (
+              <p className="text-muted-foreground mt-4 flex items-start gap-1.5 text-xs">
+                <EyeOff className="mt-0.5 size-3.5 shrink-0" />
+                <span>
+                  볼 수 없는 칸 {row.hidden_properties?.length}개 —{' '}
+                  {row.hidden_properties?.join(', ')}. 열람 제한으로 정한 부서만 봅니다.
+                </span>
+              </p>
             )}
           </section>
 

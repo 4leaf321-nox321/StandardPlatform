@@ -41,6 +41,7 @@ from app.modules.objects.models import (
     ObjectDocumentRevision,
     ObjectInstance,
 )
+from app.modules.objects.services import require_no_nul
 from app.modules.ontology import managed
 from app.modules.ontology.models import ObjectType, PropertyDef
 from app.shared import audit
@@ -309,6 +310,8 @@ def write_body(
             .where(ObjectDocument.object_id == row.id, ObjectDocument.key == key)
             .with_for_update()
         )
+    require_no_nul("문서 본문", body)
+    require_no_nul("고친 까닭", note)
     body = body.replace("\r\n", "\n")
     if found is not None and found.body == body:
         return found, False

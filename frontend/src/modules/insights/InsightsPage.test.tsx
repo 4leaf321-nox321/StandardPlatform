@@ -16,6 +16,8 @@ const insightsApi = vi.hoisted(() => ({
   dismiss: vi.fn(),
   scan: vi.fn(),
   setMetric: vi.fn(),
+  watching: vi.fn(),
+  setWatch: vi.fn(),
 }))
 vi.mock('@/modules/insights/api', () => ({ insightsApi }))
 const auth = vi.hoisted(() => ({ user: { is_system_admin: true, memberships: [] } }))
@@ -55,6 +57,7 @@ describe('눈여겨볼 것', () => {
   beforeEach(() => {
     vi.clearAllMocks()
     auth.user.is_system_admin = true
+    insightsApi.watching.mockResolvedValue([])
   })
 
   it('결론과 그 분석을 여는 링크를 보이고, 관리자는 그만 볼 수 있다', async () => {
@@ -128,5 +131,53 @@ describe('눈여겨볼 것', () => {
     await userEvent.click(screen.getByRole('button', { name: '훑기 비활성화' }))
     await waitFor(() => expect(insightsApi.setMetric).toHaveBeenCalledWith('m1', true))
     expect(onChanged).toHaveBeenCalled()
+  })
+
+  it('지표 상세의 탭에서 누구나 알림을 받고, 알림 받는 지표는 목록 위에 한 줄로 보인다', async () => {
+    auth.user.is_system_admin = false
+    insightsApi.list.mockResolvedValue({ items: [], total: 0, scanned_at: null })
+    insightsApi.setWatch.mockResolvedValue({ slug: 'm1', watching: true })
+    const { MetricInsightsTab } = await import('@/modules/insights/MetricInsightsTab')
+    const view = render(
+      <MemoryRouter>
+        <MetricInsightsTab
+          metric={{ slug: 'm1', insights_off: false, insights_scanned_at: null } as Metric}
+          onChanged={vi.fn()}
+        />
+      </MemoryRouter>,
+    )
+    expect(screen.queryByRole('button', { name: '훑기 비활성화' })).not.toBeInTheDocument()
+    insightsApi.watching.mockResolvedValue([
+      {
+        slug: 'm1',
+        label: '보증 중 인입률',
+        since: '2026-12-06T00:00:00Z',
+        visible: true,
+        insights_off: false,
+        is_active: true,
+      },
+    ])
+    await userEvent.click(await screen.findByRole('button', { name: '알림 받기' }))
+    await waitFor(() => expect(insightsApi.setWatch).toHaveBeenCalledWith('m1', true))
+    expect(await screen.findByRole('button', { name: '알림 해제' })).toBeInTheDocument()
+    expect(screen.getByText(/알림 받는 중 — 훑기에서 새 결론이 서면/)).toBeInTheDocument()
+    view.unmount()
+
+    insightsApi.watching.mockResolvedValue([
+      {
+        slug: 'm1',
+        label: '보증 중 인입률',
+        since: '2026-12-06T00:00:00Z',
+        visible: false,
+        insights_off: false,
+        is_active: true,
+      },
+    ])
+    await openPage()
+    expect(await screen.findByRole('link', { name: '보증 중 인입률' })).toHaveAttribute(
+      'href',
+      '/metrics/m1?tab=insights',
+    )
+    expect(screen.getByText(/지금은 결론을 볼 수 없어 알림이 가지 않음/)).toBeInTheDocument()
   })
 })

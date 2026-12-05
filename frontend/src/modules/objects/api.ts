@@ -38,6 +38,11 @@ export interface ObjectRow {
   valid_to_year: number | null
   created_at: string
   updated_at: string
+  /**
+   * 이 사람이 볼 수 없는 칸의 키(열람 제한, ADR 0112) — 값은 `properties` 에서 빠져 있다. 시험
+   * 자료에는 없을 수 있다.
+   */
+  hidden_properties?: string[]
 }
 
 export interface AttachmentBrief {
@@ -394,6 +399,49 @@ export interface MergeResult {
   property_refs: number
   relations_moved: number
   relations_dropped: number
+  /** 진 쪽 문서 본문을 이긴 쪽 빈 칸에 쓴 수 · 이긴 쪽 본문 뒤에 붙인 수(ADR 0106). */
+  documents_moved?: number
+  documents_appended?: number
+  /** 붙이면 상한을 넘어 진 쪽에 남긴 문서 수. */
+  documents_kept?: number
+  watches_moved?: number
+}
+
+/** 지운 방법 — 지움 기록의 까닭에서(ADR 0106). */
+export type DeletedHow = 'delete' | 'detach' | 'merge' | 'undo' | 'source' | 'other'
+
+/** 「지운 객체」 목록의 한 줄. */
+export interface DeletedObject {
+  id: string
+  label: string
+  key: string | null
+  deleted_at: string
+  /** 지운 사람의 그때 이름 — 기록이 보관 기한으로 지워졌으면 빈 글자. */
+  deleted_by: string
+  how: DeletedHow
+  /** 병합된 객체면 남은 객체(볼 수 있을 때만). */
+  merged_into: { id: string; label: string } | null
+  /** 지울 때 기록한 별칭 수. */
+  aliases: number
+  can_undelete: boolean
+  /** 되살릴 수 없으면 그 까닭. */
+  blocked: string | null
+}
+
+export interface DeletedPage {
+  items: DeletedObject[]
+  total: number
+}
+
+export interface UndeleteResult {
+  id: string
+  type_slug: string
+  label: string
+  aliases_restored: number
+  /** 그사이 다른 객체가 쓰게 되어 돌려놓지 않은 별칭. */
+  aliases_skipped: string[]
+  /** 돌아오지 않은 것 — 화면이 그대로 보인다. */
+  notes: string[]
 }
 
 /** 그 시점의 값 전체 — 지금 값에서 기록을 거꾸로 대어 재구성한 것. */
@@ -452,6 +500,22 @@ export interface HistoryEntry {
     via: string
     note: string
   } | null
+  /** 그 줄의 근거(ADR 0110) — 정제 키트가 행마다 실어 온 원천의 자리. */
+  evidence?: Evidence | null
+}
+
+/** 원천의 자리 하나(ADR 0110) — 엑셀이면 시트 · 행, 문서면 쪽 · 슬라이드와 원문 인용. */
+export interface Evidence {
+  file?: string
+  sheet?: string
+  row?: number
+  rows?: number[]
+  rows_total?: number
+  page?: number | string
+  slide?: number
+  quote?: string
+  confidence?: number
+  sha256?: string
 }
 
 /** 조건 하나 — `f.<칸>.<연산>=<값>`. 칸 안에서는 `in` 으로 OR, 칸끼리는 AND. */
@@ -1496,6 +1560,18 @@ export const objectApi = {
   /** `block`(기본)은 가리키는 것이 있으면 409. `detach` 는 참조를 비우고 관계를 끊고 지운다. */
   remove: (typeSlug: string, id: string, mode: 'block' | 'detach' = 'block') =>
     api.delete<void>(`/objects/${typeSlug}/${id}?mode=${mode}`),
+  /** 지운 객체(ADR 0106) — 최근에 지운 것부터, 줄마다 되살릴 수 있나와 그 까닭. */
+  deleted: (typeSlug: string, params: { q?: string; limit?: number; offset?: number } = {}) => {
+    const query = new URLSearchParams()
+    if (params.q) query.set('q', params.q)
+    if (params.limit !== undefined) query.set('limit', String(params.limit))
+    if (params.offset) query.set('offset', String(params.offset))
+    const tail = query.toString()
+    return api.get<DeletedPage>(`/objects/${typeSlug}/deleted${tail ? `?${tail}` : ''}`)
+  },
+  /** 지운 객체를 되살린다 — 그사이 같은 식별자의 객체가 생겼으면 409(OBJECTS-0166). */
+  undelete: (typeSlug: string, id: string) =>
+    api.post<UndeleteResult>(`/objects/${typeSlug}/${id}/undelete`, {}),
   /** 다른 객체에 합치고 지운다 — 참조·관계가 이긴 쪽으로. */
   merge: (typeSlug: string, id: string, into: string) =>
     api.post<MergeResult>(`/objects/${typeSlug}/${id}/merge`, { into }),

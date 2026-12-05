@@ -35,7 +35,7 @@ from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Session, aliased
 
 from app.modules.accounts.models import User
-from app.modules.objects import system
+from app.modules.objects import system, uniqueindex
 from app.modules.objects.models import (
     ObjectAlias,
     ObjectInstance,
@@ -71,8 +71,27 @@ KEY_MAX = 120
 LABEL_MAX = 200
 
 
+#: DB 가 못 담는 글자 — Postgres 의 text 는 NUL(`\x00`)을 못 담고, JSONB 는 `\u0000` 을
+#: 거절한다. 그대로 보내면 드라이버 · DB 가 거절한 것이 500 「서버 오류」 로 나갔다(2026-12-05
+#: 점검 — 이름 · 설명 · 속성 · 문서 본문 · 행으로 넣기). 받는 자리에서 칸 이름과 함께 422 로
+#: 말한다. 여기서 못 본 자리는 오류 처리기가 같은 말로 422 를 낸다(`errors.py`).
+NUL = "\x00"
+
+
+def require_no_nul(what: str, *values: str | None) -> None:
+    """글자 칸에 NUL(`\\x00`)이 들었으면 그 칸 이름과 함께 거절한다(422)."""
+    if any(value and NUL in value for value in values):
+        raise InvalidValue(
+            code("OBJECTS", 163),
+            f"{what}에 보이지 않는 NUL 문자(\\x00)가 들어 있습니다 — DB 에 저장할 수 없는 "
+            "글자입니다. 그 문자를 삭제하고 다시 보내 주세요(파일 · 복사한 글에 섞여 오곤 "
+            "합니다).",
+        )
+
+
 def normalize_key(object_type: ObjectType, key: str | None) -> str | None:
     """타입의 `key_policy` 에 비추어 식별자를 받아들이거나 거절한다."""
+    require_no_nul("식별자", key)
     key = (key or "").strip() or None
 
     if object_type.key_policy == "none":
@@ -97,6 +116,7 @@ def normalize_key(object_type: ObjectType, key: str | None) -> str | None:
 
 def require_label_fits(label: str) -> None:
     """이름이 칸에 들어가나 — 화면 요청은 스키마가 보고, 파일 가져오기가 이것을 부른다."""
+    require_no_nul("이름", label)
     if len(label) > LABEL_MAX:
         raise InvalidValue(
             code("OBJECTS", 7),
@@ -243,10 +263,10 @@ def require_unique_properties(
         value = values.get(key)
         if value is None or value == "" or value == []:
             continue
+        # 타입 · 칸 키는 글자로 박은 식이다 — 큰 타입의 유일 칸 색인(`uniqueindex`)과 글자
+        # 그대로 같아야 플래너가 그것을 탄다(없으면 200만 건 타입에서 한 번에 0.9 ~ 2.9초).
         stmt = select(ObjectInstance.id).where(
-            ObjectInstance.type_id == object_type.id,
-            ObjectInstance.deleted_at.is_(None),
-            ObjectInstance.properties[key].astext == stored_text(value),
+            uniqueindex.in_type(object_type.id), uniqueindex.equals(key, stored_text(value))
         )
         if object_type.key_scope == "workspace":
             if owner_workspace_id is None:
@@ -474,10 +494,13 @@ def apply_search(db: Session, stmt: Select[Any], scope: Scope, term: str) -> Sel
     낱말은 한 칸에 모두 든 것을 찾는다(`search_words`, ADR 0057).
     """
     view = scope.list_view
+    # 보는 사람에게 가려진 칸(열람 제한, ADR 0112 — `scope.hidden`)은 검색 칸에서 조용히 뺀다:
+    # 그 칸으로 찾으면 값이 샌다. 설정은 관리자의 것이라 거절할 사람이 없다.
     fields = tuple(
         one
         for one in (view.get("search") or ["label", "key"])
-        if one in ("label", "key") or one.startswith("properties.")
+        if (one in ("label", "key") or one.startswith("properties."))
+        and one.removeprefix("properties.") not in scope.hidden
     ) or ("label", "key")
     matched = containing_ids(
         word_patterns(term),
@@ -498,8 +521,11 @@ def apply_property_filters(stmt: Select[Any], filters: dict[str, str]) -> Select
     return stmt
 
 
-def apply_sort(stmt: Select[Any], view: dict[str, Any]) -> Select[Any]:
-    """`list_view.sort` 대로. 안 정해 뒀으면 이름순.
+def apply_sort(
+    stmt: Select[Any], view: dict[str, Any], hidden: frozenset[str] = frozenset()
+) -> Select[Any]:
+    """`list_view.sort` 대로. 안 정해 뒀으면 이름순. 정렬 칸이 보는 사람에게 가려진
+    칸(`hidden`, ADR 0112)이면 이름순 — 차례만으로도 값의 크기가 샌다.
 
     **마지막에 id 로 한 번 더 세운다.** 이름이 같은 줄의 차례가 정해지지 않으면 쪽마다 달라질
     수 있다 — 쪽을 넘기면 어떤 것은 두 번 나오고 어떤 것은 안 나와, 목록에 있는데 못 찾는다
@@ -507,6 +533,8 @@ def apply_sort(stmt: Select[Any], view: dict[str, Any]) -> Select[Any]:
     sort = view.get("sort") or {}
     field = sort.get("field") or "label"
     descending = (sort.get("dir") or "asc") == "desc"
+    if field.startswith("properties.") and field.split(".", 1)[1] in hidden:
+        field, descending = "label", False
 
     # 뷰 검증이 정렬 칸으로 받는 것(`ontology/views.BUILT_IN_FIELDS`)은 **모두 정렬된다** —
     # 상태 · 만든 때 · 소유 부서가 말없이 이름순으로 떨어지던 것(2026-10-08).
@@ -583,8 +611,10 @@ def page_rows(
     total: int,
     limit: int,
     offset: int,
+    hidden: frozenset[str] = frozenset(),
 ) -> list[ObjectInstance]:
-    """목록 한 쪽 — **방금 센 수를 보고 길을 고른다.**
+    """목록 한 쪽 — **방금 센 수를 보고 길을 고른다.** `hidden` 은 보는 사람에게 가려진
+    칸(정렬에서 뺀다, ADR 0112).
 
     「이름순 50개」 를 뽑을 때 플래너는 이름 색인을 따라 걸으며 조건을 한 줄씩 대 보는 길을
     즐겨 고른다 — 맞는 줄이 많으면 50줄을 금방 채워 빠르다. 그런데 맞는 줄이 적거나 없으면
@@ -602,7 +632,7 @@ def page_rows(
     if total <= GATHER_BELOW:
         hit = stmt.with_only_columns(ObjectInstance.id).cte("hit").prefix_with("MATERIALIZED")
         stmt = select(ObjectInstance).join(hit, hit.c.id == ObjectInstance.id)
-    return list(db.scalars(apply_sort(stmt, view).limit(limit).offset(offset)))
+    return list(db.scalars(apply_sort(stmt, view, hidden).limit(limit).offset(offset)))
 
 
 def cursor_rows(

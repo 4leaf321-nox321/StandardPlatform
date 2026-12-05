@@ -75,13 +75,29 @@ class SearchMeaningOut(BaseModel):
     않았으면(`meaning_rerank` 가 ready 가 아니면) 비고 줄은 거리(`similarity`) 차례다."""
 
 
+class SearchExcludedOut(BaseModel):
+    """뺀 것 하나 — 무엇을 빼고 찾았는지 답이 말한다(보낸 이름이 맞았는지 보는 근거)."""
+
+    slug: str
+    label: str
+    kind: str
+    """type · interface(구현 타입 전부) · group(메뉴 묶음의 타입 전부)."""
+    types: int
+    """그래서 빠진 타입의 수."""
+
+
 class SearchOut(BaseModel):
     q: str
     total: int
-    """줄로 볼 수 있는 수. 섞어 볼 때는 기록을 뺀 수다(`records`)."""
+    """**쪽을 넘겨 닿는** 줄의 수(`offset` + `limit` 로 넘긴다). 섞어 볼 때는 기록(`records`)과
+    부서 · 계정 같은 투영 타입(`projected`)을 뺀 수다 — 투영 타입은 첫 쪽에만 타입마다 다섯까지
+    얹힌다. 좁혔으면 그 타입의 수."""
     types: list[SearchTypeOut]
     records: int = 0
     """섞어 볼 때 줄에 안 섞은 기록의 수(ADR 0011) — 그 타입으로 좁히면 나온다."""
+    projected: int = 0
+    """섞어 볼 때 `total` 에 안 넣은 투영 타입(부서 · 계정)의 수 — 첫 쪽(`offset=0`)에 타입마다
+    다섯까지만 얹고, 그 타입으로 좁히면 쪽을 넘겨 다 나온다. 좁혔으면 0."""
     items: list[SearchHitOut]
     limit: int
     offset: int
@@ -91,6 +107,9 @@ class SearchOut(BaseModel):
     """제목 · 본문에 그 말이 든 게시판 글, 새 글부터 다섯 — **좁히지 않은 첫 쪽에만.**"""
     posts_total: int = 0
     """그 말이 든 글 전부의 수 — 다섯보다 많으면 「게시판에서 모두 보기」."""
+    excluded: list[SearchExcludedOut] = []
+    """뺀 타입 · 묶음(`exclude_types` · `exclude_groups`) — 수 · 줄 · 부서 · 계정 · 뜻이
+    가까운 것에서 함께 빠졌다. 안 뺐으면 빈 목록."""
     meaning: list[SearchMeaningOut] = []
     """뜻이 가까운 것(ADR 0052) — `meaning=true` 로 물은 첫 쪽에만, 글자로 찾은 줄은 뺀다."""
     meaning_state: str = ""

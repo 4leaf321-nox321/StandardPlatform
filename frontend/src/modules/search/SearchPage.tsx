@@ -8,7 +8,13 @@
  *
  * `?q=` 와 `?type=` 이 주소에 남는다. 찾은 화면을 그대로 복사해 보낼 수 있고,
  * 뒤로가기가 이전 검색으로 돌아간다. 헤더의 칸이 결과를 드롭다운에 떨구지 않고
- * 이 화면으로 넘기는 이유가 그것이다.
+ * 이 화면으로 넘기는 이유가 그것이다. 뺀 타입 · 묶음(`?exclude_types=` ·
+ * `?exclude_groups=`)도 주소에 남는다.
+ *
+ * ## 어디를 제외하고 찾는다
+ *
+ * 「스마트폰 군만 빼고」 — 타입 단추 곁의 「제외」 와 「사이드바 묶음 제외」. 제외한 것은 수 · 줄 ·
+ * 부서 · 계정 · 뜻이 가까운 것에서 함께 빠지고, 「제외한 것」 줄에 서서 하나씩 「제외 해제」 한다.
  *
  * ## 왜 걸렸는지 함께 보여 준다
  *
@@ -18,8 +24,9 @@
 
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { Loader2, MessagesSquare, Search, Sparkles } from 'lucide-react'
+import { Loader2, MessagesSquare, Minus, Search, Sparkles, X } from 'lucide-react'
 
+import { ontologyApi } from '@/modules/ontology/api'
 import { searchApi } from '@/modules/search/api'
 import type { SearchResult } from '@/modules/search/api'
 import { EmptyState } from '@/shared/components/EmptyState'
@@ -30,6 +37,7 @@ import { TypeIcon } from '@/shared/components/TypeIcon'
 import { Button } from '@/shared/components/ui/button'
 import { Input } from '@/shared/components/ui/input'
 import { shownDateTime } from '@/shared/lib/datetime'
+import { useResource } from '@/shared/hooks/useResource'
 import { cn } from '@/shared/lib/utils'
 
 const MATCHED: Record<string, string> = {
@@ -43,6 +51,20 @@ export default function SearchPage() {
   const q = params.get('q') ?? ''
   const type = params.get('type')
   const offset = Number(params.get('offset') ?? 0)
+  const excludeTypes = params.getAll('exclude_types')
+  const excludeGroups = params.getAll('exclude_groups')
+  /** 뺀 것의 한 줄 이름 — 배열은 그릴 때마다 새것이라 효과의 의존으로 이것을 쓴다. */
+  const excludeKey = JSON.stringify([excludeTypes, excludeGroups])
+  /** 찾기에 실을 뺀 것 — 없으면 아무것도 안 싣는다(전과 같은 요청). */
+  function dropOptions(): { excludeTypes?: string[]; excludeGroups?: string[] } {
+    const [dropTypes, dropGroups] = JSON.parse(excludeKey) as [string[], string[]]
+    return {
+      ...(dropTypes.length ? { excludeTypes: dropTypes } : {}),
+      ...(dropGroups.length ? { excludeGroups: dropGroups } : {}),
+    }
+  }
+  /** 사이드바 묶음 — 「사이드바 묶음 제외」 의 고를 거리. 못 받으면 그 고르기만 안 선다. */
+  const groups = useResource(() => ontologyApi.groups(), [])
 
   // 칸에 친 글자는 따로 든다 — 한 글자 칠 때마다 주소를 바꾸면 뒤로가기가
   // 글자 수만큼 쌓여 이전 검색으로 못 돌아간다.
@@ -57,7 +79,11 @@ export default function SearchPage() {
    * 쓰던 때는 타입을 고르는 순간 「전체 N」 이 좁힌 수가 되고 다른 타입 단추가 사라져, 옆 타입으로
    * 옮기려면 「전체」 로 돌아갔다 와야 했다(2026-10-08). 그래서 안 좁힌 결과를 들고 있는다.
    */
-  const [overview, setOverview] = useState<{ q: string; result: SearchResult } | null>(null)
+  const [overview, setOverview] = useState<{
+    q: string
+    excluded: string
+    result: SearchResult
+  } | null>(null)
 
   useEffect(() => setTyped(q), [q])
 
@@ -70,12 +96,12 @@ export default function SearchPage() {
     setLoading(true)
     searchApi
       // 뜻이 가까운 것도 — 첫 쪽에만(서버가 쪽을 넘기면 안 붙인다).
-      .find(q, { type, offset, meaning: true })
+      .find(q, { type, offset, meaning: true, ...dropOptions() })
       .then((found) => {
         if (cancelled) return
         setData(found)
         setError(null)
-        if (!type) setOverview({ q, result: found })
+        if (!type) setOverview({ q, excluded: excludeKey, result: found })
       })
       .catch((caught: unknown) => {
         if (!cancelled) setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
@@ -86,17 +112,17 @@ export default function SearchPage() {
     return () => {
       cancelled = true
     }
-  }, [q, type, offset])
+  }, [q, type, offset, excludeKey])
 
   // 좁힌 주소로 바로 들어왔으면(링크 · 새로 고침) 안 좁힌 수를 한 번 따로 묻는다.
-  const known = overview?.q === q
+  const known = overview?.q === q && overview.excluded === excludeKey
   useEffect(() => {
     if (!q || !type || known) return
     let cancelled = false
-    searchApi
-      .find(q)
+    const drop = dropOptions()
+    ;(Object.keys(drop).length ? searchApi.find(q, drop) : searchApi.find(q))
       .then((found) => {
-        if (!cancelled) setOverview({ q, result: found })
+        if (!cancelled) setOverview({ q, excluded: excludeKey, result: found })
       })
       .catch(() => {
         // 못 받으면 좁힌 결과의 단추로 남는다 — 목록 자체는 이미 섰다.
@@ -104,19 +130,58 @@ export default function SearchPage() {
     return () => {
       cancelled = true
     }
-  }, [q, type, known])
+  }, [q, type, known, excludeKey])
   /** 타입 단추 · 「전체」 의 수 — 안 좁힌 결과가 있으면 그것, 아직이면 지금 결과. */
   const counted = known ? overview.result : data
+  /** 섞어 볼 때 걸린 것 전부 — 쪽을 넘겨 닿는 객체 줄(`total`)과 첫 쪽에 얹는 부서 · 계정
+   *  (`projected`). 기록은 따로 말한다. */
+  const everything = (one: SearchResult) => one.total + (one.projected ?? 0)
 
-  function go(next: { q?: string; type?: string | null; offset?: number }) {
+  function go(next: {
+    q?: string
+    type?: string | null
+    offset?: number
+    excludeTypes?: string[]
+    excludeGroups?: string[]
+  }) {
     const copy = new URLSearchParams()
     const word = next.q ?? q
     if (word) copy.set('q', word)
     const narrowed = next.type === undefined ? type : next.type
     if (narrowed) copy.set('type', narrowed)
     if (next.offset) copy.set('offset', String(next.offset))
+    // 뺀 것은 새로 찾아도 남는다 — 「스마트폰 빼고」 를 정해 두고 말을 바꿔 가며 찾는다.
+    for (const one of next.excludeTypes ?? excludeTypes) copy.append('exclude_types', one)
+    for (const one of next.excludeGroups ?? excludeGroups) copy.append('exclude_groups', one)
     setParams(copy)
   }
+
+  /** 이 타입을 빼고 다시 찾는다 — 그 타입으로 좁혀 있었으면 좁힘도 푼다. */
+  function dropType(slug: string) {
+    go({
+      type: type === slug ? null : undefined,
+      offset: 0,
+      excludeTypes: [...excludeTypes.filter((one) => one !== slug), slug],
+    })
+  }
+
+  /** 뺀 것의 이름 — 답이 말한 것(`excluded`), 아직 없으면 slug. */
+  const dropLabel = new Map((data?.excluded ?? []).map((one) => [`${one.kind}:${one.slug}`, one]))
+  const dropped = [
+    ...excludeTypes.map((slug) => {
+      const said = dropLabel.get(`type:${slug}`) ?? dropLabel.get(`interface:${slug}`)
+      return {
+        slug,
+        group: false,
+        label: said ? `${said.label}${said.kind === 'interface' ? ' (인터페이스)' : ''}` : slug,
+      }
+    }),
+    ...excludeGroups.map((slug) => {
+      const said = dropLabel.get(`group:${slug}`)
+      return { slug, group: true, label: `${said?.label ?? slug} (사이드바 묶음)` }
+    }),
+  ]
+  const groupChoices = (groups.data ?? []).filter((one) => !excludeGroups.includes(one.slug))
 
   const tooShort = Boolean(q) && data !== null && q.length < data.min_query
   const posts = data && !type ? (data.posts ?? []) : []
@@ -163,22 +228,82 @@ export default function SearchPage() {
             size="sm"
             onClick={() => go({ type: null, offset: 0 })}
           >
-            전체 {counted.total}
+            전체 {everything(counted)}
           </Button>
           {counted.types.map((one) => (
-            <Button
-              key={one.type_slug}
-              variant={type === one.type_slug ? 'secondary' : 'outline'}
-              size="sm"
-              onClick={() => go({ type: one.type_slug, offset: 0 })}
-            >
-              <TypeIcon name={one.icon} />
-              {one.type_label} {one.count}
-              {one.usage === 'log' && (
-                <span className="text-muted-foreground rounded border px-1 text-[10px]">기록</span>
-              )}
-            </Button>
+            <span key={one.type_slug} className="inline-flex">
+              <Button
+                variant={type === one.type_slug ? 'secondary' : 'outline'}
+                size="sm"
+                className="rounded-r-none"
+                onClick={() => go({ type: one.type_slug, offset: 0 })}
+              >
+                <TypeIcon name={one.icon} />
+                {one.type_label} {one.count}
+                {one.usage === 'log' && (
+                  <span className="text-muted-foreground rounded border px-1 text-[10px]">
+                    기록
+                  </span>
+                )}
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="rounded-l-none border-l-0 px-1.5"
+                aria-label={`${one.type_label} 제외`}
+                title={`${one.type_label} 제외하고 검색`}
+                onClick={() => dropType(one.type_slug)}
+              >
+                <Minus className="size-3.5" />
+              </Button>
+            </span>
           ))}
+        </div>
+      )}
+      {q && (dropped.length > 0 || groupChoices.length > 0) && (
+        <div className="mb-4 flex flex-wrap items-center gap-2 text-sm">
+          {dropped.length > 0 && <span className="text-muted-foreground">제외한 것</span>}
+          {dropped.map((one) => (
+            <span
+              key={`${one.group ? 'g' : 't'}:${one.slug}`}
+              className="bg-muted inline-flex items-center gap-1 rounded-full py-0.5 pr-1 pl-2.5 text-xs"
+            >
+              {one.label}
+              <button
+                type="button"
+                className="hover:bg-background rounded-full p-0.5"
+                aria-label={`${one.label} 제외 해제`}
+                title="제외 해제"
+                onClick={() =>
+                  go(
+                    one.group
+                      ? { offset: 0, excludeGroups: excludeGroups.filter((x) => x !== one.slug) }
+                      : { offset: 0, excludeTypes: excludeTypes.filter((x) => x !== one.slug) },
+                  )
+                }
+              >
+                <X className="size-3" />
+              </button>
+            </span>
+          ))}
+          {groupChoices.length > 0 && (
+            <select
+              aria-label="사이드바 묶음 제외"
+              className="border-input bg-background h-7 rounded-md border px-2 text-xs"
+              value=""
+              onChange={(event) => {
+                const slug = event.target.value
+                if (slug) go({ offset: 0, excludeGroups: [...excludeGroups, slug] })
+              }}
+            >
+              <option value="">사이드바 묶음 제외…</option>
+              {groupChoices.map((one) => (
+                <option key={one.slug} value={one.slug}>
+                  {one.label}
+                </option>
+              ))}
+            </select>
+          )}
         </div>
       )}
       {/* 기록(시장 서비스 건 · 시험 결과)은 수백만 건이라 섞으면 찾던 것이 묻힌다 — 수만 말하고
@@ -280,10 +405,10 @@ export default function SearchPage() {
           onChange={(next) => go({ offset: next })}
         />
       )}
-      {data && !type && data.total > data.items.length && (
+      {data && !type && everything(data) > data.items.length && (
         <p className="text-muted-foreground mt-3 text-sm">
-          {data.total.toLocaleString()}건 중 {data.items.length}건을 보고 있습니다. 위에서 타입을
-          골라 좁히면 나머지까지 쪽을 넘겨 볼 수 있습니다.
+          {everything(data).toLocaleString()}건 중 {data.items.length}건을 보고 있습니다. 위에서
+          타입을 골라 좁히면 나머지까지 쪽을 넘겨 볼 수 있습니다.
         </p>
       )}
 

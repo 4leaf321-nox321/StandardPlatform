@@ -6,6 +6,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from datetime import UTC, date, datetime
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from fastapi import (
     Depends,
     File,
     Form,
+    Header,
     Query,
     Request,
     UploadFile,
@@ -36,6 +38,7 @@ from app.modules.files.models import Attachment
 from app.modules.jobs import routes as jobs_routes
 from app.modules.jobs import services as job_services
 from app.modules.jobs.schemas import JobOut
+from app.modules.metrics import access as metric_access
 from app.modules.metrics.models import MetricDef
 from app.modules.objects import (
     access,
@@ -51,6 +54,8 @@ from app.modules.objects import (
     history,
     home,
     humanedits,
+    idempotency,
+    keylock,
     lifecycle,
     lineage,
     linked,
@@ -69,6 +74,7 @@ from app.modules.objects import (
     system,
     treeview,
     typecounts,
+    undelete,
     watches,
 )
 from app.modules.objects import attachments as object_attachments
@@ -121,6 +127,7 @@ from app.modules.objects.schemas import (
     ExplodeOut,
     ExplodeTopOut,
     ExplodeTotalsOut,
+    FieldEvidenceOut,
     FieldOptionOut,
     FileCellOut,
     FillReportOut,
@@ -146,6 +153,7 @@ from app.modules.objects.schemas import (
     MergeRequest,
     MergeResultOut,
     ObjectCreateRequest,
+    ObjectEvidenceOut,
     ObjectOut,
     ObjectPageOut,
     ObjectPatchRequest,
@@ -206,6 +214,7 @@ from app.modules.objects.services import (
     page_rows,
     properties_of,
     require_key_free,
+    require_no_nul,
     require_refs_exist,
     require_unique_properties,
 )
@@ -219,7 +228,7 @@ from app.modules.ontology.services import (
     validate_properties,
 )
 from app.modules.workspaces.models import Workspace
-from app.shared import audit, querycap, readguard, sheets
+from app.shared import audit, querycap, readguard, sheets, viewlimits
 from app.shared.auth import current_user
 from app.shared.errors import AppError, Conflict, Forbidden, NotFound, code
 from app.shared.pagination import clamp_limit, is_machine
@@ -260,12 +269,27 @@ def _type_not_found(db: Session, slug: str) -> NoReturn:
     raise NotFound(code("OBJECTS", 10), message, details=details or None)
 
 
-def _scope(db: Session, slug: str) -> Scope:
-    """읽기의 범위 — 타입이면 그 타입, 인터페이스면 구현 타입 전부(ADR 0006)."""
+def _scope(db: Session, slug: str, user: User) -> Scope:
+    """읽기의 범위 — 타입이면 그 타입, 인터페이스면 구현 타입 전부(ADR 0006). 그 사람에게
+    가려진 칸(열람 제한, ADR 0112)은 뺀다 — 통계의 묶기 · 수치 · 조건이 그 칸을 못 쓴다."""
     found = scopes.find(db, slug)
     if found is None:
         _type_not_found(db, slug)
-    return found
+    return found.for_viewer(user)
+
+
+def _readable_fields(user: User, scope: Scope, *fields: str | None) -> None:
+    """통계의 기준 · 셈 칸이 보는 사람에게 가려진 칸(열람 제한, ADR 0112)이면 403 OBJECTS-0172
+    — 「없는 칸」 이 아니라 「볼 수 없는 칸」 으로 말한다(AI 가 칸을 새로 만들지 않게). 묶은 값
+    · 합계도 값이다."""
+    if not scope.hidden:
+        return
+    keys = [
+        re.split(r"[@:.]", one.split(".", 1)[1], maxsplit=1)[0]
+        for one in fields
+        if one and one.startswith("properties.")
+    ]
+    viewlimits.require_readable(user, scope.type_ids, keys)
 
 
 def _projection(scope: Scope) -> ObjectType | None:
@@ -371,7 +395,7 @@ def _ref_labels(
 
 
 def _own_ref_labels(
-    row: ObjectInstance, ref_labels: dict[uuid.UUID, str] | None
+    values: dict[str, Any], ref_labels: dict[uuid.UUID, str] | None
 ) -> dict[str, str]:
     """이 줄이 가리키는 것의 이름만 — 목록은 쪽 전체의 이름을 한 번에 읽고(`_ref_labels`),
     줄마다 **자기 칸의 값**만 골라 싣는다.
@@ -383,7 +407,7 @@ def _own_ref_labels(
     if not ref_labels:
         return {}
     mine: dict[str, str] = {}
-    for value in (row.properties or {}).values():
+    for value in values.values():
         for one in value if isinstance(value, list) else [value]:
             if not isinstance(one, str) or one in mine:
                 continue
@@ -404,9 +428,15 @@ def _out(
     alias_rows: list[ObjectAlias] | None = None,
     *,
     shown: dict[uuid.UUID, str],
+    viewer: User,
 ) -> ObjectOut:
     """객체 한 줄. `shown` 은 보여 줄 이름(`display.labels` — 앞머리가 붙는 줄만, ADR 0088) —
-    빠뜨리면 앞머리가 사라지므로 늘 받는다."""
+    빠뜨리면 앞머리가 사라지므로 늘 받는다. `viewer` 에게 가려진 칸(열람 제한, ADR 0112)은
+    `properties` 에서 빼고 `hidden_properties` 에 키만 싣는다."""
+    hidden = viewlimits.limits_of(viewer).masked_keys(row.type_id)
+    values = row.properties or {}
+    if hidden:
+        values = {key: value for key, value in values.items() if key not in hidden}
     names = [one.value for one in (alias_rows or []) if one.kind == aliases.HUMAN]
     external = {
         one.kind.split(":", 1)[1]: one.value
@@ -423,9 +453,10 @@ def _out(
         label=row.label,
         display_label=shown.get(row.id, row.label),
         description=row.description,
-        properties=row.properties or {},
-        ref_labels=_own_ref_labels(row, ref_labels.names if ref_labels else None),
-        ref_display_labels=_own_ref_labels(row, ref_labels.shown if ref_labels else None),
+        properties=values,
+        hidden_properties=sorted(hidden),
+        ref_labels=_own_ref_labels(values, ref_labels.names if ref_labels else None),
+        ref_display_labels=_own_ref_labels(values, ref_labels.shown if ref_labels else None),
         aliases=names,
         external_ids=external,
         status=row.status,
@@ -569,7 +600,7 @@ def fill_priorities(
     """
     if type_slug:
         # 없는 타입이면 404 — 빈 보고를 「다 찼다」 로 읽지 않게.
-        _scope(db, type_slug)
+        _scope(db, type_slug, user)
     found = fill.report(db, user, only=type_slug, limit=limit)
     return FillReportOut.model_validate(found, from_attributes=True)
 
@@ -949,7 +980,8 @@ def summary(
     `link` 는 같은 거르기로 통계를 펼쳐 연 목록 화면 주소다(`listlinks`).
     """
     readguard.take(db, readguard.read_slots(request), "목록 · 통계 읽기")
-    scope = _scope(db, type_slug)
+    scope = _scope(db, type_slug, user)
+    _readable_fields(user, scope, group_by, split_by, metric_field)
     if _projection(scope) is not None:
         raise Conflict(
             code("OBJECTS", 47),
@@ -1184,7 +1216,8 @@ def census(
     .../census/rows?cursor=<next_cursor>` 로 받는다. 이 요청 자체가 시간 상한(504)에 걸리면
     `POST .../census/job` 으로 처음부터 작업으로 돌린다."""
     readguard.take(db, readguard.read_slots(request), "목록 · 통계 읽기")
-    scope = _scope(db, type_slug)
+    scope = _scope(db, type_slug, user)
+    _readable_fields(user, scope, group_by, metric_field)
     plan = _census_plan(
         db,
         user,
@@ -1252,7 +1285,8 @@ def census_job(
     """전수 집계를 **처음부터 작업으로** — 그 자리의 집계가 시간 상한(504)에 걸리는 큰 물음.
     거르기는 같은 쿼리 문자열로 온다. 끝나면 `GET .../census/rows?cursor=` 로 받는다(첫 커서는
     작업 id 로 만든다 — MCP 의 `objects_census` 가 알아서 한다)."""
-    scope = _scope(db, type_slug)
+    scope = _scope(db, type_slug, user)
+    _readable_fields(user, scope, group_by, metric_field)
     if _projection(scope) is not None:
         raise Conflict(
             code("OBJECTS", 47),
@@ -1332,7 +1366,8 @@ def points(
     거르기는 목록과 똑같이 온다. 값이 없는 행은 빠진다 — 0 으로 채우면 없는 점이
     원점에 모여 그림이 거짓말을 한다.
     """
-    scope = _scope(db, type_slug)
+    scope = _scope(db, type_slug, user)
+    _readable_fields(user, scope, group_by, x, y)
     if _projection(scope) is not None:
         raise Conflict(
             code("OBJECTS", 58),
@@ -1420,7 +1455,8 @@ def summary_export(
     묶어 본 숫자는 결국 보고서로 옮겨진다. 막대를 보고 손으로 옮겨 적으면 그 사이에
     틀리고, 틀린 숫자가 회의에 들어간다. 거르기·축은 `/summary` 와 똑같이 받는다.
     """
-    scope = _scope(db, type_slug)
+    scope = _scope(db, type_slug, user)
+    _readable_fields(user, scope, group_by, split_by, metric_field)
     if _projection(scope) is not None:
         raise Conflict(
             code("OBJECTS", 47),
@@ -1484,7 +1520,8 @@ def points_export(
     그림과 같은 상한(`MAX_POINTS`)을 쓴다. 잘렸으면 파일 맨 끝에 그렇다고 적는다 —
     안 적으면 파일은 「이게 전부」 로 읽힌다.
     """
-    scope = _scope(db, type_slug)
+    scope = _scope(db, type_slug, user)
+    _readable_fields(user, scope, group_by, x, y)
     if _projection(scope) is not None:
         raise Conflict(
             code("OBJECTS", 58),
@@ -1531,7 +1568,7 @@ def linked_fields(
     `group_options` 에 같은 주소로 실린다. 두 걸음까지 늘어놓는다(「모델 › 과제 › 프로젝트」) —
     같은 관계를 되짚는 걸음은 뺀다. 주소로는 넷까지 받는다.
     """
-    scope = _scope(db, type_slug)
+    scope = _scope(db, type_slug, user)
     if _projection(scope) is not None:
         return []
     return [
@@ -1670,7 +1707,7 @@ def _filtered(
         # 화면 · AI 가 기다리는 읽기 — 이 요청의 질의마다 시간 상한(ADR 0031). 작업(내보내기)은
         # `cap=False` 로 부른다: 사람이 기다리지 않고, 2,000만 건 CSV 는 원래 몇 분이다.
         querycap.cap(db)
-    scope = scopes.as_scope(db, target)
+    scope = scopes.as_scope(db, target).for_viewer(user)
     stmt = select(ObjectInstance).where(
         scope.clause(),
         ObjectInstance.deleted_at.is_(None),
@@ -1726,6 +1763,12 @@ def _filtered(
         for key, value in request.query_params.items()
         if key.startswith("p.") and key != omit
     }
+    # 가려진 칸(열람 제한, ADR 0112)으로 거르면 줄마다 값을 안 보여도 값이 샌다 — 403.
+    viewlimits.require_readable(
+        user,
+        scope.type_ids,
+        [*filters, *(one.field for one in conditions.parse(request.query_params))],
+    )
     if filters:
         stmt = apply_property_filters(stmt, filters)
     # 조건 거르기 — `f.<칸>.<연산>=<값>`. 조건끼리는 AND(한 칸의 「또는」 은 `in`).
@@ -1765,7 +1808,7 @@ def _with_sublists(
         if not slug:
             raise sublists.missing_type(number)
         try:
-            scope = _scope(db, slug)
+            scope = _scope(db, slug, user)
         except AppError as caught:
             raise InvalidValue(
                 code("OBJECTS", 153), f"부분 목록 @{number}: {caught.message}"
@@ -1996,14 +2039,18 @@ def home_widgets(
         db.scalars(select(Workspace).where(Workspace.id.in_(wanted))),
         key=lambda one: one.name,
     )
-    metrics = {row.id: row for row in db.scalars(select(MetricDef))}
+    # 열람 제한(ADR 0112)으로 그 사람에게 가려진 지표 · 타입의 뷰는 싣지 않는다.
+    metrics = {
+        row.id: row for row in metric_access.open_to(user, db.scalars(select(MetricDef)))
+    }
+    limits = viewlimits.limits_of(user)
     out: list[HomeWidgetOut] = []
     for space in spaces:
         # **뷰와 지표가 한 줄**이다 — 자리 값을 함께 매긴다(`objects/home.py`).
         for row in home.items(db, space.id):
             if isinstance(row, SavedView):
                 object_type = types.get(row.type_id)
-                if object_type is None:
+                if object_type is None or limits.hides_type(object_type.id):
                     continue
                 out.append(
                     HomeWidgetOut(
@@ -2314,6 +2361,7 @@ def _editable_rows(
 
 def _bulk_out(
     db: Session,
+    user: User,
     object_type: ObjectType,
     planned: bulkedit.EditPlan,
     field: str,
@@ -2337,7 +2385,14 @@ def _bulk_out(
             for one in planned.rows
         ],
         counts=planned.counts,
-        fields=bulkedit.selectable(object_type, properties_of(db, object_type.id)),
+        fields=bulkedit.selectable(
+            object_type,
+            [
+                one
+                for one in properties_of(db, object_type.id)
+                if one.key not in viewlimits.limits_of(user).masked_keys(object_type.id)
+            ],
+        ),
     )
 
 
@@ -2362,6 +2417,12 @@ def bulk_edit(
     _not_bulk_editable(object_type)
     managed.require_objects_editable(object_type)
     ids = bulkedit.ids_of(payload.ids)
+    if payload.apply and bulkedit.writes_unique(
+        object_type, properties_of(db, object_type.id), payload.field
+    ):
+        # 유일 칸 · 부서를 옮기는(범위가 부서인 타입) 일괄 수정은 **줄을 잠그기 전에** 타입을
+        # 혼자 쓰기로 잡는다(`keylock`) — 확인과 쓰기 사이에 같은 값이 끼지 못하게.
+        keylock.hold_type(db, object_type)
     # 적용할 때는 잠그고 읽는다 — 계획도 잠근 뒤의 값으로 세워야 「이미 그 값」 이 맞다.
     rows = _editable_rows(db, user, object_type, ids, lock=payload.apply)
     planned = bulkedit.plan(
@@ -2403,7 +2464,7 @@ def bulk_edit(
         )
         db.commit()
         planned.applied = True
-    return _bulk_out(db, object_type, planned, payload.field, batch_id)
+    return _bulk_out(db, user, object_type, planned, payload.field, batch_id)
 
 
 @router.post("/{type_slug}/bulk-edit/{batch_id}/undo", response_model=BulkEditPlanOut)
@@ -2427,6 +2488,12 @@ def bulk_edit_undo(
     _not_bulk_editable(object_type)
     managed.require_objects_editable(object_type)
     entries = bulkedit.batch_entries(db, batch_id)
+    if payload.apply:
+        # 되돌리기도 유일 칸 값 · 부서를 그때 값으로 다시 쓴다 — **줄을 잠그기 전에** 타입을
+        # 혼자 쓰기로 잡는다(`keylock`, 일괄 수정과 같다). 안 잡으면 되살리는 값과 함께 온
+        # 만들기가 둘 다 「없다」 를 보고 같은 값이 둘 생겼다(2026-12-06 검토). 지킬 값이 없는
+        # 타입은 안 잡는다.
+        keylock.hold_type(db, object_type, properties_of(db, object_type.id))
     rows = _editable_rows(
         db,
         user,
@@ -2458,7 +2525,7 @@ def bulk_edit_undo(
         )
         db.commit()
         planned.applied = True
-    return _bulk_out(db, object_type, planned, undo.field_name, new_batch)
+    return _bulk_out(db, user, object_type, planned, undo.field_name, new_batch)
 
 
 @router.post("/{type_slug}/bulk-delete", response_model=BulkDeletePlanOut)
@@ -2795,7 +2862,7 @@ def list_objects(
     """
     # 몰리면 429 · Retry-After(ADR 0080) — 화면과 API 토큰은 자리가 따로다.
     readguard.take(db, readguard.read_slots(request), "목록 · 통계 읽기")
-    scope = _scope(db, type_slug)
+    scope = _scope(db, type_slug, user)
     capped = clamp_limit(limit, request)
     # 이어진 칸 — 목록을 세기 전에 주소를 본다(틀린 주소는 422 로 먼저).
     linked_columns = (
@@ -2857,7 +2924,15 @@ def list_objects(
     else:
         total = count_of(db, stmt)
         first = offset == 0
-        found = page_rows(db, stmt, scope.list_view, total=total, limit=capped, offset=offset)
+        found = page_rows(
+            db,
+            stmt,
+            scope.list_view,
+            total=total,
+            limit=capped,
+            offset=offset,
+            hidden=scope.hidden,
+        )
     if total == 0 and first and q:
         _note_miss(
             background, user, scope, request, q=q, status=status, year=year, under=under
@@ -2884,6 +2959,7 @@ def list_objects(
                 labels,
                 names.get(row.id),
                 shown=shown,
+                viewer=user,
             )
             for row in found
         ],
@@ -2991,7 +3067,7 @@ def resolve_name(
     사람에게 묻고, `none` 이면 없다. 이름으로 참조를 걸거나 관계를 잇기 **전에** 여기를
     거치라고 두는 자리다(`resolve` 모듈의 설명).
     """
-    scope = _scope(db, type_slug)
+    scope = _scope(db, type_slug, user)
     found = resolve.by_name(db, user, scope, name)
     if found.match == "none" and _projection(scope) is None:
         # **못 찾은 말은 별칭 후보로 남는다** — 응답 뒤에, 실패해도 이 답과 무관하게(`misses`).
@@ -3015,7 +3091,7 @@ def resolve_names(
     답은 **보낸 차례대로** 오고 줄마다 물은 이름(`name`)이 붙는다 — 차례로만 맞추면 중간에
     빈 이름 하나가 섞였을 때 전부 한 칸씩 어긋난다.
     """
-    scope = _scope(db, type_slug)
+    scope = _scope(db, type_slug, user)
     items = [
         ResolveOneOut(
             name=one, **resolve.by_name(db, user, scope, one, near=payload.near).__dict__
@@ -3059,7 +3135,7 @@ def diagnose_list(
     빼면 몇 건인지, 그리고 그 중 **값이 비어 있어서** 빠진 것이 몇 건인지까지 말한다.
     """
     readguard.take(db, readguard.read_slots(request), "목록 · 통계 읽기")
-    scope = _scope(db, type_slug)
+    scope = _scope(db, type_slug, user)
 
     def build(omit: str | None) -> Any:
         return _filtered(
@@ -3155,7 +3231,9 @@ def _profile_type(db: Session, slug: str, object_id: uuid.UUID) -> ObjectType:
     """상세의 타입 — 인터페이스 slug 로 열었으면 **그 객체의 실제 타입**(구현 타입이어야 한다).
     인터페이스 목록 · 참조가 객체를 인터페이스로 가리킬 수 있어서다(응답의 `type_slug` 가
     실제 타입을 말한다)."""
-    found = _scope(db, slug)
+    found = scopes.find(db, slug)
+    if found is None:
+        _type_not_found(db, slug)
     if found.object_type is not None:
         return found.object_type
     row = db.get(ObjectInstance, object_id)
@@ -3240,6 +3318,36 @@ def _moved_along(db: Session, origin: ObjectType, current: ObjectType, hops: int
         reached |= set(following)
         frontier = list(following.items())
     return False
+
+
+def _raise_if_deleted(
+    db: Session, user: User, object_type: ObjectType, object_id: uuid.UUID
+) -> None:
+    """**지운 객체의 주소**면 「없다」 대신 지웠다는 것 · 언제 · 되살릴 수 있나를
+    말한다(OBJECTS-0167, ADR 0106) — 문서 속 링크 · 이력 · 알림이 지운 객체를 가리키는 일이
+    흔하고, 「없다」 로 읽으면 사람은 같은 것을 새로 만든다. 보이는 것만 말한다(이름을
+    싣는다)."""
+    row = db.scalar(
+        select(ObjectInstance).where(
+            ObjectInstance.id == object_id,
+            ObjectInstance.type_id == object_type.id,
+            ObjectInstance.deleted_at.is_not(None),
+            visible_owner_clause(user, ObjectInstance.owner_workspace_id),
+        )
+    )
+    if row is None or row.deleted_at is None:
+        return
+    blocked = undelete.why_blocked(object_type, row, access.Editor(db, user))
+    raise NotFound(
+        code("OBJECTS", 167),
+        f"{row.label}은(는) 삭제된 객체입니다.",
+        details={
+            "deleted_at": row.deleted_at.isoformat(),
+            "label": row.label,
+            "can_undelete": blocked is None,
+            "blocked": blocked,
+        },
+    ) from None
 
 
 def _raise_if_moved(
@@ -3345,6 +3453,7 @@ def object_profile(
                     f"{merged.label}은(는) {target.label}에 합쳐졌습니다.",
                     details={"merged_into": str(target.id), "type_slug": object_type.slug},
                 ) from None
+        _raise_if_deleted(db, user, object_type, object_id)
         _raise_if_moved(db, user, object_type, object_id)
         raise
 
@@ -3370,9 +3479,16 @@ def object_profile(
             _ref_labels(db, user, defs, [row]),
             aliases.of(db, [row.id]).get(row.id),
             shown=display.labels(db, user, [row]),
+            viewer=user,
         ),
         type_label=object_type.label,
-        properties_schema=[PropertyDefOut.model_validate(p) for p in defs],
+        # 가려진 칸(열람 제한, ADR 0112)은 정의째 뺀다 — 화면이 빈 칸으로 그리면 「비었다」 로
+        # 읽고 채우려다 거절된다. 무엇이 가려졌는지는 객체의 `hidden_properties` 가 말한다.
+        properties_schema=[
+            PropertyDefOut.model_validate(p)
+            for p in defs
+            if p.key not in viewlimits.limits_of(user).masked_keys(object_type.id)
+        ],
         attachments=[AttachmentBrief.model_validate(a) for a in attachments],
         related=_related(db, user, row, at=edges.at(as_of, every=all_periods), as_of=as_of),
         log_counts=[
@@ -3399,23 +3515,56 @@ def object_profile(
 def create_object(
     type_slug: str,
     payload: ObjectCreateRequest,
+    response: Response,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
+    idempotency_key: str | None = Header(
+        default=None,
+        alias=idempotency.HEADER,
+        description=(
+            "같은 만들기를 다시 보낼 때 새로 만들지 않게 하는 키(ADR 0107) — 공백 없는 영문 ·"
+            " 숫자 · 기호 1~200자. 같은 사람 · 같은 타입 · 같은 키 · 같은 내용이면 처음 만든"
+            " 객체를 돌려준다(응답 머리 `Idempotent-Replayed: true`). 24시간 남는다."
+        ),
+    ),
 ) -> ObjectOut:
     object_type = _type(db, type_slug)
     if not object_type.is_active:
         raise Forbidden(code("OBJECTS", 13), f"{object_type.label}은 비활성 타입입니다.")
     _not_system(object_type, "만들지")
     managed.require_objects_editable(object_type, what="만들지")
+    # 열람 제한(ADR 0112) — 가려진 타입에는 만들지 못하고, 못 보는 칸에는 값을 넣지 못한다.
+    viewlimits.require_type_open(user, object_type.id, object_type.label)
+    viewlimits.require_writable(user, object_type.id, (payload.properties or {}).keys())
+    replay_key = idempotency.checked_key(idempotency_key)
 
     owner_workspace_id = access.resolve_create_owner(
         db, user, object_type, payload.workspace_slug, code_value=code("OBJECTS", 15)
     )
+    # **다시 보낸 만들기**(ADR 0107) — 권한 검사 뒤 · 값 잠금(`keylock`) 앞에서 키를 잠그고
+    # 본다. 차례가 늘 같아 서로 기다리다 멈추지 않는다.
+    scope = idempotency.object_create_scope(object_type.id)
+    request_digest = idempotency.digest(payload.model_dump(mode="json"))
+    if replay_key is not None:
+        made = idempotency.claim(db, user, scope, replay_key, request_digest)
+        if made is not None:
+            return _replayed(db, user, made, response)
     key = normalize_key(object_type, payload.key)
-    require_key_free(db, object_type, key, owner_workspace_id=owner_workspace_id)
-
+    require_no_nul("이름", payload.label)
+    require_no_nul("설명", payload.description)
     defs = properties_of(db, object_type.id)
     properties = validate_properties(defs, payload.properties, apply_defaults=True)
+    # **확인하기 전에 그 값을 잠근다**(`keylock`) — 안 잠그면 함께 온 두 요청(시간이 다 돼 다시
+    # 보낸 AI)이 둘 다 「없다」 를 보고 같은 식별자의 객체 둘을 만들었다(2026-12-05 점검).
+    keylock.hold_values(
+        db,
+        object_type,
+        owner_workspace_id=owner_workspace_id,
+        key=key,
+        defs=defs,
+        values=properties,
+    )
+    require_key_free(db, object_type, key, owner_workspace_id=owner_workspace_id)
     require_refs_exist(db, defs, properties, user=user)
     require_unique_properties(
         db, object_type, defs, properties, owner_workspace_id=owner_workspace_id
@@ -3446,10 +3595,67 @@ def create_object(
     # **만든 사람은 자동으로 지켜본다.** 스스로 켜야만 하는 기능은 켜는 법을 아는
     # 사람만 쓰고, 그 사람은 대개 이미 알고 있는 사람이다.
     watches.watch_own(db, object_id=row.id, user_id=user.id)
+    if replay_key is not None:
+        idempotency.remember(db, user.id, scope, replay_key, request_digest, row.id)
     db.commit()
     db.refresh(row)
     return _out(
-        row, object_type.slug, _workspace_slugs(db), shown=display.labels(db, user, [row])
+        row,
+        object_type.slug,
+        _workspace_slugs(db),
+        shown=display.labels(db, user, [row]),
+        viewer=user,
+    )
+
+
+def _replayed(db: Session, user: User, row: ObjectInstance, response: Response) -> ObjectOut:
+    """같은 키로 다시 보낸 만들기의 답 — 처음 만든 객체의 **지금** 모습(ADR 0107). 그사이 옮겨
+    졌으면 지금의 타입으로. 볼 수 있나 · 지웠나는 `idempotency.claim` 이 이미 봤다."""
+    here = db.get(ObjectType, row.type_id)
+    assert here is not None
+    db.commit()  # 키 잠금을 푼다 — 읽기만 했다.
+    response.headers[idempotency.REPLAYED_HEADER] = "true"
+    return _out(
+        row,
+        here.slug,
+        _workspace_slugs(db),
+        shown=display.labels(db, user, [row]),
+        viewer=user,
+    )
+
+
+def _hold_patch_values(
+    db: Session,
+    user: User,
+    object_type: ObjectType,
+    object_id: uuid.UUID,
+    payload: ObjectPatchRequest,
+) -> None:
+    """고치기가 쓰려는 식별자 · 유일 값을 잠근다 — 줄을 잠그기 **전에**(`keylock` 의 차례).
+
+    틀린 값은 여기서 거절하지 않는다 — 뒤의 검사가 지금까지와 같은 차례 · 같은 말로 거절한다
+    (못 찾음 · 권한 · 값). 범위가 부서인 타입만 그 객체의 부서를 먼저 (줄은 잠그지 않고)
+    읽는다 — **타입을 함께 쓰기로 잡은 뒤에**. 먼저 읽으면 그사이 일괄 부서 옮기기가 객체를
+    다른 부서로 옮겨, 옛 부서의 값을 잠그고 새 부서에서 검사했다(새 부서의 같은 값 만들기와
+    서로 안 막혀 같은 값이 둘, 2026-12-06 검토)."""
+    if payload.key is None and payload.properties is None:
+        return
+    key: str | None = None
+    if payload.key is not None:
+        try:
+            key = normalize_key(object_type, payload.key)
+        except AppError:
+            key = None
+    defs = properties_of(db, object_type.id) if payload.properties else []
+    values = keylock.cleaned_unique(defs, payload.properties or {})
+    if key is None and not values:
+        return
+    owner: uuid.UUID | None = None
+    if object_type.key_scope == "workspace":
+        keylock.hold_type_shared(db, object_type)
+        owner = _visible(db, user, object_type, object_id).owner_workspace_id
+    keylock.hold_values(
+        db, object_type, owner_workspace_id=owner, key=key, defs=defs, values=values
     )
 
 
@@ -3465,6 +3671,8 @@ def update_object(
     읽은 `updated_at`)을 주면 그 뒤에 누가 저장했을 때 덮지 않고 409(OBJECTS-0162) — 다시 읽고
     고친다."""
     object_type = _type(db, type_slug)
+    # 식별자 · 유일 값을 바꾸면 **줄을 잠그기 전에** 그 값을 잠근다(`keylock` 의 차례).
+    _hold_patch_values(db, user, object_type, object_id, payload)
     # **잠그고 읽는다** — 읽은 값에 병합해 통째로 쓰므로, 안 잠그면 함께 온 저장이 서로의 칸을
     # 지운다(`_visible`).
     row = _visible(db, user, object_type, object_id, lock=True)
@@ -3472,6 +3680,10 @@ def update_object(
 
     managed.require_objects_editable(object_type)
     _require_base(row, payload.base_updated_at)
+    require_no_nul("이름", payload.label)
+    require_no_nul("설명", payload.description)
+    if payload.properties is not None:
+        viewlimits.require_writable(user, object_type.id, payload.properties.keys())
     before = audit_state(row)
 
     if payload.key is not None:
@@ -3527,7 +3739,11 @@ def update_object(
     db.commit()
     db.refresh(row)
     return _out(
-        row, object_type.slug, _workspace_slugs(db), shown=display.labels(db, user, [row])
+        row,
+        object_type.slug,
+        _workspace_slugs(db),
+        shown=display.labels(db, user, [row]),
+        viewer=user,
     )
 
 
@@ -3568,6 +3784,7 @@ def set_aliases(
         _ref_labels(db, user, properties_of(db, object_type.id), [row]),
         aliases.of(db, [row.id]).get(row.id),
         shown=display.labels(db, user, [row]),
+        viewer=user,
     )
 
 
@@ -4125,9 +4342,28 @@ def object_history(
             batch=HistoryBatchOut(**one.batch) if one.batch else None,
             document=one.document,
             run=HistoryRunOut(**one.run) if one.run else None,
+            evidence=one.evidence,
         )
         for one in history.history_of(db, row, viewer=user)
     ]
+
+
+@router.get("/{type_slug}/{object_id}/evidence", response_model=ObjectEvidenceOut)
+def object_evidence(
+    type_slug: str,
+    object_id: uuid.UUID,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> ObjectEvidenceOut:
+    """**칸마다 지금 값의 근거**(ADR 0110) — 그 칸을 마지막으로 바꾼 기록과 그 근거(파일 ·
+    시트 · 행 · 쪽 · 인용). 이력을 거꾸로 읽어 센다. 근거 없이 바뀐 칸은 `evidence=null`.
+    이력과 같이 볼 수 있는 사람은 누구나."""
+    object_type = _type(db, type_slug)
+    row = _visible(db, user, object_type, object_id)
+    found = history.field_evidence(history.history_of(db, row, viewer=user))
+    return ObjectEvidenceOut(
+        fields={name: FieldEvidenceOut(**one) for name, one in found.items()}
+    )
 
 
 @router.post("/{type_slug}/{object_id}/restore", response_model=ObjectOut)
@@ -4141,6 +4377,9 @@ def restore_object(
     """그 시점의 값으로 **고친다** — 저장과 같은 검증을 거쳐서. 그때 가리키던 것이
     지워졌거나 규칙이 바뀌었으면 막고 이유를 말한다."""
     object_type = _type(db, type_slug)
+    # 그때의 식별자 · 유일 값을 다시 쓴다 — 값은 줄을 잠근 뒤에야 알지만 잠금은 줄보다 먼저라
+    # (`keylock` 의 차례), 타입을 혼자 쓰기로 잡는다(되돌리기는 드물고 짧다).
+    keylock.hold_type(db, object_type, properties_of(db, object_type.id))
     # 고치기와 같다 — 지금 값에서 그때 값을 되짚고(`history_of`) 통째로 쓰므로 잠그고 읽는다.
     row = _visible(db, user, object_type, object_id, lock=True)
     access.require_edit(db, user, object_type, row, code_value=code("OBJECTS", 16))
@@ -4155,6 +4394,7 @@ def restore_object(
         _workspace_slugs(db),
         _ref_labels(db, user, defs, [row]),
         shown=display.labels(db, user, [row]),
+        viewer=user,
     )
 
 

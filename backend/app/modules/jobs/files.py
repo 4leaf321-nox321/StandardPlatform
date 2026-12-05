@@ -180,6 +180,72 @@ def store_stream(
     return row
 
 
+def part_path() -> Path:
+    """작업이 **결과를 파일로 바로 쓸** 자리 — 작업 폴더의 `<새 id>.part`. 다 쓰면 `adopt` 가
+    이름을 바꿔 행을 단다(같은 폴더라 옮기기가 이름 바꾸기 한 번이다). 쓰다 실패하면 `.part` 로
+    남고 정리(`sweep_orphans`)가 하루 뒤 지운다."""
+    root = jobs_root()
+    root.mkdir(parents=True, exist_ok=True)
+    return root / f"{uuid.uuid4()}{PART}"
+
+
+def adopt(
+    db: Session,
+    *,
+    name: str,
+    content_type: str,
+    source: Path,
+    cap: int,
+    output: bool = True,
+) -> JobFile:
+    """**디스크에 이미 쓴 파일**을 작업 파일로 — 이관 꾸러미(ADR 0104)처럼 수 GB 를 메모리에
+    모을 수 없는 결과. 한 번 읽어 해시를 내고(`CHUNK` 씩), 문턱(`job_file_inline_max_bytes`)
+    아래면 DB 에 담고 파일을 지운다(공용 폴더 없는 두 대의 설정을 따른다), 넘으면 작업 폴더에서
+    이름만 바꾼다. 상한(`cap`)을 넘으면 413 — 파일은 지운다. 행은 flush 까지."""
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        with source.open("rb") as handle:
+            while chunk := handle.read(CHUNK):
+                size += len(chunk)
+                digest.update(chunk)
+        if size > cap:
+            raise too_big(size, cap, output=output)
+        if size == 0:
+            raise AppError(code("JOBS", 2), "빈 파일입니다.", status=422)
+    except BaseException:
+        source.unlink(missing_ok=True)
+        raise
+    file_id = uuid.uuid4()
+    data: bytes | None = None
+    relative: str | None = None
+    if size <= get_settings().job_file_inline_max_bytes:
+        data = source.read_bytes()
+        source.unlink(missing_ok=True)
+    else:
+        jobs_root().mkdir(parents=True, exist_ok=True)
+        os.replace(source, jobs_root() / str(file_id))
+        relative = f"{JOBS_DIR}/{file_id}"
+    row = JobFile(
+        id=file_id,
+        name=name[:255],
+        content_type=content_type or "application/octet-stream",
+        size_bytes=size,
+        sha256=digest.hexdigest(),
+        data=data,
+        path=relative,
+        expires_at=datetime.now(UTC) + timedelta(days=get_settings().job_file_ttl_days),
+    )
+    db.add(row)
+    try:
+        db.flush()
+    except BaseException:
+        if relative:
+            _unlink(relative)
+        raise
+    return row
+
+
 def _resolve(relative: str) -> Path:
     """행의 경로를 실제 파일로 — **작업 폴더 밖은 안 연다**(DB 의 값이라도 `..` 를 믿지
     않는다)."""

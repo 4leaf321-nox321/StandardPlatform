@@ -54,7 +54,7 @@ from app.modules.objects.services import (
     word_patterns,
 )
 from app.modules.ontology.models import ObjectType, PropertyDef
-from app.shared.permissions import sees_every_department, visible_owner_clause
+from app.shared.permissions import sees_everything, visible_owner_clause
 from app.shared.text import clean, compare_key
 
 CANDIDATE_CAP = 20
@@ -453,7 +453,7 @@ def _diagnose_light(
     """가벼운 진단 — 계수표의 수와 「보이는 것이 있나」(색인 한 번)만. 다시 세지 않는다."""
     scope = as_scope(db, target)
     label = scope.label
-    sees_all = sees_every_department(user)
+    sees_all = sees_everything(user)
     if sees_all:
         visible_total: int | None = type_rows
         hidden: int | None = 0

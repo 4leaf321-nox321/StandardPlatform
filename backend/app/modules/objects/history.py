@@ -48,7 +48,7 @@ from app.modules.ontology import conversion, retype
 from app.modules.ontology.models import DETACHED_KINDS, ObjectType, PropertyDef
 from app.modules.ontology.services import InvalidValue, validate_properties
 from app.modules.workspaces.models import Workspace
-from app.shared import audit
+from app.shared import audit, viewlimits
 from app.shared.errors import AppError, Conflict, NotFound, code
 
 #: 값 기록에서 스냅샷을 구성하는 칸. 기록의 `changes` 키와 같다.
@@ -98,6 +98,9 @@ class Entry:
     run: dict[str, Any] | None = None
     """묶음 가져오기로 남은 기록이면 그 판과 원천 — `{id, at, source, label, origin,
     trace_url}`(ADR 0087)."""
+    evidence: dict[str, Any] | None = None
+    """그 줄의 근거(ADR 0110) — 묶음이 행마다 실어 온 `{file, sheet, row, page, slide,
+    quote, …}`. 묶음이 근거를 안 보냈거나 사람이 고친 기록이면 없다."""
 
 
 def _workspace_names(db: Session, rows: list[AuditEntry]) -> dict[str, str]:
@@ -410,9 +413,32 @@ def history_of(db: Session, row: ObjectInstance, *, viewer: User | None = None) 
                 snapshot=snapshot,
                 batch=_batch_of(changes) if is_object else None,
                 run=runs.get(str(changes.get("_run") or "")),
+                evidence=evidence_of(changes),
             )
         )
-    return out
+    return _masked(out, viewlimits.limits_of(viewer).masked_keys(row.type_id))
+
+
+def _masked(entries: list[Entry], hidden: frozenset[str]) -> list[Entry]:
+    """보는 사람에게 가려진 칸(열람 제한, ADR 0112)을 이력에서 뺀다 — 바뀐 칸에서도, 그 시점의
+    값(스냅샷)에서도. 그 칸만 바뀐 기록은 「고침」 만 남는다(누가 언제 고쳤는지는 보인다)."""
+    if not hidden:
+        return entries
+    names = {f"properties.{one}" for one in hidden}
+    for entry in entries:
+        if entry.changes:
+            entry.changes = {k: v for k, v in entry.changes.items() if k not in names}
+        if entry.snapshot is not None:
+            entry.snapshot.properties = {
+                k: v for k, v in (entry.snapshot.properties or {}).items() if k not in hidden
+            }
+    return entries
+
+
+def evidence_of(changes: dict[str, Any]) -> dict[str, Any] | None:
+    """기록에 실린 근거(`_evidence`, ADR 0110) — 모양이 틀렸으면 없는 것으로."""
+    found = changes.get("_evidence")
+    return dict(found) if isinstance(found, dict) and found else None
 
 
 def _runs_of(
@@ -755,12 +781,17 @@ def restore(
     # 그 값을 더는 안 쓴다는 뜻이고, 되살리면 어느 화면에도 안 나오는 값이 된다.
     known = {d.key for d in defs if d.data_type not in DETACHED_KINDS}
     dropped = sorted(set(wanted.properties) - known)
+    # 되돌리는 사람에게 가려진 칸(열람 제한, ADR 0112)은 **지금 값 그대로** — 못 보는 값을 옛
+    # 값으로 덮는 것도 그 값을 다루는 일이다.
+    masked = viewlimits.limits_of(user).masked_keys(object_type.id)
     properties = _then_values(
         db,
         defs,
-        {k: v for k, v in wanted.properties.items() if k in known},
+        {k: v for k, v in wanted.properties.items() if k in known and k not in masked},
         from_ref=_retyped_from_ref(db, object_type, entry.id),
     )
+    current = row.properties or {}
+    properties.update({k: current[k] for k in masked if k in current})
     require_refs_exist(db, defs, properties, row.properties or {}, user=user)
     require_unique_properties(
         db,
@@ -800,3 +831,49 @@ def restore(
         reason=note,
     )
     db.commit()
+
+
+#: 근거를 세는 고정 칸 — 속성 말고 사람이 읽는 값.
+_EVIDENCE_FIXED = ("key", "label", "description", "status", "valid_from_year", "valid_to_year")
+
+
+def field_evidence(entries: list[Entry]) -> dict[str, dict[str, Any]]:
+    """**칸마다 지금 값의 근거**(ADR 0110) — 그 칸을 마지막으로 바꾼 기록의 근거.
+
+    이력(최근 것이 앞)을 차례로 읽어 처음 만나는 칸에 그 기록을 붙인다. 만든 기록은 그때
+    적힌 칸 전부에. 근거 없이 바뀐 칸(화면 · MCP 로 고침)은 `evidence=None` — 그 뒤의 값은
+    앞의 근거에서 오지 않았다. 속성은 키 그대로(`vendor`), 고정 칸은 그 이름(`label`)."""
+    out: dict[str, dict[str, Any]] = {}
+
+    def put(name: str, entry: Entry) -> None:
+        if name in out:
+            return
+        out[name] = {
+            "evidence": entry.evidence,
+            "at": entry.at,
+            "actor_label": entry.actor_label,
+            "action": entry.action,
+            "entry_id": entry.id,
+            "run_id": (entry.run or {}).get("id"),
+        }
+
+    for entry in entries:
+        if entry.kind != "object" or entry.document is not None:
+            continue
+        if entry.action == "object.create":
+            shot = entry.snapshot
+            if shot is None:
+                continue
+            for key, value in (shot.properties or {}).items():
+                if value not in (None, "", []):
+                    put(key, entry)
+            for name in _EVIDENCE_FIXED:
+                if getattr(shot, name, None) not in (None, ""):
+                    put(name, entry)
+            continue
+        for name in entry.changes:
+            if name.startswith("properties."):
+                put(name.removeprefix("properties."), entry)
+            elif name in _EVIDENCE_FIXED:
+                put(name, entry)
+    return out

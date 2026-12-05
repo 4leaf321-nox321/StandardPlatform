@@ -34,7 +34,7 @@ from app.config import get_settings
 from app.modules.accounts.models import User
 from app.modules.graph.copyexport import META_LABEL, NODE_LABEL
 from app.shared.errors import AppError, Forbidden, code
-from app.shared.permissions import sees_every_department
+from app.shared.permissions import sees_everything
 
 DATABASE = "neo4j"
 #: 질의 글의 상한 — 사람이 · AI 가 쓰는 한 문장이다.
@@ -123,7 +123,7 @@ def close() -> None:
 
 
 def require_visible(user: User) -> None:
-    if not sees_every_department(user):
+    if not sees_everything(user):
         raise Forbidden(
             code("GRAPH", 51),
             "그래프 사본은 모든 부서를 보는 사람만 묻습니다 — 사본에는 부서 구분이 없어 "

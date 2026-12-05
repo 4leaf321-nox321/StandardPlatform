@@ -10,7 +10,7 @@ from app.database import get_db
 from app.modules.accounts.models import User
 from app.modules.jobs import routes as jobs_routes
 from app.modules.jobs.schemas import JobOut
-from app.modules.metrics import alert_routes, compute, links, params, query, services
+from app.modules.metrics import access, alert_routes, compute, links, params, query, services
 from app.modules.metrics import spec as spec_module
 from app.modules.metrics.models import MetricDef, MetricRun
 from app.modules.metrics.recipes import routes as recipes_routes
@@ -44,11 +44,12 @@ def _built(db: Session, metric: MetricDef) -> spec_module.Built:
 
 @router.get("", response_model=list[MetricOut])
 def list_metrics(
-    _: User = Depends(current_user), db: Session = Depends(get_db)
+    user: User = Depends(current_user), db: Session = Depends(get_db)
 ) -> list[MetricOut]:
-    """정의 전부 — 값은 보이는 것만 더하므로 정의 자체는 누구나 본다."""
+    """정의 전부 — 값은 보이는 것만 더하므로 정의 자체는 누구나 본다. 열람 제한(ADR 0112)으로
+    그 사람에게 가려진 지표는 빠진다."""
     rows = db.scalars(select(MetricDef).order_by(MetricDef.label, MetricDef.slug))
-    return [services.out(db, one) for one in rows]
+    return [services.out(db, one) for one in access.open_to(user, rows)]
 
 
 @router.post("/plan", response_model=PlanOut)
@@ -81,9 +82,9 @@ def create_metric(
 
 @router.get("/{slug}", response_model=MetricOut)
 def get_metric(
-    slug: str, _: User = Depends(current_user), db: Session = Depends(get_db)
+    slug: str, user: User = Depends(current_user), db: Session = Depends(get_db)
 ) -> MetricOut:
-    return services.out(db, services.get(db, slug))
+    return services.out(db, services.get(db, slug, user))
 
 
 @router.patch("/{slug}", response_model=MetricSavedOut)
@@ -94,7 +95,7 @@ def update_metric(
     user: User = Depends(require_system_admin),
     db: Session = Depends(get_db),
 ) -> MetricSavedOut:
-    row = services.update(db, user, services.get(db, slug), payload)
+    row = services.update(db, user, services.get(db, slug, user), payload)
     job = (
         services.enqueue_recompute(db, row, user=user, reason="updated") if recompute else None
     )
@@ -111,16 +112,16 @@ def update_metric(
 def delete_metric(
     slug: str, user: User = Depends(require_system_admin), db: Session = Depends(get_db)
 ) -> None:
-    services.delete(db, user, services.get(db, slug))
+    services.delete(db, user, services.get(db, slug, user))
     db.commit()
 
 
 @router.get("/{slug}/home", response_model=list[HomePinOut])
 def metric_home_pins(
-    slug: str, _: User = Depends(current_user), db: Session = Depends(get_db)
+    slug: str, user: User = Depends(current_user), db: Session = Depends(get_db)
 ) -> list[HomePinOut]:
     """이 지표가 올라간 부서 홈들."""
-    pins = services.home_pins(db, services.get(db, slug))
+    pins = services.home_pins(db, services.get(db, slug, user))
     spaces = {
         one.id: one
         for one in db.scalars(
@@ -152,7 +153,7 @@ def pin_metric_home(
     pin = services.pin_home(
         db,
         user,
-        services.get(db, slug),
+        services.get(db, slug, user),
         workspace=workspace,
         split=payload.split,
         position=payload.position,
@@ -175,7 +176,7 @@ def unpin_metric_home(
     db: Session = Depends(get_db),
 ) -> None:
     services.unpin_home(
-        db, user, services.get(db, slug), workspace=workspace_by_slug(db, workspace)
+        db, user, services.get(db, slug, user), workspace=workspace_by_slug(db, workspace)
     )
     db.commit()
 
@@ -185,7 +186,7 @@ def recompute_metric(
     slug: str, user: User = Depends(require_system_admin), db: Session = Depends(get_db)
 ) -> JobOut:
     """다시 센다 — **작업이 된다**(202). 같은 지표의 작업이 줄에 있으면 그것을 돌려준다."""
-    row = services.get(db, slug)
+    row = services.get(db, slug, user)
     job = services.enqueue_recompute(db, row, user=user, reason="manual")
     db.commit()
     db.refresh(job)
@@ -194,9 +195,9 @@ def recompute_metric(
 
 @router.get("/{slug}/runs", response_model=list[MetricRunOut])
 def list_runs(
-    slug: str, _: User = Depends(current_user), db: Session = Depends(get_db)
+    slug: str, user: User = Depends(current_user), db: Session = Depends(get_db)
 ) -> list[MetricRunOut]:
-    row = services.get(db, slug)
+    row = services.get(db, slug, user)
     runs = db.scalars(
         select(MetricRun)
         .where(MetricRun.metric_id == row.id)
@@ -242,7 +243,7 @@ def metric_values(
             "composition",
         ),
     )
-    row = services.get(db, slug)
+    row = services.get(db, slug, user)
     built = _built(db, row)
     ask = params.ask_from_request(
         request,
@@ -277,7 +278,7 @@ def metric_series(
         "추이(series)",
         ("split", "filters", "period_from", "period_to", "composition"),
     )
-    row = services.get(db, slug)
+    row = services.get(db, slug, user)
     built = _built(db, row)
     ask = params.ask_from_request(
         request,
@@ -306,7 +307,7 @@ def metric_cohort(
     params.refuse_unused(
         request, "코호트(cohort)", ("cumulative", "filters", "cohort_from", "cohort_to")
     )
-    row = services.get(db, slug)
+    row = services.get(db, slug, user)
     built = _built(db, row)
     ask = params.ask_from_request(
         request,
@@ -333,7 +334,7 @@ def metric_dim_values(
     """기준 하나의 값과 이름 — 화면 고르개."""
     # 거르기(`d.<기준>`) · 범위는 받지 않는다 — 주면 422(`refuse_unused`).
     params.refuse_unused(request, "기준 값(dims)", ("name", "q"))
-    row = services.get(db, slug)
+    row = services.get(db, slug, user)
     built = _built(db, row)
     return query.dim_values(db, user, row, built, name, q=q)
 

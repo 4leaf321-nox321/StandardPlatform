@@ -66,6 +66,7 @@ from app.modules.graph.models import (
 )
 from app.modules.objects.models import ObjectInstance
 from app.modules.workspaces.models import WorkspaceMember
+from app.shared import viewlimits
 from app.shared.permissions import sees_every_department, visible_owner_clause
 
 #: 상자 하나에 실을 점의 상한 — 넘으면 기록을 읽지 않고 밀도와 「N건 — 더 확대」 로 답한다.
@@ -185,28 +186,43 @@ def forget() -> None:
 
 @dataclass(frozen=True)
 class Viewer:
-    """보는 사람이 볼 수 있는 부서 — `everything` 이면 전부(전역 + 모든 부서)."""
+    """보는 사람이 볼 수 있는 부서 — `everything` 이면 전부(전역 + 모든 부서).
+
+    `hidden_types` 는 열람 제한(ADR 0112)의 타입 규칙으로 가려진 기록 타입 — 그 타입의 수는
+    자기 부서(`mine`) 것만 센다. 값 규칙으로 가려진 기록은 미리 센 수에서 뺄 수 없어 수에
+    든다(원반을 열면 목록은 거른다)."""
 
     everything: bool
     workspaces: frozenset[uuid.UUID]
+    hidden_types: frozenset[uuid.UUID] = frozenset()
+    mine: frozenset[uuid.UUID] = frozenset()
 
     def sees(self, ws: uuid.UUID | None) -> bool:
         return self.everything or ws is None or ws in self.workspaces
 
+    def sees_type(self, type_id: uuid.UUID, ws: uuid.UUID | None) -> bool:
+        return type_id not in self.hidden_types or (ws is not None and ws in self.mine)
+
     @property
     def key(self) -> str:
-        return (
+        base = (
             "all" if self.everything else ",".join(sorted(str(one) for one in self.workspaces))
         )
+        if not self.hidden_types:
+            return base
+        hidden = ",".join(sorted(str(one) for one in self.hidden_types))
+        mine = ",".join(sorted(str(one) for one in self.mine))
+        return f"{base}|-{hidden}|{mine}"
 
 
 def viewer_of(db: Session, user: User) -> Viewer:
+    limits = viewlimits.limits_of(user)
     if sees_every_department(user):
-        return Viewer(True, frozenset())
+        return Viewer(True, frozenset(), limits.hidden_types, limits.mine)
     mine = db.scalars(
         select(WorkspaceMember.workspace_id).where(WorkspaceMember.user_id == user.id)
     )
-    return Viewer(False, frozenset(mine))
+    return Viewer(False, frozenset(mine), limits.hidden_types, limits.mine)
 
 
 # --- 무리(원반 · 미지정 자리) -----------------------------------------------------------
@@ -234,7 +250,7 @@ def _sum(
 ) -> dict[uuid.UUID, int]:
     out: dict[uuid.UUID, int] = defaultdict(int)
     for type_id, ws, n in rows:
-        if viewer.sees(ws):
+        if viewer.sees(ws) and viewer.sees_type(type_id, ws):
             out[type_id] += n
     return out
 

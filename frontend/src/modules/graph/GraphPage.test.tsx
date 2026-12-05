@@ -386,10 +386,45 @@ describe('지식 그래프', () => {
     graphApi.overview.mockResolvedValue(OVERVIEW)
     await mount()
     await waitFor(() =>
-      expect(screen.getByText(/타입 2 · 관계 종류 2 · 객체 9 · 관계 5/)).toBeInTheDocument(),
+      expect(
+        screen.getByText(/타입 2 · 관계 종류 1\/2 \(0건 1개 숨김\) · 객체 9 · 관계 5/),
+      ).toBeInTheDocument(),
     )
     // **「전부 보기」 단추는 없다.** 전부는 이 그림이고, 자세한 것은 탐색에서 한 걸음씩.
     expect(screen.queryByRole('button', { name: /전부 보기|전체 보기/ })).not.toBeInTheDocument()
+  })
+
+  it('구조 그림은 기본으로 실제 연결이 있는 관계만 그리고, 「0건 관계도 보기」 를 켜면 빈 조합까지 그린다', async () => {
+    graphApi.overview.mockResolvedValue(OVERVIEW)
+    await mount()
+    const toggle = await screen.findByRole('button', { name: '0건 관계도 보기' })
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    expect(screen.getByText(/관계 종류 1\/2 \(0건 1개 숨김\)/)).toBeInTheDocument()
+
+    await userEvent.click(toggle)
+    expect(toggle).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText(/타입 2 · 관계 종류 2 · 객체 9/)).toBeInTheDocument()
+    expect(screen.queryByText(/0건 1개 숨김/)).not.toBeInTheDocument()
+
+    await userEvent.click(toggle)
+    expect(screen.getByText(/관계 종류 1\/2 \(0건 1개 숨김\)/)).toBeInTheDocument()
+  })
+
+  it('관계 수를 세는 중이면 0 은 「모름」 이라 전부 그리고 「0건 관계도 보기」 를 내지 않는다', async () => {
+    graphApi.overview.mockResolvedValue({ ...OVERVIEW, edge_count: 0, counting: true })
+    await mount()
+    await waitFor(() => expect(screen.getByText(/관계 수는 세는 중입니다/)).toBeInTheDocument())
+    expect(screen.getByText(/타입 2 · 관계 종류 2 · 객체 9/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '0건 관계도 보기' })).not.toBeInTheDocument()
+  })
+
+  it('0건 관계가 없으면 「0건 관계도 보기」 를 내지 않는다', async () => {
+    graphApi.overview.mockResolvedValue({ ...OVERVIEW, edges: [OVERVIEW.edges[0]] })
+    await mount()
+    await waitFor(() =>
+      expect(screen.getByText(/타입 2 · 관계 종류 1 · 객체 9/)).toBeInTheDocument(),
+    )
+    expect(screen.queryByRole('button', { name: '0건 관계도 보기' })).not.toBeInTheDocument()
   })
 
   it('선 굵기는 찍어 둔 때를 말하고, 아직 안 셌으면 세는 중이라고 한다', async () => {
@@ -508,7 +543,7 @@ describe('지식 그래프', () => {
     graphApi.overview.mockResolvedValue(OVERVIEW)
     graphApi.subgraph.mockResolvedValue(SUBGRAPH)
     await mount()
-    await waitFor(() => expect(screen.getByText(/타입 2 · 관계 종류 2/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/타입 2 · 관계 종류/)).toBeInTheDocument())
     // 캔버스가 없으니(happy-dom) 노드를 누를 수 없다 — 목록 쪽으로 같은 길을 밟는다.
     objectApi.list.mockResolvedValue({ items: [], total: 0, limit: 20, offset: 0 })
     await userEvent.click(screen.getByRole('tab', { name: '탐색' }))
@@ -802,7 +837,7 @@ describe('구조 — 흐름(사케이)', () => {
   it('그물과 흐름을 오가고, 흐름에는 실제 연결된 관계만 싣는다', async () => {
     graphApi.overview.mockResolvedValue(OVERVIEW)
     await mount()
-    await waitFor(() => expect(screen.getByText(/타입 2 · 관계 종류 2/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/타입 2 · 관계 종류/)).toBeInTheDocument())
 
     await userEvent.click(screen.getByRole('button', { name: /흐름으로/ }))
     const plot = await screen.findByTestId('plot')
@@ -849,7 +884,7 @@ describe('구조 — 흐름(사케이)', () => {
       edge_count: 0,
     })
     await mount()
-    await waitFor(() => expect(screen.getByText(/타입 2 · 관계 종류 1/)).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByText(/타입 2 · 관계 종류/)).toBeInTheDocument())
     expect(screen.queryByRole('button', { name: /흐름으로/ })).not.toBeInTheDocument()
   })
 })

@@ -91,7 +91,9 @@ export default function DataSourcesPage() {
   const [removing, setRemoving] = useState<DataSource | null>(null)
   const [opened, setOpened] = useState<string | null>(null)
   const [syncing, setSyncing] = useState<{ source: DataSource; result: SyncResult } | null>(null)
-  const [busy, setBusy] = useState<string | null>(null)
+  /** 계획을 받는 중인 소스 — 소스마다 따로. 하나만 들면 B 를 누르는 순간 아직 도는 A 의 단추가 다시
+   *  살아나 같은 계획을 두 번 보냈고, A 가 끝나면 B 의 단추가 B 가 도는 중에 살아났다. */
+  const [busy, setBusy] = useState<ReadonlySet<string>>(() => new Set())
   const [error, setError] = useState<Error | null>(null)
   /** 동기화(계획 · 적용)를 돌릴 때마다 하나씩 — 펼쳐 둔 「최근 동기화」 가 다시 읽는다. 안 읽던
    *  때는 방금 돌린 것이 목록에 없어, 기록이 안 남은 줄 알았다(2026-10-08). */
@@ -100,14 +102,18 @@ export default function DataSourcesPage() {
   const sources = list.data ?? []
 
   async function plan(source: DataSource) {
-    setBusy(source.slug)
+    setBusy((now) => new Set(now).add(source.slug))
     setError(null)
     try {
       setSyncing({ source, result: await datasourceApi.sync(source.slug, false) })
     } catch (caught) {
       setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
     } finally {
-      setBusy(null)
+      setBusy((now) => {
+        const next = new Set(now)
+        next.delete(source.slug)
+        return next
+      })
       setRunsVersion((before) => before + 1)
     }
   }
@@ -190,11 +196,12 @@ export default function DataSourcesPage() {
                     {source.last_run_at && ` · ${shownDateTime(source.last_run_at)}`}
                   </span>
                 )}
+                <CollectState source={source} />
                 <span className="ml-auto flex gap-1">
                   <Button
                     size="sm"
                     variant="outline"
-                    disabled={busy === source.slug}
+                    disabled={busy.has(source.slug)}
                     onClick={() => plan(source)}
                   >
                     <RefreshCw className="mr-1 size-3.5" />
@@ -292,6 +299,52 @@ export default function DataSourcesPage() {
   )
 }
 
+/** 수집 지연 — 정해진 간격의 이만큼 배를 넘도록 실행되지 않았다(용어집 「수집 지연」). */
+const STALE_FACTOR = 3
+
+/**
+ * 「이 원천의 자료가 언제까지 들어왔나」 와 그 상태 — **최종 수집 시각**(적용까지 성공한 마지막
+ * 실행)은 「최종 실행」 과 다르다. 실행이 실패해도 최종 실행은 옮겨 가므로, 그것만 보면 사흘째
+ * 실패하는 소스가 「방금 돌았다」 로 보인다. 상태 말은 용어집대로: 수집 실패(활성인데 마지막
+ * 실행이 실패) · 수집 지연(활성 · 간격이 있는데 간격의 3배를 넘도록 안 돌았다 — 수집 실패면
+ * 그것만 말한다).
+ */
+function CollectState({ source, now = Date.now() }: { source: DataSource; now?: number }) {
+  const failing = source.is_active && source.last_status === 'failed'
+  const since = Date.parse(source.last_run_at ?? source.created_at)
+  const stale =
+    !failing &&
+    source.is_active &&
+    source.interval_minutes > 0 &&
+    Number.isFinite(since) &&
+    now - since > STALE_FACTOR * source.interval_minutes * 60_000
+  return (
+    <>
+      {failing && <span className="text-destructive text-xs font-medium">수집 실패</span>}
+      {stale && (
+        <span
+          className="text-xs font-medium text-amber-700 dark:text-amber-400"
+          title={`정해진 간격(${source.interval_minutes}분)의 ${STALE_FACTOR}배를 넘도록 실행되지 않았습니다 — 타이머 · 워커를 확인하세요`}
+        >
+          수집 지연
+        </span>
+      )}
+      <span className="text-muted-foreground text-xs">
+        {source.last_success_at
+          ? `최종 수집 시각 ${shownDateTime(source.last_success_at)}`
+          : '아직 수집한 적 없음'}
+      </span>
+    </>
+  )
+}
+
+/** 실행이 받기에서 실패한 종류 — 무엇을 할지까지 말한다(ADR 0060). */
+const ERROR_KIND_TEXT: Record<'connect' | 'auth' | 'source', string> = {
+  connect: '연결 오류 — 정기 간격보다 짧게(15 → 30 → 60분 뒤) 다시 시도합니다',
+  auth: '인증 거절 — 데이터 소스를 수정해 비밀(토큰 · 비밀번호)을 다시 입력하세요',
+  source: '주소 · 응답 오류 — 주소 · 엔터티 설정을 확인하세요',
+}
+
 /** 최근 동기화 기록. `version` 이 바뀌면(이 화면에서 동기화를 돌렸으면) 다시 읽는다. */
 function Runs({ source, version }: { source: DataSource; version: number }) {
   const runs = useResource(() => datasourceApi.runs(source.slug), [source.slug, version])
@@ -334,6 +387,9 @@ function Runs({ source, version }: { source: DataSource; version: number }) {
           <span className="text-muted-foreground">
             행 {run.rows_seen} · {countsText(run.counts)}
           </span>
+          {run.status === 'failed' && run.error_kind && ERROR_KIND_TEXT[run.error_kind] && (
+            <span className="text-destructive">{ERROR_KIND_TEXT[run.error_kind]}</span>
+          )}
           {run.errors.length > 0 && (
             <button
               type="button"

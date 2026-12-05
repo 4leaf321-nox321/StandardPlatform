@@ -56,6 +56,7 @@ from app.modules.objects import (
     bulk,
     bulkedit,
     display,
+    keylock,
     lifecycle,
     misses,
     quality,
@@ -1763,6 +1764,13 @@ def apply_broken_ref(
             raise Conflict(code("REVIEW", 7), "그 칸에 지정할 수 없는 객체입니다.")
         new, label = str(target.id), target.label
     key = str(item.payload["key"])
+    unique_of = db.get(ObjectType, uuid.UUID(str(item.payload["type_id"])))
+    if unique_of is not None and any(
+        one.key == key and one.unique for one in properties_of(db, unique_of.id)
+    ):
+        # 유일 칸이면 확인(`_refuse_taken`)과 쓰기 사이에 같은 값이 끼지 못하게 타입을 혼자
+        # 쓰기로 잡는다(`keylock`) — 줄을 읽기 전에.
+        keylock.hold_type(db, unique_of)
     rows = _ref_rows(db, user, item)
     object_type, definition, changes = _ref_changes(
         db,
@@ -1817,6 +1825,10 @@ def undo_broken_ref(
     refusal = managed.objects_refusal(object_type)
     if refusal:
         return False, refusal
+    if apply:
+        # 그때 값으로 되돌리는 칸이 유일 칸일 수 있다 — 확인과 쓰기 사이에 같은 값이 끼지
+        # 못하게 줄을 읽기 전에 타입을 혼자 쓰기로(`keylock`, 고칠 때와 같다, 2026-12-06 검토).
+        keylock.hold_type(db, object_type, properties_of(db, object_type.id))
     entries = bulkedit.batch_entries(db, batch_id)
     rows = {
         row.id: row

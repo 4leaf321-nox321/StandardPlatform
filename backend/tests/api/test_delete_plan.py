@@ -13,7 +13,7 @@ import uuid
 from typing import Any
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.audit.models import AuditEntry
@@ -48,6 +48,15 @@ def _only(db: Session, snapshot_id: str, slug: str) -> str:
     db.add(row)
     db.commit()
     return str(row.id)
+
+
+def _snapshot_count(db: Session) -> int:
+    """스냅샷의 **전부의** 수 — 목록 API 는 최근 50개에서 자른다. 시험 DB 에 스냅샷이
+    쌓이면(스위트를 여러 번 돌린 DB) 목록의 길이는 50 에 붙어 늘지 않아, 그것으로 센 「두 개
+    늘었다」 가 차례에 따라 떨어졌다(2026-12-05)."""
+    count = int(db.scalar(select(func.count()).select_from(OntologySnapshot)) or 0)
+    db.rollback()
+    return count
 
 
 def _snapshots(client: TestClient, admin: Signed) -> list[dict[str, Any]]:
@@ -252,13 +261,12 @@ def test_빈_타입은_무엇이_사라지고_무엇이_가리키는지_말하�
     assert plan["removes"] == ["속성 정의 1개"]
     assert any(f"{user_of}.part" in one for one in plan["warnings"])
 
-    before = len(_snapshots(client, admin))
+    before = _snapshot_count(db)
     done = client.delete(f"/api/ontology/types/{kind}", headers=admin.headers)
     assert done.status_code == 204, done.text
     snapshots = _snapshots(client, admin)
-    # 나란히 도는 다른 시험도 그 사이 스냅샷을 남긴다 — 수는 「적어도 하나 늘었다」,
-    # 내 것은 까닭으로.
-    assert len(snapshots) >= min(before + 1, 50)
+    # 내 것은 까닭으로 찾는다 — 방금 남긴 것이라 최근 50개 안에 있다.
+    assert _snapshot_count(db) == before + 1
     mine = [one for one in snapshots if one["reason"] == f"삭제 직전: 타입 {kind}"]
     assert len(mine) == 1, snapshots[:5]
 
@@ -274,7 +282,7 @@ def test_빈_타입은_무엇이_사라지고_무엇이_가리키는지_말하�
         client.get(f"/api/ontology/types/{kind}/properties", headers=admin.headers).status_code
         == 404
     )
-    after_preview = len(_snapshots(client, admin))
+    after_preview = _snapshot_count(db)
     assert after_preview == before + 2, "미리 보기는 스냅샷을 안 남긴다(하나는 시험이 만든 것)"
 
     applied = client.post(restore, headers=admin.headers)

@@ -9,7 +9,9 @@
  *   되는지 미리 보이고(막히는 것은 따로 세어 빼고), 적용한다.
  * - 선택(체크) 후 「추천대로」 · 「무시」 · 「다른 것으로」. 「이 쪽 전부」 · 「거른 전부」 선택.
  * - 「같은 것끼리 묶기」 — 같은 말 · 같은 지워진 객체를 한 줄로 접어 한 번에.
- * - 키보드 — j/k 이동 · x 선택 · a 추천대로 · i 무시 · 1~9 후보.
+ * - 키보드 — j/k 이동 · x 선택 · a 추천대로 · i 무시 · 1~9 후보. 한 글자 단축키라 **끌 수 있고**
+ *   (「단축키 사용」, 보는 사람마다 이 브라우저에 기억 — WCAG 2.1.4), 메뉴 · 목록 · 창이 떠 있을 때
+ *   친 글자는 단축키로 읽지 않는다(메뉴의 글자 찾기가 「추천대로」 가 되지 않게).
  *
  * 한 줄 결정은 복원할 수 있는 것이면 바로 적용하고(아래에 「복원」), 복원할 수 없는 것(병합) ·
  * 막히는 것이 있으면 미리 보기를 먼저 띄운다. 처리는 원래 기능이 한다 — 권한도 원래 화면의
@@ -44,6 +46,8 @@ import type {
   ReviewPlan,
   ReviewPlanRequest,
 } from '@/modules/review/api'
+import { useOptionalAuth } from '@/shared/auth/AuthContext'
+import { STORAGE_PREFIX } from '@/shared/branding'
 import { EmptyState } from '@/shared/components/EmptyState'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { PageHeader } from '@/shared/components/PageHeader'
@@ -96,6 +100,28 @@ function mergeFacets(pages: ReviewPageData[], pick: (one: ReviewPageData) => Rev
     }
   }
   return [...merged.values()].sort((a, b) => b.count - a.count || a.label.localeCompare(b.label))
+}
+
+/**
+ * 떠 있는 메뉴 · 목록 · 창 — 그 안에서 친 글자는 단축키가 아니다. Radix 메뉴는 글자를 치면 그
+ * 글자로 시작하는 항목으로 옮겨 가는데(글자 찾기), 그 키가 창(window)까지 올라와 고른 줄에
+ * 「추천대로」 가 갔다.
+ */
+const OVERLAY =
+  '[role="menu"], [role="menubar"], [role="listbox"], [role="dialog"], [role="alertdialog"], [data-radix-popper-content-wrapper]'
+
+/** 「단축키 사용」 을 기억하는 자리 — 보는 사람마다(한 브라우저를 여럿이 쓰기도 한다). */
+function shortcutsKey(viewer: string | null): string {
+  return `${STORAGE_PREFIX}.review.shortcuts.${viewer ?? 'anonymous'}`
+}
+
+/** 기본은 켬 — 끈 사람만 「off」 가 남는다. */
+function readShortcuts(viewer: string | null): boolean {
+  try {
+    return window.localStorage.getItem(shortcutsKey(viewer)) !== 'off'
+  } catch {
+    return true // 저장소를 못 쓰는 창(사생활 모드) — 기본대로
+  }
 }
 
 function rowKey(item: ReviewItem): string {
@@ -157,6 +183,8 @@ export default function ReviewPage() {
   const [actionable, setActionable] = useState(false)
   const [offset, setOffset] = useState(0)
   const [threshold, setThreshold] = useState(String(DEFAULT_THRESHOLD))
+  const viewer = useOptionalAuth()?.user?.id ?? null
+  const [shortcuts, setShortcuts] = useState(() => readShortcuts(viewer))
 
   const filters: ReviewFilters = useMemo(() => {
     const chosen = BANDS.find((one) => one.key === band)
@@ -448,6 +476,7 @@ export default function ReviewPage() {
   // --- 키보드 --------------------------------------------------------------------
   const keys = useRef<(event: KeyboardEvent) => void>(() => {})
   keys.current = (event: KeyboardEvent) => {
+    if (!shortcuts) return
     if (pending || undoing || busy) return
     if (event.metaKey || event.ctrlKey || event.altKey) return
     const target = event.target as HTMLElement | null
@@ -456,10 +485,13 @@ export default function ReviewPage() {
       (target.tagName === 'INPUT' ||
         target.tagName === 'TEXTAREA' ||
         target.tagName === 'SELECT' ||
-        target.isContentEditable)
+        target.isContentEditable ||
+        target.closest?.(OVERLAY))
     ) {
       return
     }
+    // 메뉴 · 목록이 떠 있는데 초점이 밖에 있는 때도 — 떠 있는 동안은 단축키를 쉰다.
+    if (document.querySelector('[data-radix-popper-content-wrapper]')) return
     const row = items[focus]
     if (event.key === 'j') {
       setFocus((at) => Math.min(at + 1, Math.max(items.length - 1, 0)))
@@ -763,12 +795,32 @@ export default function ReviewPage() {
         </Button>
       </div>
 
-      <p className="text-muted-foreground text-xs" aria-label="단축키">
-        단축키 — <kbd>j</kbd>/<kbd>k</kbd> 이동 · <kbd>x</kbd> 선택 · <kbd>a</kbd> 추천대로 ·{' '}
-        <kbd>i</kbd> 무시 · <kbd>1</kbd>~<kbd>9</kbd> 그 후보로. 선택한 것이 있으면 선택한 것에, 없으면
-        지금 줄에 적용합니다. 복원할 수 있는 한 줄은 바로 적용하고, 그 밖에는 미리 보기를 먼저
-        표시합니다.
-      </p>
+      <div className="text-muted-foreground space-y-1 text-xs">
+        <label className="flex items-center gap-1.5">
+          <input
+            type="checkbox"
+            checked={shortcuts}
+            onChange={(event) => {
+              const on = event.target.checked
+              setShortcuts(on)
+              try {
+                window.localStorage.setItem(shortcutsKey(viewer), on ? 'on' : 'off')
+              } catch {
+                // 저장을 막은 창(사생활 모드) — 이번 화면에서만 기억한다.
+              }
+            }}
+          />
+          단축키 사용
+        </label>
+        {shortcuts && (
+          <p aria-label="단축키">
+            단축키 — <kbd>j</kbd>/<kbd>k</kbd> 이동 · <kbd>x</kbd> 선택 · <kbd>a</kbd> 추천대로 ·{' '}
+            <kbd>i</kbd> 무시 · <kbd>1</kbd>~<kbd>9</kbd> 그 후보로. 선택한 것이 있으면 선택한 것에,
+            없으면 지금 줄에 적용합니다. 복원할 수 있는 한 줄은 바로 적용하고, 그 밖에는 미리 보기를
+            먼저 표시합니다. 메뉴 · 목록 · 창이 표시된 동안은 단축키를 사용하지 않습니다.
+          </p>
+        )}
+      </div>
 
       {error && !pending && <ErrorNotice error={error} />}
       {progress && !pending && <p className="text-muted-foreground text-sm">{progress}</p>}

@@ -26,7 +26,7 @@ from app.modules.jobs import routes as jobs_routes
 from app.modules.jobs import services as job_services
 from app.modules.jobs.schemas import JobOut
 from app.modules.metrics.models import MetricDef
-from app.modules.objects import bulk, purge, refedges, typecounts
+from app.modules.objects import bulk, keylock, purge, refedges, typecounts
 from app.modules.objects import edges as edge_rule
 from app.modules.objects import proposals as objects_proposals
 from app.modules.objects.models import ObjectInstance, ObjectLink, ObjectRelation
@@ -43,7 +43,9 @@ from app.modules.ontology import (
     planview,
     quantity,
     rename,
+    rename_wide,
     reset,
+    restrictions,
     retype,
     revision,
     revived,
@@ -135,6 +137,7 @@ from app.modules.ontology.services import (
     group_color,
     group_parent_error,
     require_choice,
+    require_key,
     require_new_key,
     require_slug,
     require_system_source,
@@ -143,7 +146,7 @@ from app.modules.ontology.services import (
 )
 from app.modules.semantic.models import SemanticTarget
 from app.modules.slides.models import SlideTemplate
-from app.shared import sheets, system_sources
+from app.shared import sheets, system_sources, viewlimits
 from app.shared.audit import record as record_audit
 from app.shared.auth import current_user, require_system_admin
 from app.shared.errors import AppError, Conflict, NotFound, code
@@ -699,6 +702,9 @@ def update_type(
         # 개정 칸(ADR 0041) — 글자 · 고르기 · 숫자, 값 하나. 바꾸면 그 타입을 원천으로 둔 계보
         # 선의 고정을 DB 트리거가 판정을 지키며 옮긴다(`objects/pinning.py`).
         row.revision_key = revision.require(db, row, payload.revision_key)
+    # 이름 틀 · 앞머리 · 개정 칸에 열람 제한이 걸린 칸이 들면 거절(ADR 0112) — 이름은
+    # 누구에게나 나간다.
+    restrictions.require_names_open(db, row)
     # **투영 타입은 못 연다.** 행이 원 표(부서 · 계정)에 있어 사람 정보가 그대로 나가고,
     # 그것을 바깥에 여는 일은 온톨로지 공개가 아니라 다른 판단이다.
     core_flip: tuple[bool, bool] | None = None
@@ -1953,11 +1959,15 @@ def rename_interface_option(
             f"「{payload.to_value}」 은 이미 있는 값입니다. 둘을 합치려면 먼저 저장된 값을 "
             "옮기세요."
         )
-    implementers = [
-        one
-        for one in db.scalars(select(ObjectType))
-        if one.slug in interfaces.implementers(interfaces.load(db), slug)
-    ]
+    # **구현 타입 이름은 한 번만 센다** — 전에는 타입마다 정의 전부(`interfaces.load`)를 다시
+    # 읽어(타입 수의 제곱), 타입이 수천인 설치에서 미리 보기 · 적용이 각각 분 단위였다(형제
+    # 플랫폼 실측 174초 → 2초).
+    names = interfaces.implementers(interfaces.load(db), slug)
+    implementers = list(
+        db.scalars(
+            select(ObjectType).where(ObjectType.slug.in_(names)).order_by(ObjectType.slug)
+        )
+    )
     total = 0
     for one in implementers:
         prop = db.scalar(
@@ -2753,17 +2763,27 @@ def _rename_out(
         warnings=plan.warnings,
         errors=plan.errors,
         core_consumers=plan.core_consumers,
+        core=plan.core,
         snapshot_id=snapshot_id,
         fingerprint=mark if mark is not None else rename.fingerprint(plan),
     )
 
 
-def _rename_preview(db: Session, plan: rename.Plan, *, large_ref: bool) -> RenameOut:
+def _rename_preview(
+    db: Session,
+    plan: rename.Plan,
+    *,
+    large_ref: bool,
+    near: set[str] | None = None,
+    everywhere: bool = False,
+) -> RenameOut:
     """계획만 — 지문은 「바꾼 뒤에도 깨지는 뷰 · 지표」 흉내(`residual`)를 더하기 **전에**
     센다. 적용 직전의 계획은 그 흉내를 안 돌리므로, 더한 뒤에 세면 미리 본 지문과 늘 다르다."""
     mark = rename.fingerprint(plan)
     if not plan.errors:
-        plan.warnings.extend(rename.residual(db, plan, large_ref=large_ref))
+        plan.warnings.extend(
+            rename.residual(db, plan, large_ref=large_ref, near=near, everywhere=everywhere)
+        )
     db.rollback()
     return _rename_out(plan, applied=False, mark=mark)
 
@@ -2923,6 +2943,21 @@ def run_rename_job(
                 "않았으니 다시 계획을 보고 적용하세요.",
             )
 
+    target = str(params.get("target") or "property")
+    if target in rename_wide.TARGETS:
+        result = _rename_wide(
+            db,
+            user,
+            target,
+            str(params.get("slug") or ""),
+            str(params.get("key") or ""),
+            payload,
+            inline=False,
+            before_apply=guard,
+            progress=progress,
+            job_id=job_id,
+        )
+        return result.model_dump(mode="json")
     result = _rename_property(
         db,
         user,
@@ -2943,7 +2978,9 @@ def _move_out(
     applied: bool,
     snapshot_id: uuid.UUID | None = None,
     done: dict[str, int] | None = None,
+    mark: str | None = None,
 ) -> MoveOut:
+    """`mark` — 미리 보기의 지문(「옮긴 뒤 깨지는 뷰 · 지표」 흉내를 더하기 전에 센 것)."""
     return MoveOut(
         source=plan.source,
         target=plan.target,
@@ -2960,7 +2997,7 @@ def _move_out(
         snapshot_id=snapshot_id,
         moved=(done or {}).get("moved", 0),
         merged=(done or {}).get("merged", 0),
-        fingerprint=move.fingerprint(plan),
+        fingerprint=mark if mark is not None else move.fingerprint(plan),
     )
 
 
@@ -2980,6 +3017,11 @@ def _move_type(
     path = f"/api/ontology/types/{slug}/move"
     if inline and _too_big_to_plan(db, source):
         raise _plan_as_job(106, path, rename.PLAN_INLINE_OBJECTS)
+    if payload.apply:
+        # **계획을 세우기 전에** 두 타입을 혼자 쓰기로 잡는다(`objects.keylock`) — 계획이
+        # 본 「겹치는 식별자 · 유일 값 없음」 과 옮기기 사이에 대상에 같은 값이 들어오거나
+        # 원 타입의 식별자가 바뀌지 않게.
+        keylock.hold_types(db, [source, target])
     plan = move.plan(
         db,
         source,
@@ -2990,8 +3032,14 @@ def _move_type(
         skip_job=job_id,
     )
     if not payload.apply or plan.errors:
+        # 지문은 흉내(`move.residual`)를 더하기 **전에** 센다 — 적용 직전의 계획은 흉내를 안
+        # 돌리므로, 더한 뒤에 세면 미리 본 지문과 늘 다르다(키 변경의 `_rename_preview` 와
+        # 같다).
+        mark = move.fingerprint(plan)
+        if not plan.errors:
+            plan.warnings.extend(move.residual(db, plan))
         db.rollback()
-        return _move_out(plan, applied=False)
+        return _move_out(plan, applied=False, mark=mark)
     if inline and plan.objects > move.INLINE_OBJECTS:
         raise Conflict(
             code("ONTOLOGY", 106),
@@ -3157,6 +3205,364 @@ def rename_type_slug(
     return _rename_out(plan, applied=True, snapshot_id=snapshot.id)
 
 
+# --- 이름 바꾸기 넓히기(ADR 0108) -------------------------------------------------
+
+#: 갈래마다 주소 · 감사 기록 · 화면 말.
+_WIDE = {
+    "relation": (
+        "/api/ontology/relation-types/{slug}/rename",
+        "ontology.relation.rename",
+        "관계 종류 slug 변경",
+    ),
+    "interface": (
+        "/api/ontology/interfaces/{slug}/rename",
+        "ontology.interface.rename",
+        "인터페이스 slug 변경",
+    ),
+    "interface_property": (
+        "/api/ontology/interfaces/{slug}/properties/{key}/rename-key",
+        "ontology.interface_property.rename",
+        "공통 속성 키 변경",
+    ),
+    "relation_property": (
+        "/api/ontology/relation-types/{slug}/properties/{key}/rename-key",
+        "ontology.relation_property.rename",
+        "관계 속성 키 변경",
+    ),
+}
+
+
+def _relation_property(db: Session, slug: str, key: str) -> PropertyDef:
+    kind = _relation_type(db, slug)
+    row = db.scalar(
+        select(PropertyDef).where(
+            PropertyDef.owner_kind == "relation",
+            PropertyDef.owner_id == kind.id,
+            PropertyDef.key == key,
+        )
+    )
+    if row is None:
+        raise NotFound(code("ONTOLOGY", 118), f"관계 속성을 찾을 수 없습니다: {slug}.{key}")
+    return row
+
+
+def _consumer_lines(db: Session) -> list[str]:
+    """코어를 읽을 수 있는 토큰 — 공개 관계 종류 · 인터페이스의 경고가 싣는다."""
+    from app.modules.coreapi import services as core_services
+
+    return [
+        f"{one.name} ({one.last_used_at:%Y-%m-%d} 최종 사용)"
+        if one.last_used_at
+        else f"{one.name} (미사용)"
+        for one in core_services.consumers(db)
+    ]
+
+
+def _check_wide_request(db: Session, target: str, slug: str, key: str, to: str) -> str:
+    """주소의 정의가 있는가 · 새 이름의 모양 — 검사를 마친 새 이름."""
+    if target == "relation":
+        _relation_type(db, slug)
+        new = require_slug(to, what="관계 종류 slug")
+        _same_name(slug, new)
+    elif target == "interface":
+        _interface(db, slug)
+        new = require_slug(to, what="인터페이스 slug")
+        _same_name(slug, new)
+        _refuse_reserved(new, what="인터페이스")
+    elif target == "interface_property":
+        _interface_property(db, slug, key)
+        new = require_new_key(to)
+        _same_name(key, new)
+    else:
+        _relation_property(db, slug, key)
+        new = require_key(to)
+        _same_name(key, new)
+    return new
+
+
+def _rename_wide(
+    db: Session,
+    user: User,
+    target: str,
+    slug: str,
+    key: str,
+    payload: RenameRequest,
+    *,
+    inline: bool = True,
+    before_apply: Callable[[rename.Plan], None] | None = None,
+    progress: rename.Progress = None,
+    job_id: uuid.UUID | None = None,
+) -> RenameOut:
+    """관계 종류 · 인터페이스 slug, 공통 속성 · 관계 칸 키 바꾸기(ADR 0108) — 계획 → 적용.
+    화면 · MCP · 작업(`ontology_rename`, `target`)이 같은 함수를 부른다."""
+    template, action, what = _WIDE[target]
+    path = template.format(slug=slug, key=key)
+    to = _check_wide_request(db, target, slug, key, payload.to)
+    consumers = _consumer_lines(db)
+    near: set[str] | None
+    pairs: list[tuple[ObjectType, PropertyDef]] = []
+    ref_key = False  # 공통 참조 칸 — 큰 설치에서는 흉내가 참조 색인을 통째로 다시 세운다
+    if target in ("relation", "relation_property"):
+        kind = _relation_type(db, slug)
+        if target == "relation":
+            plan = rename_wide.plan_relation(
+                db, kind, to, consumers=consumers, skip_job=job_id
+            )
+        else:
+            plan = rename_wide.plan_relation_property(
+                db,
+                kind,
+                _relation_property(db, slug, key),
+                to,
+                consumers=consumers,
+                skip_job=job_id,
+            )
+        near = rename_wide.relation_near(kind)
+        target_table, target_id = "relation_types", kind.id
+    else:
+        iface = _interface(db, slug)
+        if target == "interface":
+            plan = rename_wide.plan_interface(
+                db, iface, to, consumers=consumers, skip_job=job_id
+            )
+        else:
+            owners = rename_wide.implementing_types(db, iface)
+            if inline and any(_too_big_to_plan(db, one) for one in owners):
+                raise _plan_as_job(105, path, rename.PLAN_INLINE_OBJECTS)
+            shared = _interface_property(db, slug, key)
+            ref_key = shared.data_type == "object_ref"
+            plan, pairs = rename_wide.plan_interface_property(
+                db, iface, shared, to, consumers=consumers, skip_job=job_id
+            )
+        near = {iface.slug}
+        target_table, target_id = "object_interfaces", iface.id
+    if not payload.apply or plan.errors:
+        large = ref_key and plan.objects > rename.INLINE_OBJECTS
+        return _rename_preview(db, plan, large_ref=large, near=near, everywhere=near is None)
+    if inline and plan.objects > rename.INLINE_OBJECTS:
+        moved = "관계" if target.startswith("relation") else "값이 있는 객체"
+        raise Conflict(
+            code("ONTOLOGY", 105),
+            f"{moved}이(가) {rename.INLINE_OBJECTS:,}건을 넘습니다 — {what}을(를) 작업으로 "
+            f"돌립니다(POST {path}/job). 계획을 본 뒤 적용합니다.",
+            details={"limit": rename.INLINE_OBJECTS, "job_path": f"{path}/job"},
+        )
+    if inline:
+        planview.require_fingerprint(payload.expected_fingerprint, rename.fingerprint(plan))
+    if before_apply is not None:
+        before_apply(plan)
+    if plan.core and not payload.accept_core:
+        raise Conflict(
+            code("ONTOLOGY", 46),
+            f"{plan.label}은(는) 외부에 공개된 것이라 {what} 전에 확인이 필요합니다 — 조회 "
+            f"가능한 토큰 {len(consumers)}개. 수신 시스템에 통보한 뒤 다시 실행하십시오.",
+            details={"core_consumers": consumers},
+        )
+    old = key if target.endswith("_property") else slug
+    label = f"{slug}.{old}" if target.endswith("_property") else slug
+    snapshot = _snapshot(db, user, reason=f"{what} 직전: {label}")
+    rename.apply_edits(db, plan)
+    now = datetime.now(UTC)
+    if target == "relation":
+        # 정의의 slug 가 먼저 DB 에 있어야 한다 — 선의 트리거가 새 slug 로 종류를 읽는다.
+        rename_wide.relation_side_tables(db, slug, to, total=plan.objects, progress=progress)
+    elif target == "relation_property":
+        rename_wide.move_edge_values(db, slug, old, to, total=plan.objects, progress=progress)
+    elif target == "interface":
+        rename_wide.interface_side_tables(db, slug, to)
+    else:
+        for owner, _ in pairs:
+            rename.move_values(db, owner, old, to, total=plan.objects, progress=progress)
+            owner.updated_at = now
+            # **이력이 이 기록을 읽는다**(`objects/history.py`) — 타입마다 남겨, 구현 타입의
+            # 그 전 값 기록이 새 키로 읽힌다.
+            record_audit(
+                db,
+                action="ontology.property.rename",
+                actor=user,
+                target_table="object_types",
+                target_id=owner.id,
+                target_label=f"{owner.slug}.{old}",
+                changes={"from": old, "to": to, "interface": slug},
+            )
+    if target in ("relation", "relation_property"):
+        kind.updated_at = now
+    else:
+        iface.updated_at = now
+    changes: dict[str, Any] = {"from": old, "to": to}
+    if plan.objects:
+        changes["objects"] = plan.objects
+    record_audit(
+        db,
+        action=action,
+        actor=user,
+        target_table=target_table,
+        target_id=target_id,
+        target_label=label,
+        changes=changes,
+    )
+    db.commit()
+    return _rename_out(plan, applied=True, snapshot_id=snapshot.id)
+
+
+def _rename_wide_job(
+    db: Session, user: User, target: str, slug: str, key: str, payload: RenameRequest
+) -> JobOut:
+    _check_wide_request(db, target, slug, key, payload.to)
+    job = job_services.enqueue(
+        db,
+        kind="ontology_rename",
+        params={
+            "target": target,
+            "slug": slug,
+            "key": key,
+            "request": payload.model_dump(
+                mode="json", exclude={"apply", "expected_fingerprint"}
+            ),
+            "needs_scope": "ontology:write",
+        },
+        user=user,
+        workspace_id=None,
+        input_file=None,
+    )
+    db.commit()
+    db.refresh(job)
+    return jobs_routes._out(db, job)
+
+
+_WIDE_DOC = """
+
+`apply=false`(기본)면 계획(`places` · `warnings` · `errors`), 적용 직전 정의를 스냅샷으로
+남긴다. 옮길 것(선 · 값이 있는 객체)이 2만을 넘으면 ONTOLOGY-105 — 같은 주소의 `/job` 으로
+작업을 만든다. 외부에 공개된 것이면 `accept_core`(ONTOLOGY-46), 미리 본 계획의 `fingerprint`
+를 `expected_fingerprint` 로 보내면 그 사이 달라졌을 때 바꾸지 않는다(ONTOLOGY-114)."""
+
+
+@router.post("/relation-types/{slug}/rename", response_model=RenameOut)
+def rename_relation_slug(
+    slug: str,
+    payload: RenameRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> RenameOut:
+    return _rename_wide(db, user, "relation", slug, "", payload)
+
+
+rename_relation_slug.__doc__ = (
+    "**관계 종류 slug 변경**(ADR 0108) — 정의 · 관계 · 해제된 관계의 기록 · 제안된 관계 · "
+    "원 표와 맺은 관계 · 그래프 계산의 결과 · 주소의 걸음(`out.<slug>` · `in.<slug>`) · "
+    "트리 설정 · 데이터 소스의 관계 대응을 한 번에 바꾼다. 관계의 `updated_at` 은 그대로다."
+    + _WIDE_DOC
+)
+
+
+@router.post("/relation-types/{slug}/rename/job", response_model=JobOut, status_code=202)
+def rename_relation_slug_job(
+    slug: str,
+    payload: RenameRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> JobOut:
+    """관계 종류 slug 변경을 **작업으로** — 계획 작업을 만든다(`POST /api/jobs/{id}/apply`)."""
+    return _rename_wide_job(db, user, "relation", slug, "", payload)
+
+
+@router.post("/interfaces/{slug}/rename", response_model=RenameOut)
+def rename_interface_slug(
+    slug: str,
+    payload: RenameRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> RenameOut:
+    return _rename_wide(db, user, "interface", slug, "", payload)
+
+
+rename_interface_slug.__doc__ = (
+    "**인터페이스 slug 변경**(ADR 0108) — 정의 · 구현 타입의 인터페이스 목록 · 이어받는 "
+    "인터페이스 · 그것을 가리키는 참조 칸 · 관계 종류의 끝 · 주소 · 웹훅 · 못 찾은 말을 한 "
+    "번에 바꾼다. 객체는 그대로다." + _WIDE_DOC
+)
+
+
+@router.post("/interfaces/{slug}/rename/job", response_model=JobOut, status_code=202)
+def rename_interface_slug_job(
+    slug: str,
+    payload: RenameRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> JobOut:
+    """인터페이스 slug 변경을 **작업으로**."""
+    return _rename_wide_job(db, user, "interface", slug, "", payload)
+
+
+@router.post("/interfaces/{slug}/properties/{key}/rename-key", response_model=RenameOut)
+def rename_interface_property_key(
+    slug: str,
+    key: str,
+    payload: RenameRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> RenameOut:
+    return _rename_wide(db, user, "interface_property", slug, key, payload)
+
+
+rename_interface_property_key.__doc__ = (
+    "**공통 속성 키 변경**(ADR 0108) — 인터페이스의 정의와 구현 타입 **전부**의 정의 · 객체 "
+    "값 · 타입 설정 · 데이터 소스 칸 대응 · 주소를 한 번에 바꾼다. 구현 타입 하나라도 막히면 "
+    "막는다(같은 키를 다른 인터페이스도 정함, 이미 있는 키 · 남은 저장값 …)." + _WIDE_DOC
+)
+
+
+@router.post(
+    "/interfaces/{slug}/properties/{key}/rename-key/job",
+    response_model=JobOut,
+    status_code=202,
+)
+def rename_interface_property_key_job(
+    slug: str,
+    key: str,
+    payload: RenameRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> JobOut:
+    """공통 속성 키 변경을 **작업으로**."""
+    return _rename_wide_job(db, user, "interface_property", slug, key, payload)
+
+
+@router.post("/relation-types/{slug}/properties/{key}/rename-key", response_model=RenameOut)
+def rename_relation_property_key(
+    slug: str,
+    key: str,
+    payload: RenameRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> RenameOut:
+    return _rename_wide(db, user, "relation_property", slug, key, payload)
+
+
+rename_relation_property_key.__doc__ = (
+    "**관계 속성 키 변경**(ADR 0108) — 정의 · 그 종류의 관계(원 표와 맺은 관계 · 제안 "
+    "포함)마다의 값 · 수량 칸 설정 · 주소의 관계 속성(`out.<slug>~<키>`) · 데이터 소스의 "
+    "관계 대응을 한 번에 바꾼다." + _WIDE_DOC
+)
+
+
+@router.post(
+    "/relation-types/{slug}/properties/{key}/rename-key/job",
+    response_model=JobOut,
+    status_code=202,
+)
+def rename_relation_property_key_job(
+    slug: str,
+    key: str,
+    payload: RenameRequest,
+    user: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> JobOut:
+    """관계 속성 키 변경을 **작업으로**."""
+    return _rename_wide_job(db, user, "relation_property", slug, key, payload)
+
+
 def _promote_out(
     plan: codebook.PromotePlan, *, applied: bool, snapshot_id: uuid.UUID | None
 ) -> PromoteOut:
@@ -3262,7 +3668,9 @@ def _property_deletion(
     def drop() -> None:
         db.execute(delete(PropertyDef).where(PropertyDef.id == row.id))
 
-    found.warnings.extend(retype.breaking(db, drop))
+    # 지우는 칸은 그 타입의 것이다 — 그 타입에서 걸음으로 닿지 않는 뷰 · 지표는 다시 짓지
+    # 않는다(`retype._around`).
+    found.warnings.extend(retype.breaking(db, drop, near={owner.slug}))
     field = f"properties.{row.key}"
     for feed in db.scalars(select(DataSource).where(DataSource.type_id == owner.id)):
         columns = (feed.mapping or {}).get("columns") or []
@@ -3602,12 +4010,13 @@ def ontology_schema(
 
 @router.get("/nav", response_model=list[NavGroupNode])
 def dynamic_nav(
-    _: User = Depends(current_user), db: Session = Depends(get_db)
+    user: User = Depends(current_user), db: Session = Depends(get_db)
 ) -> list[NavGroupNode]:
     """동적 사이드바. **정적 메뉴를 대체하지 않고 그 아래 합류한다.**
 
     빈 묶음은 내보내지 않는다 — 제목은 「여기 여럿이 있다」 는 신호라서, 하나도
-    없는데 달면 거짓말이 된다.
+    없는데 달면 거짓말이 된다. 그 사람에게 타입 규칙으로 가려진 타입(열람 제한, ADR 0112)은
+    싣지 않는다.
     """
     groups = list(
         db.scalars(
@@ -3624,6 +4033,8 @@ def dynamic_nav(
         )
     )
 
+    limits = viewlimits.limits_of(user)
+    types = [one for one in types if not limits.hides_type(one.id)]
     # 묶음 안에서 **축이 먼저, 기록이 뒤**다(ADR 0011) — 기록은 「기록」 표를 달고 선다.
     types.sort(key=lambda t: t.usage == "log")
     items_of = {

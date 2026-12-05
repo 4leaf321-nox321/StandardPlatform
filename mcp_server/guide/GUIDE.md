@@ -5,7 +5,7 @@
 읽어 준다. 이 파일만 고치면 모두에게 즉시 반영된다(서버 재시작도 필요 없다).
 
 주제 구분자: `<!--@ 주제이름 -->`. 순서는 상관없다. -->
-GUIDE_VERSION: 2026-11-28
+GUIDE_VERSION: 2026-12-05
 
 <!--@ overview -->
 ## 무엇을 하려는가 → 어떤 도구
@@ -16,14 +16,16 @@ GUIDE_VERSION: 2026-11-28
 | 내가 누구고 어느 부서인가 | `whoami` | `object_create` 의 `workspace_slug` 는 여기서 — 짐작하지 않는다 |
 | **이 플랫폼이 무엇을 담나 · 같은 도구의 플랫폼이 여럿** | `whoami` 의 `platform` · `get_guide(topic="platforms")` | 0건은 「이 플랫폼에는 없다」 — 다른 플랫폼에 있을 수 있다 |
 | 이 플랫폼의 자기소개 적기 | `platform_profile` → `platform_profile_update(apply=false)` → 사람 확인 → `apply=true` | **시스템 관리자만.** 로그인 없이 읽힌다 — 비밀을 적지 않는다 |
+| **여러 도구를 엮거나 처음 보는 꼴의 질문** — 「작년 국가별 접수 수」 「모델마다 불량률 추이」 | 먼저 `call_examples(question=<물은 말 그대로>)` | 이 설치에서 사람이 맞다고 확인한 「질문 → 호출」(ADR 0111) — 짜임을 본뜨고 값(이름 · 날짜 · `$ref`)은 이 질문에 맞게. `stale` 이면 본뜨지 않는다. 비면 평소대로. **사람이 답이 맞다고 말하면** `call_example_save(question, calls)` 로 남긴다(시스템 관리자만, 헤맨 호출은 뺀다) |
 | **어느 타입에 있는지 모른다** | `search(q)` | `types[]` 가 타입별 건수. 타입을 알면 `objects_list` · `object_resolve` |
+| **어디를 빼고 찾기** — 「스마트폰 군만 빼고」 | `search(q, exclude_types=[…], exclude_groups=[…])` | 타입 · 인터페이스 · 묶음 slug 는 `ontology_schema` 에서. 모르는 이름은 `[SEARCH-0001]`, 답의 `excluded` 가 뺀 것 |
 | 원천(엑셀 · PPT · PDF · Word)을 정제해 온톨로지로 만들기 전에 | `get_guide(topic="modeling")` | **무엇을 타입 · 속성 · 관계로 만드나** — 판단이 서지 않으면 만들지 않는다 |
 | 타입·속성·관계 종류를 만들거나 고치기 | `ontology_import(apply=false)` → 사람 확인 → `apply=true, expected_fingerprint=<미리 보기의 fingerprint>` | 미리 보기를 건너뛰지 않는다. 그 사이 계획이 바뀌면 ONTOLOGY-0114 — 다시 미리 보고 사람에게 |
 | **정의를 제안하기**(시스템 관리자가 아니다 · 문서에서 뽑은 정의를 관리자가 확인해야 한다) | `ontology_propose(schema, note=, origin_ref=)` → 나중에 `ontology_proposals` | 아무것도 안 바꾼다. 관리자가 검토함에서 계획을 읽고 적용 · 거절한다. `note` 에 근거(어느 문서의 무엇)를 꼭 |
 | **표(엑셀 · CSV)로 기록 타입을 만들고 축에 잇기** | `table_infer(rows)` → 사람 확인 → `table_build` → `ontology_import` → `objects_import` | **시스템 관리자만.** 참조 후보를 스스로 확정하지 않는다 — `one` · `many` · `none` 과 못 찾은 견본을 보인다 |
 | 정의 정리 — 안 쓰는 속성 · 빈 타입 · 따로 있는 같은 속성 찾기 | `ontology_check()` → 줄마다 `next` 의 미리 보기 → 사람 확인 | **시스템 관리자만.** 후보일 뿐 — 목록을 사람에게 보이고 하나씩. 한꺼번에 지우지 않는다 |
 | 정의 지우기(묶음 · 타입 · 인터페이스 · 관계 종류 · 속성) | `ontology_delete(apply=false)` → 사람 확인 → `apply=true` | **시스템 관리자만.** `blocking` 은 우회하지 않는다 — 먼저 할 일을 사람에게. 원천이 잠근 정의(`managed_by`)는 그 원천이 제 것을 치울 때만 `source=<그 이름>` |
-| 속성 키 · 타입 slug 바꾸기(`w` → `weight`, `part2` → `part`) | `ontology_rename(apply=false)` → 사람 확인 → `apply=true, expected_fingerprint=<계획의 fingerprint>` | **시스템 관리자만.** 보이는 이름은 `ontology_import` 의 label — 이것은 주소 · 인자에 박히는 이름이다. `warnings` 의 바깥 자리(키트 · 레시피 · 수신 시스템)를 사람에게 함께 |
+| 키 · slug 바꾸기(`w` → `weight`, `part2` → `part`, 관계 `rel1` · 인터페이스 · 공통 속성 · 관계 속성) | `ontology_rename(apply=false)` → 사람 확인 → `apply=true, expected_fingerprint=<계획의 fingerprint>` | **시스템 관리자만.** 보이는 이름은 `ontology_import` 의 label — 이것은 주소 · 인자에 박히는 이름이다. `warnings` 의 바깥 자리(키트 · 레시피 · 수신 시스템)를 사람에게 함께 |
 | 같은 개념의 두 타입 합치기(`협력사` 300건 → `공급사`) | `ontology_move(apply=false)` → 사람 확인 → `apply=true, expected_fingerprint=<계획의 fingerprint>` | **시스템 관리자만.** 칸 대응(`fields`)과 버림 · 겹치는 객체 병합은 **사람이 정한 것만** |
 | 속성 종류 변경 · 고를 값 이름 변경 · 코드표 승격 | `ontology_retype` · `ontology_rename_option` · `ontology_promote` — 모두 `apply=false` 먼저 | 저장값도 함께 바뀐다. 대체 값은 **사람이 정한 것만** |
 | 정의를 그때로 되돌리기 | `ontology_restore()` → 스냅샷 고르기 → `ontology_restore(id)` → 사람 확인 → `apply=true, expected_fingerprint=<계획의 fingerprint>` | 그 뒤에 새로 만든 정의는 안 지운다 |
@@ -42,6 +44,7 @@ GUIDE_VERSION: 2026-11-28
 | **「나빠지면 알려 줘」** — 경보 걸기 · 이름 · 끄기 | `metric_alert_save(apply=false)` → 사람 확인 → `apply=true` | 미리 보기가 지금 분석을 한 번 돌려 보인다. 인자는 못 고친다 — 새로 걸고 옛 것은 `config_delete(kind="metric_alert")` |
 | **요즘 뭐가 이상한가 · 무엇부터 볼까** | `insights()` → 근거는 `metric_analyze` 로 같은 인자 | 플랫폼이 스스로 훑은 **후보**다 — 「몇 배 · 몇 건」 · q · 잠정을 그대로 옮기고 원인을 단정하지 않는다. 비었다고 「이상 없음」 이 아니다(그 지표의 셀이 든 부서를 다 봐야 보인다). 결론마다 `url`(그 분석 화면)을 함께 |
 | 「그건 확인했어」 · 지금 다시 훑기 · 잡음뿐인 지표 끄기 | `insight_manage(action="dismiss" · "restore" · "scan" · "mute" · "unmute")` | **시스템 관리자.** 모두 되돌릴 수 있다. 사람이 확인했다고 한 결론만 내린다 — 네 판단으로 내리지 않는다 |
+| 「이 지표에 뭐가 새로 서면 알려 줘」 · 알림 그만 | `insight_manage(action="watch" · "unwatch", metric=)` · 켠 것은 `insights(watching=True)` | **사람 자신의** 알림 받기(ADR 0109) — 훑기 한 번에 한 통, 판정 유보는 풀릴 때. 그 지표의 결론이 보이는 사람만 켠다. 사람이 말한 지표만 |
 | 지표 값이 이상하다 · 언제 셌나 · 왜 그대로인가 | `metric_runs(slug)` → (시스템 관리자) `metric_recompute(slug)` | 실패한 계산은 옛 값을 두고 이유를 남긴다. 평소에는 타이머가 바뀐 기간만 센다 — `mode` · `note` |
 | 지표를 **부서 홈**에 올리기 · 내리기 | `metric_home(slug, workspace_slug, split=)` · `remove=true` | **그 부서 관리자만.** 홈은 부서 모두가 보는 자리 — 사용자가 올리자고 한 것만 |
 | 다른 타입의 칸으로 거르거나 세기(「미국 기업이 만든 툴」 · 「모델의 과제의 프로젝트별 건수」) | `object_fields` → 주소를 `conditions`·`group_by` 에 | 두 걸음까지 준다. 주소를 추측하지 않는다 |
@@ -57,6 +60,7 @@ GUIDE_VERSION: 2026-11-28
 | **보고서에 묻기** — 「모델 X 의 강성 해석 보고서」 「지난 분기 CAE 보고서 요지」 | `get_guide(topic="reports")` → `objects_list(<보고서 타입>, q=)` → `object_get` | 목록의 본문은 앞부분뿐. 답에 원문 주소(`url`)를 붙이고, 「원본에서 내려감」 이면 그렇게 말한다 |
 | **비슷한 과거 사례** — 「이 이슈와 비슷한 보고」 「이 부품 · 메커니즘 조합을 다룬 것」 | `objects_similar(type_slug, object_id=)` 또는 `tags={참조 칸: [id]}` | 축 태그가 겹친 것 — 드문 태그가 겹칠수록 위. `shared`(왜 비슷한가)를 함께 말하고, 본문 비교는 `object_get` 으로 읽어서 |
 | 언제 누가 무엇을 바꿨나 — 이 객체 | `object_history` | 되돌리기는 `object_restore(entry_id)` — **시점은 사람이 정한다** |
+| **이 값은 어디서 왔나** — 「이 개발사 값의 출처」 「근거 문서 · 쪽」 | `object_get(evidence=True)` · 기록마다는 `object_history` 의 `evidence` | 칸마다 그 칸을 마지막으로 바꾼 줄의 근거(파일 · 시트 · 행 · 쪽 · 인용 · 확신도, ADR 0110). 값을 옮길 때 근거를 함께 말한다. `evidence` 가 null 이면 **근거 없이 바뀐 값**(화면 · MCP 로 수정) — 사유는 `object_history` 의 `reason` |
 | 어제 무슨 일이 있었나 — 전체 | `audit_recent` | **부서 관리자 이상.** 시간 · 사람으로는 못 거른다 — 최근 것부터 받아 본다 |
 | 계층(트리)을 한 단계씩 | `object_tree(parent=)` | **깊이 전부**는 `objects_list(conditions=[{"field": "id", "op": "under", "value": <id>}])` — 그 객체와 그 아래 전부 |
 | **그 날짜의 구성** — 「3월 기준 BOM」 「예전에 들어 있던 부품」 「다음 달부터 바뀌는 것」 | 트리 · 목록 · 통계 · 롤업 · 그래프 · 길 도구의 `as_of="YYYY-MM-DD"` · `object_get(all_periods=True)` | **기본은 오늘**이라 유효 기간이 지난 선은 안 보인다 — 「없다」 로 답하기 전에 그때의 날짜로 다시 묻는다. 답에 「○월 ○일 기준」 을 붙인다(`relations` 주제) |
@@ -136,6 +140,12 @@ GUIDE_VERSION: 2026-11-28
   타입인지(`empty_type`), 부서 밖이라 안 보이는지(`not_visible`), 조건이 좁은지
   (`filters`) 거기 적혀 있다. 읽기 전에 「없습니다」 라고 답하지 않는다. 큰 타입은 가벼운 진단
   (`mode: "light"` — 어느 조건 때문인지는 세지 않았다)이 온다 — 필요하면 `diagnose="full"`(ADR 0081).
+- **열람 제한은 사람과 같다**(ADR 0112). 설치가 정한 부서만 보는 타입 · 객체 · 칸이 있다 — 토큰 주인이
+  못 보는 것은 AI 에게도 없다. 객체에 `hidden_properties` 가 오면 **그 칸은 비어 있는 것이 아니라 못 보는
+  것**이다 — 「값이 없다」 고 답하지 말고 「볼 수 없는 칸(열람 제한)」 이라고 말한다. 그 칸으로 거르거나
+  묶으면 `[APP-OBJECTS-0172]`, 그 칸에 값을 보내면 `[APP-OBJECTS-0173]`, 가려진 타입에 추가하면
+  `[APP-OBJECTS-0171]` — 다른 칸 · 다른 길로 돌아가 같은 값을 알아내지 않는다(지표 · 내보내기 · 이력도
+  같은 칸을 뺀다). 무엇이 가려졌는지는 `GET /api/ontology/view-restrictions` 의 `applies_to_me` 가 말한다.
 - **자료 범위(`scope`)를 함께 말한다**(ADR 0083). 목록 · 통계 · 전수 집계 · 지표 · 분석의 응답에
   `scope` 가 온다 — 그 타입(지표면 분자 · 분모의 원천 타입)에 설치가 적어 둔 범위(「국내」 · 「해외」 ·
   「plm」 같은 말). 값이 있으면 「국내 자료 기준」 처럼 붙이고, **`mixed` 면 범위가 섞였다**(`scope_mix` —
@@ -404,9 +414,14 @@ CAE · 제품 개발의 「무엇에서 만들어졌나」(도면 → 메시 →
 
 AI 가 처음 만든 키(`w`) · slug(`part2`)가 굳으면 화면 주소 · MCP 인자 · 내보내기 · SPARQL 에 그대로
 남는다. **보이는 이름(label)** 만 바꾸려면 `ontology_import` 로 label 을 고친다 — 이 도구는 키 · slug
-자체다(ADR 0093). 시스템 관리자만.
+자체다(ADR 0093 · 0108). 시스템 관리자만.
 
-- `kind="property"`(`key` 필수) · `kind="type"`. 기본(`apply=false`)은 계획이다:
+- `kind` — `property`(타입의 속성 키, `key` 필수) · `type`(타입 slug) · `relation`(관계 종류 slug) ·
+  `interface`(인터페이스 slug) · `interface_property`(인터페이스 `slug` 의 공통 속성 키, `key` 필수 —
+  구현 타입 **전부**의 칸 · 값이 함께 바뀐다. 타입 쪽 `property` 로는 막힌다) · `relation_property`
+  (관계 종류 `slug` 의 관계 속성 키, `key` 필수 — 관계마다의 값 · 수량 칸 · 주소의 `~키`). 관계 종류
+  slug 를 바꾸면 관계(`updated_at` 그대로) · 주소의 걸음(`out.<slug>` · `in.<slug>`) · 트리 설정 ·
+  데이터 소스의 관계 대응이 함께 바뀐다. 기본(`apply=false`)은 계획이다:
   - `places` — 바뀌는 자리와 건수: 객체 값, 속성 정의, 타입 화면 설정(열 · 정렬 · 트리 · 롤업 ·
     앞머리 · 개정 칸), 저장된 뷰 · 지표 · 장표 틀의 주소(`ref.vendor.country` · `in.part:vendor` 처럼
     다른 타입을 지나는 것까지), 데이터 소스 칸 대응, 뜻으로 찾기 대상, 그래프 지도; slug 면 참조
@@ -419,12 +434,14 @@ AI 가 처음 만든 키(`w`) · slug(`part2`)가 굳으면 화면 주소 · MCP
     쥔 작업.
 - 계획을 사람에게 보이고(특히 `warnings` 의 바깥 자리) 확인받은 뒤 `apply=true`. 공개 타입이면
   `core_consumers` 를 보이고 `accept_core=true`. 적용 직전 정의는 스냅샷으로 남는다.
-- 값이 있는 객체가 2만 건을 넘는 키 변경은 **작업**이 된다 — `result` 가 계획, 확인 뒤 `job_apply`. 객체가 100만
+- 값이 있는 객체(관계 종류 · 관계 속성은 관계)가 2만을 넘으면 **작업**이 된다 — `result` 가 계획, 확인 뒤 `job_apply`. 객체가 100만
   건을 넘는 타입은 계획도 작업으로 센다. 적용하는 동안(200만 건에 15분쯤) 그 타입의 객체 수정은 기다린다 — 큰 타입이면
   한가한 때인지 사람에게 묻는다.
 - 객체의 바뀐 때(`updated_at`)는 그대로고 계보 선도 낡지 않는다. 이력은 바꾸기 전 기록도 새 키로
   보인다.
-- **적용 뒤에는 새 이름으로 부른다.** 옛 slug 로 부르면 「slug 가 … 로 바뀌었습니다」 가 온다.
+- **적용 뒤에는 새 이름으로 부른다.** 옛 타입 slug 로 부르면 「slug 가 … 로 바뀌었습니다」 가 온다.
+  코어 카탈로그는 바뀐 이름에 옛 이름(`previous_slugs` · `previous_keys`)을 함께 싣고, 코어 구독으로
+  받는 쌍둥이는 같은 것으로 이어 받는다 — 그 밖의 수신 시스템은 사람에게 알린다.
 
 ### 정의 제안 — `ontology_propose(schema, note=, origin_ref=, source=)`
 
@@ -905,6 +922,11 @@ objects_summary("equip", group_by="type")        # 어느 타입이 몇 건
   `key_policy` 가 `required` 인 타입은 `key` 가 있어야 한다.
   **누가 만드나:** 기록 타입(`usage=log`)은 그 부서의 **구성원**이면 넣고, 넣은 사람과 부서
   관리자가 고친다. 축 타입(모델 · 부품 …)은 그 부서의 관리자만. 거절되면 그 말을 사람에게 전한다.
+- **다시 부를 수 있게 `idempotency_key=` 를 단다**(ADR 0107) — 만들 것마다 새로 지은 키(uuid 등).
+  시간이 다 되거나 연결이 끊겨 들어갔는지 모르면 **같은 인자 · 같은 키로** 다시 부른다 — 이미
+  들어갔으면 새로 만들지 않고 처음 것을 돌려준다(24시간). 식별자가 없는 기록 타입은 키 없이 다시
+  부르면 같은 기록이 둘 생긴다. 같은 키로 다른 내용은 `[OBJECTS-0168]`, 그 뒤에 지운 것은
+  `[OBJECTS-0169]` — 새 키로 다시 만든다.
 - `object_update(type_slug, object_id, properties=)` — **보낸 키만** 병합한다.
   값을 비우려면 그 키에 `null`. 통째로 덮지 않는다.
 - 참조 속성(`data_type: object_ref`)에는 상대 객체의 **id** 를 넣는다. id 를 모르면

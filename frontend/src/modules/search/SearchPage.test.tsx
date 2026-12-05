@@ -9,6 +9,12 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const searchApi = vi.hoisted(() => ({ find: vi.fn() }))
 vi.mock('@/modules/search/api', () => ({ searchApi }))
+const ontologyApi = vi.hoisted(() => ({
+  groups: vi.fn(async () => [
+    { id: 'g1', slug: 'mobile', label: '모바일', icon: '', audience: 'all', sort_order: 0 },
+  ]),
+}))
+vi.mock('@/modules/ontology/api', () => ({ ontologyApi }))
 
 const RESULT = {
   q: 'ansys',
@@ -154,6 +160,20 @@ describe('검색', () => {
     searchApi.find.mockResolvedValue({ ...RESULT, total: 120 })
     await open('/search?q=ansys')
     await waitFor(() => expect(screen.getByText(/120건 중 2건/)).toBeInTheDocument())
+  })
+
+  it('「전체」 는 첫 쪽에 얹은 부서 · 계정까지 센다', async () => {
+    // 서버의 `total` 은 쪽을 넘겨 닿는 객체 줄의 수다 — 부서 · 계정은 `projected` 로 따로 온다.
+    // `total` 만 보이면 「계정」 단추 수가 「전체」 보다 커 보였다.
+    searchApi.find.mockResolvedValue({
+      ...RESULT,
+      total: 3,
+      projected: 4,
+      types: [...RESULT.types, { type_slug: 'user', type_label: '계정', icon: 'User', count: 4 }],
+    })
+    await open('/search?q=ansys')
+    expect(await screen.findByRole('button', { name: '전체 7' })).toBeInTheDocument()
+    expect(screen.getByText(/7건 중 2건/)).toBeInTheDocument()
   })
 
   it('기록은 섞지 않고 수로 말하며, 그 타입을 고르면 본다', async () => {
@@ -391,5 +411,78 @@ describe('검색', () => {
     expect(paper).toHaveTextContent('N12 백서 › 3. 결과 › 3.1 모서리 찍힘')
     expect(paper).toHaveAttribute('href', `/o/paper/m2#${encodeURIComponent('3-1-모서리-찍힘')}`)
     expect(screen.getByRole('link', { name: /SR-1/ })).toHaveTextContent('같은 내용 2건 더')
+  })
+})
+
+describe('제외하고 찾기', () => {
+  beforeEach(() => searchApi.find.mockReset())
+
+  it('타입 곁의 「제외」 는 그 타입을 빼고 다시 찾고, 「제외한 것」 에서 제외 해제한다', async () => {
+    searchApi.find.mockImplementation(async (_q: string, options?: { excludeTypes?: string[] }) =>
+      options?.excludeTypes?.includes('vendor')
+        ? {
+            ...RESULT,
+            total: 1,
+            types: [RESULT.types[1]],
+            items: [RESULT.items[1]],
+            excluded: [{ slug: 'vendor', label: '공급사', kind: 'type', types: 1 }],
+          }
+        : RESULT,
+    )
+    await open('/search?q=ansys')
+    await userEvent.click(await screen.findByRole('button', { name: '공급사 제외' }))
+    await waitFor(() =>
+      expect(searchApi.find).toHaveBeenLastCalledWith(
+        'ansys',
+        expect.objectContaining({ excludeTypes: ['vendor'] }),
+      ),
+    )
+    // 뺀 타입은 수 · 줄에서 빠지고, 「뺀 것」 줄에 이름으로 선다.
+    expect(await screen.findByRole('button', { name: '공급사 제외 해제' })).toBeInTheDocument()
+    expect(screen.queryByText('ANSYS Inc.')).not.toBeInTheDocument()
+
+    await userEvent.click(screen.getByRole('button', { name: '공급사 제외 해제' }))
+    // 다 다시 넣으면 전과 같은 요청이다 — 뺀 것을 싣지 않는다.
+    await waitFor(() =>
+      expect(searchApi.find).toHaveBeenLastCalledWith('ansys', {
+        type: null,
+        offset: 0,
+        meaning: true,
+      }),
+    )
+    expect(await screen.findByText('ANSYS Inc.')).toBeInTheDocument()
+  })
+
+  it('사이드바 묶음을 골라 제외하고, 주소에 남은 제외로 다시 찾는다', async () => {
+    searchApi.find.mockResolvedValue({
+      ...RESULT,
+      excluded: [
+        { slug: 'tool', label: '툴', kind: 'type', types: 1 },
+        { slug: 'mobile', label: '모바일', kind: 'group', types: 3 },
+      ],
+    })
+    await open('/search?q=ansys&exclude_types=tool')
+    await waitFor(() =>
+      expect(searchApi.find).toHaveBeenCalledWith(
+        'ansys',
+        expect.objectContaining({ excludeTypes: ['tool'] }),
+      ),
+    )
+    await userEvent.selectOptions(
+      await screen.findByRole('combobox', { name: '사이드바 묶음 제외' }),
+      'mobile',
+    )
+    await waitFor(() =>
+      expect(searchApi.find).toHaveBeenLastCalledWith(
+        'ansys',
+        expect.objectContaining({ excludeTypes: ['tool'], excludeGroups: ['mobile'] }),
+      ),
+    )
+    expect(
+      await screen.findByRole('button', { name: '모바일 (사이드바 묶음) 제외 해제' }),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '툴 제외 해제' })).toBeInTheDocument()
+    // 이미 뺀 묶음은 고를 거리에서 빠진다.
+    expect(screen.queryByRole('combobox', { name: '사이드바 묶음 제외' })).not.toBeInTheDocument()
   })
 })

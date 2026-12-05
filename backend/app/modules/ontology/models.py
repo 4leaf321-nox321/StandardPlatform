@@ -693,3 +693,68 @@ class OntologyProposal(Base):
         nullable=True,
     )
     """적용 직전에 남긴 스냅샷 — 되돌릴 자리."""
+
+
+#: 열람 제한의 종류(ADR 0112) — 타입 전부 · 값이 맞는 객체 · 칸 하나.
+VIEW_RESTRICTION_KINDS = ("type", "row", "field")
+
+
+class ViewRestriction(Base):
+    """**열람 제한**(ADR 0112) — 타입 하나에 붙는 규칙. 정한 부서의 구성원과 시스템 관리자만
+    본다.
+
+        type   그 타입의 객체 전부                  (인사 평가 → 인사팀)
+        row    칸 `key` 의 값이 `values` 인 객체      (보안등급 = 대외비 → 보안팀)
+        field  칸 `key` 의 값                       (부품의 단가 → 구매팀)
+
+    **설치의 것이다** — 정의 내보내기 · 가져오기 · 코어 카탈로그 · 키트에 실리지 않는다. 부서는
+    설치마다 달라서, 정의에 실으면 허브의 규칙이 쌍둥이의 없는 부서를 가리킨다. 판정은
+    `app/shared/viewlimits.py` 한 곳이다.
+    """
+
+    __tablename__ = "view_restrictions"
+    __table_args__ = (
+        CheckConstraint("kind IN ('type', 'row', 'field')", name="kind"),
+        # 타입 규칙은 타입마다 하나, 칸 규칙은 (타입, 칸)마다 하나 — 같은 것이 둘이면 어느 쪽의
+        # 부서가 맞는지 아무도 모른다. 값 규칙은 같은 칸에 여럿(「대외비 → 보안팀」 · 「극비 →
+        # 임원실」).
+        Index(
+            "uq_view_restrictions_type",
+            "type_id",
+            unique=True,
+            postgresql_where=text("kind = 'type'"),
+        ),
+        Index(
+            "uq_view_restrictions_field",
+            "type_id",
+            "key",
+            unique=True,
+            postgresql_where=text("kind = 'field'"),
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    type_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("object_types.id", ondelete="CASCADE"), index=True
+    )
+    kind: Mapped[str] = mapped_column(String(8))
+    key: Mapped[str] = mapped_column(String(48), default="", server_default="")
+    """값 · 칸 규칙의 속성 키. 타입 규칙이면 빈 값."""
+    values: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
+    """값 규칙의 값들 — 글자로 견준다(참/거짓은 `true` · `false`)."""
+    workspace_ids: Mapped[list[str]] = mapped_column(JSONB, default=list, server_default="[]")
+    """볼 수 있는 부서들(id 글자). FK 를 못 건다 — 부서가 지워지면 그 id 는 아무도 안 맞아 더
+    좁아질 뿐이다(화면이 「삭제된 부서」 로 보인다)."""
+    note: Mapped[str] = mapped_column(String(300), default="", server_default="")
+    """왜 가리나 — 「개인정보」 · 「단가는 구매 계약」."""
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )

@@ -109,7 +109,32 @@ export class JobStalledError extends Error {
   }
 }
 
-const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms))
+/** 끊었을 때의 오류 — `fetch` 가 끊길 때 내는 것과 같은 `AbortError`. */
+function abortReason(signal: AbortSignal): unknown {
+  return signal.reason ?? new DOMException('Aborted', 'AbortError')
+}
+
+/** 끊어서 멈춘 것인가 — 화면이 닫혀 기다림을 그만둔 것은 오류로 보이지 않는다. */
+export function isAbortError(error: unknown): boolean {
+  return (error as { name?: unknown } | null)?.name === 'AbortError'
+}
+
+const sleep = (ms: number, signal?: AbortSignal) =>
+  new Promise<void>((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(abortReason(signal))
+      return
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', stop)
+      resolve()
+    }, ms)
+    function stop() {
+      clearTimeout(timer)
+      reject(abortReason(signal as AbortSignal))
+    }
+    signal?.addEventListener('abort', stop, { once: true })
+  })
 
 export interface JobKind {
   name: string
@@ -118,6 +143,31 @@ export interface JobKind {
   two_step: boolean
   /** 파일을 받는 종류면 그 상한(바이트) — 종류마다 다르다(표 파일 100MB · 사진 zip 2GB). */
   max_file_bytes?: number | null
+}
+
+/**
+ * 결과 파일을 **브라우저가 바로** 받는 한 번 쓰는 표(`POST /api/jobs/{id}/download-ticket`) — `url`
+ * 은 접두어까지 붙은 주소이고 Authorization 없이 2분 안에 한 번 받는다(쓴 · 지난 표는 401
+ * JOBS-0034).
+ */
+export interface DownloadTicket {
+  ticket: string
+  url: string
+  expires_at: string
+  expires_in_seconds: number
+}
+
+/**
+ * 그 주소를 브라우저의 다운로드로 넘긴다 — `download` 표시를 단 링크라 화면을 떠나지 않는다(서버가
+ * 거절해도 탭이 오류 글로 바뀌지 않고 다운로드 목록에 실패로 남는다). 이름은 서버의
+ * `Content-Disposition` 이 우선한다.
+ */
+function browserDownload(url: string, filename: string): void {
+  const anchor = document.createElement('a')
+  anchor.href = url
+  anchor.download = filename
+  anchor.rel = 'noopener'
+  anchor.click()
 }
 
 /** 일괄 처리의 한 줄 결과 — `ok` 면 `job_id` 가 새로 선 작업이다. */
@@ -174,16 +224,23 @@ export const jobsApi = {
    *
    * 던지는 것은 하나 — **내리 `giveUpMs` 동안 대기**면 `JobStalledError`(워커가 없다). 부르는
    * 쪽은 이미 오류를 보이는 자리가 있으므로 그 말이 그대로 선다.
+   *
+   * `signal` 을 주면 끊을 때 묻기를 멈추고 `AbortError` 로 던진다(`isAbortError`) — 화면이 닫힌
+   * 뒤에도 1.5초마다 묻던 것을 멈추는 자리다. 작업 자체는 취소하지 않는다(서버에서 계속 돈다).
    */
   waitFor: async (
     id: string,
     onTick?: (job: Job) => void,
     pollMs = POLL_MS,
     giveUpMs = GIVE_UP_MS,
+    signal?: AbortSignal,
   ): Promise<Job> => {
     let queuedSince: number | null = null
     for (;;) {
-      const job = await api.get<Job>(`/jobs/${id}`)
+      if (signal?.aborted) throw abortReason(signal)
+      const job = signal
+        ? await api.get<Job>(`/jobs/${id}`, { signal })
+        : await api.get<Job>(`/jobs/${id}`)
       onTick?.(job)
       if (isTerminal(job)) return job
       // 집혔다가 워커가 죽어 다시 대기로 돌아온 것도 그때부터 다시 잰다.
@@ -193,13 +250,24 @@ export const jobsApi = {
       } else {
         queuedSince = null
       }
-      await sleep(pollMs)
+      await sleep(pollMs, signal)
     }
   },
+  /** 결과 파일을 받는 한 번 쓰는 표 — 볼 수 없거나 결과 파일이 없으면 404(JOBS-0017). */
+  downloadTicket: (id: string) => api.post<DownloadTicket>(`/jobs/${id}/download-ticket`),
   /**
-   * 결과 파일을 받는다 — 내보내기 작업이 끝난 뒤. 파일 이름은 서버가 준 것을 쓴다.
+   * 결과 파일을 받는다 — 내보내기 작업이 끝난 뒤. 파일 이름은 서버가 준 것을 쓴다(`filename` 은
+   * 서버가 이름을 안 줄 때의 것).
+   *
+   * **fetch → blob 으로 받지 않는다.** 그 길은 파일 전부를 탭의 메모리에 올려, 수 GB 의 이관
+   * 꾸러미에서 탭이 죽었다. 표를 받아 브라우저가 그 주소를 바로 받게 한다 — 받는 동안의 진행은
+   * 브라우저의 다운로드 목록에 선다. 표는 누를 때마다 새로 받는다(한 번 쓰고 2분이면 끝나므로
+   * 다시 쓰지 않는다). 표를 못 받으면(404 · 403 …) 그 오류를 던진다 — 부르는 쪽의 오류 자리에 선다.
    */
-  download: (id: string, filename: string) => downloadFile(`/jobs/${id}/download`, filename),
+  download: async (id: string, filename: string): Promise<void> => {
+    const issued = await api.post<DownloadTicket>(`/jobs/${id}/download-ticket`)
+    browserDownload(issued.url, filename)
+  },
   /** 계획의 **모든 줄** — 응답 · 화면은 앞의 500줄(오류 먼저)만 싣는다. */
   rowsCsv: (id: string) => downloadFile(`/jobs/${id}/rows.csv`, `job-${id.slice(0, 8)}-rows.csv`),
   /**

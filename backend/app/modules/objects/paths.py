@@ -390,6 +390,9 @@ class Resolver:
                 return None, []
             if slug not in targets:
                 found = find_scope(db, slug)
+                if found is not None and self.viewer is not None:
+                    # 건너간 타입에서 그 사람에게 가려진 칸(ADR 0112)은 끝 칸으로 못 쓴다.
+                    found = found.for_viewer(self.viewer)
                 one_type = found.object_type if found is not None else None
                 # 원 표를 비추는 타입(부서 · 계정)은 칸 정의가 없다.
                 if one_type is not None and system.is_system(one_type):

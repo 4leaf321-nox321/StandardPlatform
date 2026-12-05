@@ -23,6 +23,10 @@
    원 타입 쪽 객체를 **사용 중지**한다(지우지 않는다 — 이 설치의 기록이 그것을 가리킬 수 있다).
    원 타입은 허브에서 비어 「바뀐 것」 이 없으니, 그대로 두면 같은 객체가 두 타입에 산다
    (`_moved`).
+5. **허브가 이름을 바꿨으면**(타입 slug · 칸 키 · 관계 종류 slug, ADR 0108) 카탈로그 · 정의의
+   옛 이름으로 **같은 것으로 이어 받는다** — 소스의 엔터티 · 칸 대응 · 선의 종류를 새 이름으로
+   돌리고, 이 설치의 이름은 그대로 둔다(`Names`). 예전에는 옛 것을 수신 중지하고 새 것을 새로
+   세워 처음부터 다시 받았다.
 
 ## 건드리지 않는 것
 
@@ -36,6 +40,8 @@
 from __future__ import annotations
 
 import copy
+import json
+import re
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -63,7 +69,7 @@ from app.modules.datasources.schemas import (
 from app.modules.objects import aliases
 from app.modules.objects.models import ObjectAlias, ObjectInstance
 from app.modules.ontology import importer, managed
-from app.modules.ontology.models import ObjectInterface, ObjectType, RelationType
+from app.modules.ontology.models import ObjectInterface, ObjectType, PropertyDef, RelationType
 from app.modules.ontology.services import RESERVED_PROPERTY_KEYS
 from app.shared import audit, singleton
 from app.shared.errors import AppError, Conflict, NotFound, code
@@ -156,6 +162,475 @@ def _definitions(
         groups=groups,
         known=known,
     )
+
+
+# --- 옛 이름 따라가기(ADR 0108) ---------------------------------------------------
+
+
+_SECTIONS = ("types", "interfaces", "kinds")
+
+
+@dataclass
+class Names:
+    """**이 설치의 이름 → 허브의 지금 이름** — 허브가 이름을 바꾼 것만(`state["names"]`).
+
+    허브가 공개 타입의 slug · 칸 키 · 관계 종류 slug 를 바꾸면(ADR 0093 · 0108) 카탈로그 ·
+    정의에서 옛 이름이 사라지고 새 이름이 처음 보는 것으로 선다. 예전에는 그것을 그대로 읽어 옛
+    타입을 「공개 해제 → 수신 중지」 하고 새 타입을 「늘어나는 정의」 로 더해 처음부터 다시
+    받았다 — 같은 객체가 이 설치의 두 타입에 살았다(v0.4.104 부터). 이제 허브가 함께 싣는 옛
+    이름(`previous_slugs` · `previous_keys` · 정의 창구의 `previous`)으로 **같은 것으로 이어
+    받는다**(`follow_names` · `_follow_sources`).
+
+    **이 설치의 이름은 바꾸지 않는다** — 이 설치의 이름은 이 설치의 것이다(뷰 · 지표 ·
+    스크립트 · 다른 소스가 그 이름을 쥔다). 그래서 둘 사이의 대응을 구독이 기억하고, 허브의
+    정의는 받기 전에 이 설치의 이름으로 옮기고(`localize`), 선의 종류 · 도착 타입은 받을 때
+    옮긴다(소스의 `options.hub_names`). 행의 칸은 칸 대응(`source` 가 허브의 키)이 옮긴다.
+
+    열쇠를 이 설치의 이름으로 둔 까닭: 구독은 이 설치의 이름을 안 바꾸므로 허브가 몇 번을
+    바꿔도 값만 고치면 된다(칸 키는 주인의 이 설치 slug 아래)."""
+
+    types: dict[str, str] = field(default_factory=dict)
+    interfaces: dict[str, str] = field(default_factory=dict)
+    kinds: dict[str, str] = field(default_factory=dict)
+    keys: dict[str, dict[str, str]] = field(default_factory=dict)
+    """이 설치의 타입 · 인터페이스 slug → (이 설치의 칸 키 → 허브의 지금 키)."""
+
+    @classmethod
+    def of(cls, state: dict[str, Any] | None) -> Names:
+        raw = (state or {}).get("names")
+        raw = raw if isinstance(raw, dict) else {}
+
+        def flat(found: Any) -> dict[str, str]:
+            if not isinstance(found, dict):
+                return {}
+            return {str(k): str(v) for k, v in found.items()}
+
+        found = raw.get("keys")
+        keys: dict[str, Any] = found if isinstance(found, dict) else {}
+        return cls(
+            types=flat(raw.get("types")),
+            interfaces=flat(raw.get("interfaces")),
+            kinds=flat(raw.get("kinds")),
+            keys={str(owner): flat(found) for owner, found in keys.items()},
+        )
+
+    def dump(self) -> dict[str, Any]:
+        out: dict[str, Any] = {
+            section: dict(sorted(self.section(section).items()))
+            for section in _SECTIONS
+            if self.section(section)
+        }
+        keys = {
+            owner: dict(sorted(found.items())) for owner, found in self.keys.items() if found
+        }
+        if keys:
+            out["keys"] = dict(sorted(keys.items()))
+        return out
+
+    def section(self, section: str) -> dict[str, str]:
+        return {"types": self.types, "interfaces": self.interfaces, "kinds": self.kinds}[
+            section
+        ]
+
+    def hub(self, section: str, local: str) -> str:
+        return self.section(section).get(local, local)
+
+    def local(self, section: str, hub: str) -> str | None:
+        """허브 이름 → 이 설치의 이름. 이 설치의 같은 이름이 허브의 **다른 것**을 받고 있으면
+        None — 허브가 바꾼 옛 이름을 새것에 다시 쓴 경우다(ADR 0093 §4). 그것을 이 설치의 같은
+        이름에 넣으면 둘이 한 정의에 섞인다."""
+        return _back(self.section(section), hub)
+
+    def end(self, slug: str) -> str | None:
+        """참조 칸의 대상 · 관계 종류의 끝 · 구현 인터페이스 — 타입이거나 인터페이스다."""
+        for section in ("types", "interfaces"):
+            for local, now in self.section(section).items():
+                if now == slug:
+                    return local
+        return None if slug in self.types or slug in self.interfaces else slug
+
+    def hub_key(self, owner: str, key: str) -> str:
+        return self.keys.get(owner, {}).get(key, key)
+
+    def local_key(self, owner: str, key: str) -> str | None:
+        return _back(self.keys.get(owner, {}), key)
+
+    def put(self, section: str, local: str, hub: str) -> None:
+        found = self.section(section)
+        if local == hub:
+            found.pop(local, None)
+        else:
+            found[local] = hub
+
+    def put_key(self, owner: str, local: str, hub: str) -> None:
+        found = self.keys.setdefault(owner, {})
+        if local == hub:
+            found.pop(local, None)
+        else:
+            found[local] = hub
+        if not found:
+            self.keys.pop(owner, None)
+
+    def words(self) -> set[str]:
+        """허브에서 이름이 바뀐 것의 지금 이름들 — 허브의 화면 설정이 이것을 쓰면 이 설치에서는
+        못 읽는다(`localize`)."""
+        out = {hub for section in _SECTIONS for hub in self.section(section).values()}
+        for found in self.keys.values():
+            out |= set(found.values())
+        return out
+
+    def for_edges(self) -> dict[str, dict[str, str]]:
+        """선을 받을 때 옮길 것(허브 이름 → 이 설치의 이름) — 소스의 `options.hub_names`."""
+        out = {
+            name: {hub: local for local, hub in self.section(section).items()}
+            for name, section in (("kinds", "kinds"), ("types", "types"))
+            if self.section(section)
+        }
+        return dict(sorted(out.items()))
+
+
+def _back(found: dict[str, str], hub: str) -> str | None:
+    for local, now in found.items():
+        if now == hub:
+            return local
+    return None if hub in found else hub
+
+
+def follow(
+    tracked: set[str], current: set[str], previous: dict[str, list[str]]
+) -> tuple[dict[str, str], list[str]]:
+    """받던 허브 이름 → 허브의 새 이름(바뀐 것만)과, 엇갈려 따라가지 못한 받던 이름.
+
+    - 받던 이름이 허브에서 사라졌고 **한** 새 이름의 옛 이름에 있으면 그리로 간다.
+    - 받던 이름이 아직 허브에 있으면 따라가지 않는다 — 같은 이름을 다른 것이 다시 쓸 수 있다
+      (ADR 0093 §4). 다만 받던 다른 것이 그 이름으로 왔으면(서로 바꾸기: `a→c` 다음 `b→a`)
+      이것도 바뀐 것이라 제 새 이름을 찾는다.
+    - 옛 이름이 둘 이상의 새 이름에 있거나(다시 쓴 이름을 또 바꿈) 둘이 한 새 이름으로 오면
+      어느 것인지 몰라 **따라가지 않는다** — 짐작으로 잇지 않는다(그것은 예전처럼 새것으로
+      읽힌다)."""
+    heirs: dict[str, set[str]] = {}
+    for new, olds in previous.items():
+        for old in olds:
+            if old != new:
+                heirs.setdefault(old, set()).add(new)
+    frozen: set[str] = set()
+    unsure: set[str] = set()
+
+    def single(name: str) -> str | None:
+        found = heirs.get(name) or set()
+        if len(found) > 1:
+            unsure.add(name)
+        return next(iter(found)) if len(found) == 1 else None
+
+    while True:
+        moved: dict[str, str] = {}
+        for name in sorted(tracked - frozen - current):
+            if (to := single(name)) is not None:
+                moved[name] = to
+        grew = True
+        while grew:
+            grew = False
+            taken = set(moved.values())
+            for name in sorted(((tracked - frozen) & current & taken) - set(moved)):
+                if (to := single(name)) is not None:
+                    moved[name] = to
+                    grew = True
+        staying = tracked - set(moved)
+        landed = list(moved.values())
+        clash = {name for name, to in moved.items() if landed.count(to) > 1 or to in staying}
+        if not clash:
+            return moved, sorted(unsure)
+        frozen |= clash
+        unsure |= clash
+
+
+@dataclass
+class HubNames:
+    """허브가 함께 실은 지금 이름과 옛 이름 — 카탈로그와 정의 창구를 합친 것."""
+
+    current: dict[str, set[str]] = field(
+        default_factory=lambda: {section: set() for section in _SECTIONS}
+    )
+    previous: dict[str, dict[str, list[str]]] = field(
+        default_factory=lambda: {section: {} for section in _SECTIONS}
+    )
+    keys: dict[str, set[str]] = field(default_factory=dict)
+    """허브의 타입 · 인터페이스 slug → 지금 칸 키."""
+    previous_keys: dict[str, dict[str, list[str]]] = field(default_factory=dict)
+
+    def any(self) -> bool:
+        return any(self.previous[section] for section in _SECTIONS) or any(
+            self.previous_keys.values()
+        )
+
+
+def _strs(raw: Any) -> list[str]:
+    return [str(one) for one in raw] if isinstance(raw, list) else []
+
+
+def hub_names(catalog: dict[str, Any], definitions: dict[str, Any] | None) -> HubNames:
+    """카탈로그(타입 · 칸 · 관계 종류)와 정의 창구(인터페이스 · 공통 속성까지)의 이름들."""
+    out = HubNames()
+    for one in catalog.get("types") or []:
+        if not isinstance(one, dict):
+            continue
+        slug = str(one.get("slug"))
+        out.current["types"].add(slug)
+        if was := _strs(one.get("previous_slugs")):
+            out.previous["types"][slug] = was
+        keys = out.keys.setdefault(slug, set())
+        for prop in one.get("properties") or []:
+            key = str(prop.get("key"))
+            keys.add(key)
+            if was := _strs(prop.get("previous_keys")):
+                out.previous_keys.setdefault(slug, {})[key] = was
+        for kind in one.get("relation_kinds") or []:
+            name = str(kind.get("slug"))
+            out.current["kinds"].add(name)
+            if was := _strs(kind.get("previous_slugs")):
+                out.previous["kinds"][name] = was
+    ontology = (definitions or {}).get("ontology") or {}
+    for part, section in (("types", "types"), ("interfaces", "interfaces")):
+        for one in ontology.get(part) or []:
+            slug = str(one.get("slug"))
+            out.current[section].add(slug)
+            out.keys.setdefault(slug, set()).update(
+                str(prop.get("key")) for prop in one.get("properties") or []
+            )
+    out.current["kinds"].update(
+        str(one.get("slug")) for one in ontology.get("relation_types") or []
+    )
+    said = (definitions or {}).get("previous") or {}
+    for part, section in (
+        ("types", "types"),
+        ("interfaces", "interfaces"),
+        ("relation_types", "kinds"),
+    ):
+        for slug, was in (said.get(part) or {}).items():
+            if _strs(was):
+                out.previous[section][str(slug)] = _strs(was)
+    for name, was in (said.get("properties") or {}).items():
+        owner, _, key = str(name).rpartition(".")
+        if owner and _strs(was):
+            out.previous_keys.setdefault(owner, {})[key] = _strs(was)
+    return out
+
+
+_LABELS = {"types": "타입", "interfaces": "인터페이스", "kinds": "관계 종류"}
+#: 허브가 이름을 바꿨는데 어느 것으로 이어 받을지 정하지 못했다(`follow`).
+_UNSURE = (
+    "허브에서 이름이 바뀌었지만 어느 것으로 이어 받을지 정하지 못해 따라가지 않습니다 — 옛 "
+    "이름을 쓴 것이 둘 이상이거나 새 이름을 이 설치의 다른 것이 이미 받고 있습니다. 허브와 이 "
+    "설치의 정의 · 소스를 확인하세요."
+)
+
+
+def follow_names(db: Session, source_name: str, hub: HubNames, names: Names) -> list[str]:
+    """이 구독이 받아 둔 정의(관리 이름이 구독의 것)의 허브 이름을 허브의 새 이름으로 — 알림
+    줄을 돌려준다.
+
+    허브의 정의가 바뀌었을 때만 부른다(`_reconcile`) — 이름을 바꾸면 정의의 지문이 바뀌고, 그때
+    정의 창구가 지금 이름 전부(인터페이스 · 관계 종류까지)를 함께 준다. 지금 이름을 다 모르면
+    「사라진 이름」 을 가를 수 없다(`follow`)."""
+    if not hub.any():
+        return []
+    notes: list[str] = []
+    owners: dict[uuid.UUID, tuple[str, str]] = {}
+    every: dict[str, list[ObjectType | ObjectInterface | RelationType]] = {
+        "types": list(db.scalars(select(ObjectType))),
+        "interfaces": list(db.scalars(select(ObjectInterface))),
+        "kinds": list(db.scalars(select(RelationType))),
+    }
+    for section, found in every.items():
+        rows = [one for one in found if managed.owner_of(one) == source_name]
+        if section != "kinds":
+            owners.update({one.id: (section, one.slug) for one in rows})
+        tracked = {names.hub(section, one.slug): one.slug for one in rows}
+        moved, unsure = follow(set(tracked), hub.current[section], hub.previous[section])
+        what = _LABELS[section]
+        for old, new in sorted(moved.items()):
+            names.put(section, tracked[old], new)
+            notes.append(
+                f"{what} {tracked[old]}: 허브가 slug 를 {old} 에서 {new}(으)로 바꿔 같은 "
+                f"{what}(으)로 이어 받습니다 — 이 설치의 slug 는 그대로입니다."
+            )
+        notes.extend(f"{what} {tracked[old]}: {_UNSURE}" for old in unsure)
+    own: dict[tuple[str, str], set[str]] = {}
+    if owners:
+        for owner_id, key in db.execute(
+            select(PropertyDef.owner_id, PropertyDef.key).where(
+                PropertyDef.owner_kind.in_(("type", "interface")),
+                PropertyDef.owner_id.in_(list(owners)),
+            )
+        ):
+            own.setdefault(owners[owner_id], set()).add(key)
+    for (section, local), keys in sorted(own.items()):
+        hub_owner = names.hub(section, local)
+        if hub_owner not in hub.keys:
+            continue
+        tracked = {names.hub_key(local, key): key for key in keys}
+        moved, unsure = follow(
+            set(tracked), hub.keys[hub_owner], hub.previous_keys.get(hub_owner, {})
+        )
+        for old, new in sorted(moved.items()):
+            names.put_key(local, tracked[old], new)
+            notes.append(
+                f"{_LABELS[section]} {local}: 허브가 칸 키를 {old} 에서 {new}(으)로 바꿔 같은 "
+                f"칸 {tracked[old]}(으)로 이어 받습니다 — 이 설치의 키는 그대로입니다."
+            )
+        notes.extend(
+            f"{_LABELS[section]} {local}: 칸 {tracked[old]} — {_UNSURE}" for old in unsure
+        )
+    return notes
+
+
+#: 허브의 정의 가운데 이름을 글자로 쥔 화면 설정 — 허브의 새 이름을 쓰면 이 설치에서는 못
+#: 읽어 이 설치의 것을 둔다(`localize`).
+_VIEWS_NAMED = ("list_view", "form_view", "detail_view", "title_template")
+
+
+def _mentions(value: Any, words: set[str]) -> bool:
+    """값(설정 JSON)에 그 이름이 **낱말로** 들었나 — `weight` 는 `weight_kg` 안에서 안 맞는다.
+    표시 문구에 같은 낱말이 들어도 맞는다 — 그때는 이 설치의 설정을 둘 뿐이다(안전한 쪽)."""
+    if not words or value in (None, "", [], {}):
+        return False
+    text = json.dumps(value, ensure_ascii=False)
+    return any(re.search(rf"(?<!\w){re.escape(word)}(?!\w)", text) for word in words)
+
+
+def _localize_properties(
+    owner: dict[str, Any], local: str, names: Names, notes: list[str], what: str
+) -> None:
+    if "properties" not in owner:
+        return
+    kept: list[dict[str, Any]] = []
+    for prop in owner.get("properties") or []:
+        key = names.local_key(local, str(prop.get("key")))
+        ref = str(prop.get("ref_type_slug") or "")
+        target = names.end(ref) if ref else None
+        if key is None or (ref and target is None):
+            notes.append(
+                f"{what} {local}: 허브의 칸 {prop.get('key')} 은(는) 이 설치에서 허브의 다른 "
+                "것을 받는 이름과 겹쳐 받지 않습니다 — 허브가 바꾼 옛 이름을 새로 쓴 것입니다."
+            )
+            continue
+        prop["key"] = key
+        if ref and target is not None:
+            prop["ref_type_slug"] = target
+        kept.append(prop)
+    owner["properties"] = kept
+
+
+def localize(
+    ontology: dict[str, Any], names: Names
+) -> tuple[dict[str, Any], dict[str, str], list[str]]:
+    """허브의 정의 → **이 설치의 이름으로** 옮긴 것 — (정의, 받지 않는 허브 타입 → 까닭, 알림).
+
+    허브가 이름을 바꾼 것(`names`)만 옮긴다. 가져오기는 slug · 키로 같은 것을 찾으므로, 옮기지
+    않으면 허브의 새 이름이 새 타입 · 칸으로 선다. 이름을 글자로 쥔 화면 설정(목록의 열 · 폼 ·
+    제목 틀 …)이 허브의 바뀐 이름을 쓰면 그 설정은 빼고 이 설치의 것을 둔다 — 설정 안의 주소를
+    걸음마다 옮기는 일(`ontology/rename.Walker`)은 이 설치의 정의를 바꿀 때의 일이고, 받는 쪽이
+    허브의 설정을 짐작으로 고쳐 넣지 않는다. 개정 칸 · 앞머리는 칸 하나라 옮긴다."""
+    if not names.dump():
+        return ontology, {}, []
+    out = copy.deepcopy(ontology)
+    skipped: dict[str, str] = {}
+    notes: list[str] = []
+    words = names.words()
+    held_views: list[str] = []
+
+    def views(one: dict[str, Any], names_of: tuple[str, ...], local: str) -> None:
+        dropped = [name for name in names_of if name in one and _mentions(one[name], words)]
+        for name in dropped:
+            one.pop(name)
+        if dropped:
+            held_views.append(local)
+
+    kept_ifaces = []
+    for one in out.get("interfaces") or []:
+        hub = str(one.get("slug"))
+        local = names.local("interfaces", hub)
+        if local is None:
+            notes.append(
+                f"인터페이스 {hub}: 이 설치의 {hub} 는 허브의 다른 인터페이스"
+                f"({names.interfaces[hub]})를 받아, 이름이 겹치는 허브의 새 인터페이스는 받지 "
+                "않습니다."
+            )
+            continue
+        one["slug"] = local
+        if "extends_slugs" in one:
+            one["extends_slugs"] = [
+                found
+                for found in (names.end(str(x)) for x in one.get("extends_slugs") or [])
+                if found
+            ]
+        _localize_properties(one, local, names, notes, "인터페이스")
+        views(one, ("list_view",), local)
+        kept_ifaces.append(one)
+    kept_types = []
+    for one in out.get("types") or []:
+        hub = str(one.get("slug"))
+        local = names.local("types", hub)
+        if local is None:
+            skipped[hub] = (
+                f"이 설치의 {hub} 는 허브의 다른 타입({names.types[hub]})을 받아, 이름이 "
+                "겹치는 허브의 새 타입은 받지 않습니다 — 허브가 바꾼 옛 slug 를 새로 쓴 "
+                "것입니다."
+            )
+            continue
+        one["slug"] = local
+        if "interface_slugs" in one:
+            one["interface_slugs"] = [
+                found
+                for found in (names.end(str(x)) for x in one.get("interface_slugs") or [])
+                if found
+            ]
+        _localize_properties(one, local, names, notes, "타입")
+        if one.get("revision_key"):
+            moved = names.local_key(local, str(one["revision_key"]))
+            if moved:
+                one["revision_key"] = moved
+            else:
+                one.pop("revision_key")
+        prefix = str(one.get("label_prefix") or "")
+        if prefix.startswith("properties.") and names.local_key(local, prefix[11:]):
+            one["label_prefix"] = f"properties.{names.local_key(local, prefix[11:])}"
+        elif prefix and _mentions(prefix, words):
+            one.pop("label_prefix")
+        views(one, _VIEWS_NAMED, local)
+        kept_types.append(one)
+    kept_kinds = []
+    for one in out.get("relation_types") or []:
+        hub = str(one.get("slug"))
+        local = names.local("kinds", hub)
+        ends = {
+            name: [names.end(str(x)) for x in one.get(name) or []]
+            for name in ("src_type_slugs", "dst_type_slugs")
+            if name in one
+        }
+        if local is None or any(None in found for found in ends.values()):
+            notes.append(
+                f"관계 종류 {hub}: 이 설치에서 허브의 다른 것을 받는 이름과 겹쳐 받지 "
+                "않습니다 — 허브가 바꾼 옛 이름을 새로 쓴 것입니다."
+            )
+            continue
+        one["slug"] = local
+        for name, found in ends.items():
+            one[name] = [x for x in found if x]
+        for prop in one.get("properties") or []:
+            ref = str(prop.get("ref_type_slug") or "")
+            if ref and names.end(ref):
+                prop["ref_type_slug"] = names.end(ref)
+        kept_kinds.append(one)
+    if held_views:
+        notes.append(
+            f"{', '.join(sorted(set(held_views)))}: 허브의 화면 설정이 허브에서 바뀐 이름을 "
+            "써 이 설치의 화면 설정을 그대로 둡니다."
+        )
+    out["interfaces"] = kept_ifaces
+    out["types"] = kept_types
+    out["relation_types"] = kept_kinds
+    return out, skipped, notes
 
 
 # --- 정의 -----------------------------------------------------------------------
@@ -608,6 +1083,9 @@ class Reconciled:
     resumed: list[str] = field(default_factory=list)
     paused: list[str] = field(default_factory=list)
     restarted: list[str] = field(default_factory=list)
+    followed: list[str] = field(default_factory=list)
+    """허브가 타입 slug 를 바꿔 새 slug 로 이어 받은 소스(ADR 0108) — 처음부터 다시 받지
+    않는다."""
     moved: dict[str, int] = field(default_factory=dict)
     """허브가 다른 타입으로 옮긴 원 타입(slug) → 이번에 사용 중지한 이 설치의 객체 수."""
     notes: list[str] = field(default_factory=list)
@@ -621,6 +1099,7 @@ class Reconciled:
             "resumed": self.resumed,
             "paused": self.paused,
             "restarted": self.restarted,
+            "followed": self.followed,
             "moved": self.moved,
             "notes": capped(self.notes),
         }
@@ -665,6 +1144,10 @@ def _sources(
         if isinstance(one, dict) and (scope is None or str(one.get("slug")) in scope)
     }
     state = dict(row.state or {})
+    # 허브가 바꾼 타입 slug 를 먼저 따라간다(ADR 0108) — 안 그러면 옛 slug 는 아래에서 「공개
+    # 해제」 로, 새 slug 는 처음 보는 타입으로 읽힌다.
+    _follow_sources(db, row, catalog, state, out)
+    names = Names.of(row.state)
     paused = set(state.get("paused") or [])
     kinds_seen: dict[str, list[str]] = dict(state.get("kinds") or {})
     mine = _own_sources(db, row)
@@ -710,6 +1193,8 @@ def _sources(
                 via="core_subscription",
                 subscription_id=row.id,
             )
+            _named_columns(db, source, found, object_type, names)
+            _name_edges(source, names)
             kinds_seen[slug] = sorted(str(one) for one in found.get("relations") or [])
             out.created.append(source.slug)
             continue
@@ -737,6 +1222,13 @@ def _sources(
             source.is_active = True
             paused.discard(source.slug)
             out.resumed.append(source.slug)
+        for old_key, new_key in _follow_columns(source, found):
+            out.notes.append(
+                f"{source.slug}: 허브가 칸 키를 {old_key} 에서 {new_key}(으)로 바꿔 칸 대응을 "
+                "이어 받습니다 — 이 설치의 칸은 그대로이고 처음부터 다시 받지 않습니다."
+            )
+        _named_columns(db, source, found, target, names)
+        _name_edges(source, names)
         gained, dropped, unmapped = _merge_mapping(db, source, found, target)
         out.notes.extend(f"{source.slug}: {one}" for one in unmapped)
         if dropped:
@@ -798,6 +1290,148 @@ def _sources(
     row.state = state
 
 
+def _follow_sources(
+    db: Session,
+    row: CoreSubscription,
+    catalog: dict[str, Any],
+    state: dict[str, Any],
+    out: Reconciled,
+) -> None:
+    """허브가 slug 를 바꾼 타입의 소스를 **같은 소스로 이어 받는다**(ADR 0108) — 소스의
+    엔터티를 새 slug 로 돌리고, 구독의 기억(받는 관계 종류 · 옮기기)도 새 이름으로 옮긴다.
+    받은 자리(`since_mark`)는 그대로다 — 허브의 객체는 slug 변경으로 안 바뀌어(`updated_at`
+    그대로) 그 자리부터 받으면 된다. 이 설치의 타입은 그대로다.
+
+    이 구독의 관리 이름의 타입에 넣는 소스만 — 넘겨받지 못하는 소스는 하던 대로 둔다
+    (`_sources`). 관계 종류의 새 이름은 받는 관계 종류의 기억(`state.kinds`)만 옮긴다 — 안
+    옮기면 「받는 관계 종류가 늘었다」 로 읽혀 선을 처음부터 다시 받는다."""
+    types = [one for one in catalog.get("types") or [] if isinstance(one, dict)]
+    previous = {str(one.get("slug")): _strs(one.get("previous_slugs")) for one in types}
+    ours: dict[str, DataSource] = {}
+    for source in _own_sources(db, row):
+        target = db.get(ObjectType, source.type_id)
+        if target is not None and managed.owner_of(target) == row.source_name:
+            ours.setdefault(source.entity_set.strip(), source)
+    moved, unsure = follow(set(ours), _slugs(catalog), previous)
+    kinds_seen = {
+        str(slug): _strs(found) for slug, found in dict(state.get("kinds") or {}).items()
+    }
+    known = dict(state.get("moved") or {})
+    for old, new in sorted(moved.items()):
+        source = ours[old]
+        source.entity_set = new
+        out.followed.append(source.slug)
+        if old in kinds_seen:
+            kinds_seen[new] = kinds_seen.pop(old)
+        if old in known:
+            known[new] = known.pop(old)
+        for info in known.values():
+            if isinstance(info, dict) and info.get("to") == old:
+                info["to"] = new
+        target = db.get(ObjectType, source.type_id)
+        out.notes.append(
+            f"{source.slug}: 허브가 타입 slug 를 {old} 에서 {new}(으)로 바꿔 같은 소스로 이어 "
+            f"받습니다 — 이 설치의 타입 {target.slug if target else old} 은(는) 그대로이고 "
+            "처음부터 다시 받지 않습니다."
+        )
+    out.notes.extend(f"{ours[old].slug}: {_UNSURE}" for old in unsure)
+    kinds_previous = {
+        str(kind.get("slug")): _strs(kind.get("previous_slugs"))
+        for one in types
+        for kind in one.get("relation_kinds") or []
+    }
+    current_kinds = set(kinds_previous)
+    tracked = {kind for found in kinds_seen.values() for kind in found}
+    renamed, _ = follow(tracked, current_kinds, kinds_previous)
+    if renamed:
+        kinds_seen = {
+            slug: sorted(renamed.get(kind, kind) for kind in found)
+            for slug, found in kinds_seen.items()
+        }
+    if moved or renamed:
+        state["kinds"] = kinds_seen
+        state["moved"] = known
+
+
+def _follow_columns(source: DataSource, found: dict[str, Any]) -> list[tuple[str, str]]:
+    """허브가 키를 바꾼 칸의 대응을 새 키로 — (옛 키, 새 키). 이 설치의 칸(`target`)은
+    그대로다.
+
+    안 옮기면 칸 대응 맞추기(`_merge_mapping`)가 옛 키를 「허브에서 빠진 칸」 으로 빼고 새 키를
+    「새로 이은 칸」 으로 더하며, 그 칸이 허브에 생긴 때가 받은 자리보다 앞이라 **처음부터 다시
+    받았다**(이름이 같으면 대응 제안이 이름으로 잇기도 했다)."""
+    current = dict(source.mapping or {})
+    if current.get("relations"):
+        return []
+    props = [one for one in found.get("properties") or [] if isinstance(one, dict)]
+    previous = {str(one.get("key")): _strs(one.get("previous_keys")) for one in props}
+    columns = [dict(one) for one in current.get("columns") or []]
+    tracked = {
+        str(one.get("source")) for one in columns if str(one.get("source")) not in ENVELOPE
+    }
+    moved, _ = follow(tracked, set(previous), previous)
+    if not moved:
+        return []
+    for one in columns:
+        if str(one.get("source")) in moved:
+            one["source"] = moved[str(one.get("source"))]
+    source.mapping = {**current, "columns": columns}
+    return sorted(moved.items())
+
+
+def _named_columns(
+    db: Session,
+    source: DataSource,
+    found: dict[str, Any],
+    object_type: ObjectType,
+    names: Names,
+) -> None:
+    """허브의 칸 가운데 칸 대응에 없고 **구독이 이어 받은 이름**으로 이 설치의 칸이 있는 것을
+    잇는다 — 대응 제안은 같은 키 · 같은 이름으로만 이어, 허브가 키를 바꾼 칸은 새로 만든 소스 ·
+    맡은 소스에서 빠진다(값이 오류 없이 빠진다)."""
+    mapping = dict(source.mapping or {})
+    if mapping.get("relations") or not names.keys.get(object_type.slug):
+        return
+    columns = [dict(one) for one in mapping.get("columns") or []]
+    have = {str(one.get("source")) for one in columns}
+    taken = {str(one.get("target")) for one in columns}
+    defs = {
+        one.key: one
+        for one in db.scalars(
+            select(PropertyDef).where(
+                PropertyDef.owner_kind == "type", PropertyDef.owner_id == object_type.id
+            )
+        )
+    }
+    grew = False
+    for prop in found.get("properties") or []:
+        key = str(prop.get("key"))
+        local = names.local_key(object_type.slug, key)
+        if key in have or not local or local == key or local not in defs:
+            continue
+        if defs[local].data_type != prop.get("data_type"):
+            continue
+        if f"properties.{local}" in taken:
+            continue
+        columns.append({"source": key, "target": f"properties.{local}"})
+        grew = True
+    if grew:
+        source.mapping = {**mapping, "columns": columns}
+
+
+def _name_edges(source: DataSource, names: Names) -> None:
+    """선을 받을 때 옮길 이름(허브 → 이 설치) — 관계 종류 · 도착 타입(`services.hub_named`)."""
+    options = dict(source.options or {})
+    wanted = names.for_edges()
+    if options.get(source_services.HUB_NAMES, {}) == wanted:
+        return
+    if wanted:
+        options[source_services.HUB_NAMES] = wanted
+    else:
+        options.pop(source_services.HUB_NAMES, None)
+    source.options = options
+
+
 def _moved(
     db: Session,
     actor: User | None,
@@ -831,7 +1465,7 @@ def _moved(
         to = str(found.get("moved_to") or "")
         if before is not None and before.get("at") == at:
             continue
-        known[slug] = {"to": to, "at": at, "seen": now}
+        known[slug] = {"to": to, "at": at, "seen": _seen_floor(db, sources.get(slug)) or now}
         if not to:
             out.notes.append(
                 f"{slug}: 허브가 이 타입의 객체를 공개하지 않는 타입으로 옮겼습니다({at}) "
@@ -896,12 +1530,37 @@ def _moved(
     return known
 
 
+#: 처음 본 옮기기의 원 타입에 객체가 하나도 없을 때의 선 — 그 뒤에 온 것은 모두 옮긴 뒤 다시
+#: 받은 것이라 아무것도 사용 중지하지 않는다.
+_NOTHING_BEFORE = datetime.min.replace(tzinfo=UTC).isoformat()
+
+
+def _seen_floor(db: Session, origin: DataSource | None) -> str | None:
+    """처음 본 옮기기의 「그때까지」 — 그 순간 원 타입 객체의 **마지막 고친 때**(DB 의 값). 이
+    선과 같거나 앞서 고쳐진 것만 사용 중지한다(`_retire_moved`).
+
+    예전에는 이 설치의 시계(`datetime.now`)를 적었다 — 객체의 고친 때는 DB 의 시계(`now()`)라
+    둘을 견주면 시계가 어긋난 만큼 틀렸다. 앱 · 워커와 DB 가 다른 서버인 이중화에서 앱의 시계가
+    1초 늦으면, 옮기기를 처음 본 그 차례에 받은 객체(허브가 고친 뒤 옮긴 것)는 「처음 본 뒤에
+    고쳐짐」 으로 읽혀 **영영 사용 중지되지 않았다** — 선은 한 번만 적는다. 시계가 뒤로 튀는
+    개발 PC 에서도 같은 까닭으로 시험이 가끔 떨어졌다(2026-12-05 점검). 이 선은 시계를 안
+    읽는다 — 견주는 두 값이 같은 칸이다. 원 타입의 소스가 없으면(받지 않는다) None."""
+    if origin is None:
+        return None
+    last = db.scalar(
+        select(func.max(ObjectInstance.updated_at)).where(
+            ObjectInstance.type_id == origin.type_id
+        )
+    )
+    return last.isoformat() if last is not None else _NOTHING_BEFORE
+
+
 def _retire_moved(
     db: Session, actor: User | None, origin: DataSource, target: DataSource, seen: str
 ) -> tuple[int, int]:
     """원 타입의 소스가 받아 온 객체 가운데 간 곳의 소스가 **같은 외부 식별자**로 받아 온 것을
-    사용 중지한다 — (중지한 수, 아직 간 곳에 없는 수). 처음 본 때(`seen`) 뒤에 고쳐진 것은
-    그대로 둔다(`_moved`).
+    사용 중지한다 — (중지한 수, 아직 간 곳에 없는 수). 처음 본 때의 선(`seen`, `_seen_floor`)
+    뒤에 고쳐진 것은 그대로 둔다(`_moved`).
 
     ⚠️ **두 소스가 이 설치의 같은 타입에 넣으면 아무것도 안 한다** — 같은 허브 주소를 가리키는
        사람이 만든 형제 코어 소스도 구독이 본다(`_own_sources`). 원 타입과 간 곳이 이 설치의 한
@@ -921,7 +1580,8 @@ def _retire_moved(
         ObjectInstance.type_id == origin.type_id,
         ObjectInstance.deleted_at.is_(None),
         ObjectInstance.status == "active",
-        ObjectInstance.updated_at < since,
+        # 선과 **같은** 것도 — 선이 그때 원 타입의 마지막 고친 때 자체다(`_seen_floor`).
+        ObjectInstance.updated_at <= since,
     )
     arrived = exists().where(
         theirs.kind == aliases.source_kind(target.slug),
@@ -1039,7 +1699,13 @@ def _reconcile(
         auth = auth_of(row)
         catalog = _catalog(row.base_url, auth)
         row.system = str(catalog.get("system") or row.system)[:100]
-        effective = managed_name(db, row.source_name, row.system, _slugs(catalog))
+        names = Names.of(row.state)
+        effective = managed_name(
+            db,
+            row.source_name,
+            row.system,
+            {names.local("types", one) or one for one in _slugs(catalog)},
+        )
         if effective != row.source_name:
             out.notes.append(
                 f"관리 이름을 「{row.source_name}」 에서 허브의 이름 「{effective}」 로 "
@@ -1065,7 +1731,18 @@ def _reconcile(
                     "허브의 정의가 그 사이 다시 바뀌었습니다 — 다음 확인이 새 검토 대기를 "
                     "세웁니다. 그것을 보고 적용하세요.",
                 )
-            prepared = prepare(db, definitions.get("ontology") or {}, row.source_name)
+            # 허브가 바꾼 이름을 이 설치의 이름으로 옮긴 뒤 맞춘다(ADR 0108) — 옮기지 않으면
+            # 허브의 새 이름이 새 타입 · 칸으로 선다.
+            out.notes.extend(
+                follow_names(db, row.source_name, hub_names(catalog, definitions), names)
+            )
+            localized, clashed, said = localize(definitions.get("ontology") or {}, names)
+            out.notes.extend(said)
+            prepared = prepare(db, localized, row.source_name)
+            # 받지 않는 타입은 허브의 이름으로 기억한다 — 소스는 허브의 이름으로 맞춘다.
+            prepared.skipped = {
+                names.hub("types", slug): why for slug, why in prepared.skipped.items()
+            } | clashed
             out.notes.extend(prepared.notes)
             added = {str(k): str(v) for k, v in (definitions.get("added") or {}).items()}
             if approve:
@@ -1093,6 +1770,10 @@ def _reconcile(
         if definitions is not None and definitions.get("changed"):
             state["scope"] = sorted(scope or [])
             state["added"] = added
+        if names.dump():
+            state["names"] = names.dump()
+        else:
+            state.pop("names", None)
         row.state = state
         _sources(
             db,
@@ -1257,8 +1938,17 @@ def plan(
             "이 설치의 허브 타입이 그 이름으로 관리되고 있어 그대로 넘겨받습니다."
         )
     prepared: Prepared | None = None
+    names = Names()
     if definitions is not None:
-        prepared = prepare(db, definitions.get("ontology") or {}, name)
+        # 이 설치가 허브의 옛 이름으로 받아 둔 정의는 확인과 같이 새 이름으로 잇는다
+        # (ADR 0108) — 미리 보기가 그것을 「정의 생성 후 수신」 으로 보이면 만드는 것과 다르다.
+        out.notes.extend(follow_names(db, name, hub_names(catalog, definitions), names))
+        localized, clashed, said = localize(definitions.get("ontology") or {}, names)
+        out.notes.extend(said)
+        prepared = prepare(db, localized, name)
+        prepared.skipped = {
+            names.hub("types", slug): why for slug, why in prepared.skipped.items()
+        } | clashed
         out.notes.extend(prepared.notes)
         settled = settle(db, source_services._actor(db, user), prepared, name, apply=False)
         out.held = settled.held
@@ -1284,6 +1974,23 @@ def plan(
             )
         )
     }
+    # 옛 slug 로 받던 이 관리 이름의 소스 — 확인이 새 slug 로 이어 받는다(`_follow_sources`).
+    ours = {
+        slug
+        for slug, one in taken.items()
+        if (found := db.get(ObjectType, one.type_id)) is not None
+        and managed.owner_of(found) == name
+    }
+    moved, _ = follow(
+        ours,
+        _slugs(catalog),
+        {
+            str(one.get("slug")): _strs(one.get("previous_slugs"))
+            for one in catalog.get("types") or []
+            if isinstance(one, dict)
+        },
+    )
+    taken = {moved.get(slug, slug): one for slug, one in taken.items()}
     shown = {
         str(one.get("slug"))
         for one in catalog.get("types") or []
@@ -1308,7 +2015,9 @@ def plan(
             count=int(one.get("count") or 0),
         )
         out.types.append(item)
-        local = db.scalar(select(ObjectType).where(ObjectType.slug == slug))
+        local = db.scalar(
+            select(ObjectType).where(ObjectType.slug == (names.local("types", slug) or slug))
+        )
         existing = taken.get(slug)
         target = db.get(ObjectType, existing.type_id) if existing is not None else local
         if prepared is not None and slug in prepared.skipped:

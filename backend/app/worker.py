@@ -28,6 +28,8 @@ from app.database import SessionLocal
 from app.logging_setup import setup_logging
 from app.modules.audit import retention
 from app.modules.jobs import services
+from app.modules.notifications import services as notifications
+from app.modules.objects import idempotency
 from app.modules.server import performance
 from app.modules.webhooks import services as webhooks
 
@@ -47,6 +49,9 @@ SEMANTIC_CHECK_EVERY = 300.0
 #: 작업은 다른 작업이 기다리면 비켜 주므로(`misses.refresh`) 짧게 봐도 된다 — 새로 세 번을 넘긴
 #: 줄이 몇 분 안에 셈해진다.
 ALIAS_SUGGEST_CHECK_EVERY = 60.0
+#: 예상보다 오래 도는 작업(`services.notify_overruns`)을 보는 간격 — 문턱이 시간 단위라
+#: 10분이면 넉넉하다. 알림은 작업마다 한 번이다.
+OVERRUN_CHECK_EVERY = 600.0
 #: 고아 첨부 정리는 기동 한 시간 뒤가 첫 차례 — 업데이트로 워커가 자주 다시 떠도 밀리지 않게,
 #: 그렇다고 기동하자마자 저장소 전체를 훑지는 않게.
 GC_FIRST_AFTER = 3600.0
@@ -208,6 +213,7 @@ class Worker:
             Step("review_schedule", "검토함 자동 확인", MAP_CHECK_EVERY),
             Step("semantic", "뜻으로 찾기 자동 계산", SEMANTIC_CHECK_EVERY),
             Step("alias_suggest", "별칭 후보 「이것 아닐까」 계산", ALIAS_SUGGEST_CHECK_EVERY),
+            Step("overrun", "오래 실행 중인 작업 알림", OVERRUN_CHECK_EVERY),
             Step("purge", "오래된 기록 정리", PURGE_EVERY),
         ]
         hours = get_settings().filestore_gc_hours
@@ -348,6 +354,15 @@ class Worker:
             if misses.schedule(db):
                 log.info("별칭 후보 「이것 아닐까」 셈을 넣었습니다")
 
+    def _overrun(self) -> None:
+        # 박동은 살아 있는데 그 종류의 예상 최대 소요를 넘긴 작업 — 죽이지 않고 알리기만 한다.
+        with SessionLocal() as db:
+            noticed = services.notify_overruns(db)
+        if noticed:
+            log.warning(
+                "예상보다 오래 실행 중인 작업 %d개를 시스템 관리자에게 알렸습니다", noticed
+            )
+
     def _purge(self) -> None:
         """오래된 것 정리 — **하나하나 제 세션으로.** 하나가 실패해도(작업 폴더의 권한 오류로
         작업 파일 정리가 실패) 나머지 기록은 지운다. 실패는 모아 한 번에 낸다."""
@@ -366,6 +381,13 @@ class Worker:
             ("요청 시간 기록", performance.purge_old_timings),
             # 접근 로그는 보관 기간(기본 1년)이 지난 것만. 감사 기록은 안 지운다.
             ("접근 로그", retention.purge_old_access_logs),
+            # 알림은 읽은 것 90일 · 안 읽은 것 180일 — 사람마다 날마다 쌓인다.
+            ("알림", notifications.purge_old),
+            # 웹훅 전송 기록은 본문을 통째로 든다 — 보낸 것 30일 · 포기한 것 90일, 보낼
+            # 것은 그대로.
+            ("웹훅 전송 기록", webhooks.purge_old_deliveries),
+            # 객체 만들기의 멱등 키는 하루만(ADR 0107) — 다시 보내기는 몇 분 안의 일이다.
+            ("멱등 키", idempotency.purge),
         ):
             try:
                 with SessionLocal() as db:

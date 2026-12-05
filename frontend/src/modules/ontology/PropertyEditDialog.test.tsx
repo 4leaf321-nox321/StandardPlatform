@@ -7,7 +7,7 @@
  * 경고를 창을 닫지 않고 읽게 하고, 맞지 않아 막으면(ONTOLOGY-0116) 할 일을 오류 위에 적는다.
  */
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, onTestFinished, vi } from 'vitest'
@@ -130,7 +130,11 @@ describe('속성 고치기 창', () => {
     // 맨 위의 알림으로 굴린다 — 아래 칸을 채우다 「추가」 를 클릭한 사람 눈에 들게.
     expect(scrolled).toHaveBeenCalled()
     expect(screen.queryByRole('button', { name: '추가' })).toBeNull()
-    await userEvent.click(screen.getByRole('button', { name: '닫기' }))
+    // 바닥글의 「닫기」 — 창 모서리의 X 도 「닫기」 로 읽힌다.
+    const footer = screen
+      .getByRole('dialog')
+      .querySelector<HTMLElement>('[data-slot="dialog-footer"]')!
+    await userEvent.click(within(footer).getByRole('button', { name: '닫기' }))
     expect(onClose).toHaveBeenCalled()
   })
 

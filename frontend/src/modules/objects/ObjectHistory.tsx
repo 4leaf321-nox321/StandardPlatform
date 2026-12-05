@@ -12,7 +12,7 @@ import { ChevronDown, ChevronRight, History, Layers, Loader2, RotateCcw } from '
 
 import { objectApi } from '@/modules/objects/api'
 import { BulkUndoDialog } from '@/modules/objects/BulkUndoDialog'
-import type { HistoryEntry, Snapshot } from '@/modules/objects/api'
+import type { Evidence, HistoryEntry, Snapshot } from '@/modules/objects/api'
 import { hasPeriod, periodText } from '@/modules/objects/periods'
 import { isStaleEdit } from '@/modules/objects/staleEdit'
 import { propertyText } from '@/modules/objects/PropertyFields'
@@ -56,6 +56,8 @@ const ACTION_LABEL: Record<string, string> = {
   'object.update': '고침',
   'object.delete': '지움',
   'object.merge': '합침',
+  // 지운 객체 되살리기(ADR 0106).
+  'object.undelete': '되살림',
   'object.relation.add': '관계 맺음',
   'object.relation.update': '관계 고침',
   'object.relation.remove': '관계 끊음',
@@ -269,6 +271,7 @@ export function ObjectHistory({
                     <ChevronRight className="text-muted-foreground mt-1 size-4 shrink-0" />
                   )}
                 </button>
+                {one.evidence && <EvidenceLine evidence={one.evidence} />}
                 {one.run && <RunLine run={one.run} />}
               </li>
             )
@@ -490,6 +493,38 @@ function SnapshotDialog({
       </DialogContent>
     </Dialog>
   )
+}
+
+/**
+ * 그 줄의 **근거**(ADR 0110) — 정제 키트가 행마다 실어 온 원천의 자리와 원문 인용. 「이 값은 어디서
+ * 왔나」 를 실행 폴더를 뒤지지 않고 여기서 본다.
+ */
+function EvidenceLine({ evidence }: { evidence: Evidence }) {
+  return (
+    <div className="text-muted-foreground flex flex-wrap items-baseline gap-x-2 gap-y-0.5 pb-1 pl-[9.5rem] pr-3 text-xs">
+      <span>근거: {evidencePlace(evidence)}</span>
+      {evidence.quote && <q className="italic">{evidence.quote}</q>}
+    </div>
+  )
+}
+
+/** 「비교표.pdf · 3쪽」 · 「툴목록.xlsx · 시트 CFD · 12행」 — 근거의 자리를 한 줄로. */
+function evidencePlace(evidence: Evidence): string {
+  const rows = evidence.rows?.length
+    ? `${evidence.rows.slice(0, 3).join(', ')}${
+        (evidence.rows_total ?? evidence.rows.length) > 3
+          ? ` 외 ${(evidence.rows_total ?? evidence.rows.length) - 3}`
+          : ''
+      }행`
+    : ''
+  const parts = [
+    evidence.file,
+    evidence.sheet ? `시트 ${evidence.sheet}` : '',
+    evidence.row !== undefined ? `${evidence.row}행` : rows,
+    evidence.page !== undefined ? `${evidence.page}쪽` : '',
+    evidence.slide !== undefined ? `슬라이드 ${evidence.slide}` : '',
+  ].filter(Boolean)
+  return parts.length ? parts.join(' · ') : '자리 정보 없음'
 }
 
 /**

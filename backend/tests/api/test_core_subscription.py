@@ -656,6 +656,109 @@ def test_원_타입과_간_곳이_이_설치의_같은_타입이면_사용_중�
     assert _active(slug) == {"K-1"}
 
 
+def test_옮기기를_처음_본_선은_시계가_아니라_원_타입의_마지막_고친_때다(
+    client: TestClient, admin: Signed
+) -> None:
+    """처음 본 때를 이 설치의 시계로 적던 때는, DB 의 시계가 앞서 있으면(이중화에서 앱과 DB 가
+    다른 서버 · 개발 PC 의 시계 튐) 처음 본 그 차례에 받은 객체가 「처음 본 뒤에 고쳐짐」 으로
+    읽혀 영영 사용 중지되지 않았다(2026-12-05 점검) — 선은 한 번만 적는다. 이제 선은 그때 원
+    타입 객체의 마지막 고친 때다: 견주는 두 값이 같은 칸이라 시계와 상관없다. 선 **뒤에**
+    고쳐진 것(옮긴 뒤 허브의 원 타입에 같은 식별자가 새로 생겨 다시 받은 것)은 그대로 둔다."""
+    from datetime import UTC, datetime, timedelta
+
+    from app.modules.datasources import subscriptions
+    from app.modules.objects import aliases
+    from app.modules.objects.models import ObjectAlias
+    from app.shared.text import compare_key
+    from tests.api.test_ontology import _make_object, _make_type
+
+    tag = uuid.uuid4().hex[:6]
+    old_slug = _make_type(client, admin, label=f"옛 {tag}", key_policy="optional")
+    new_slug = _make_type(client, admin, label=f"새 {tag}", key_policy="optional")
+    keys = ("K-1", "K-2")
+    left = {key: _make_object(client, admin, old_slug, label=key, key=key) for key in keys}
+    arrived = {key: _make_object(client, admin, new_slug, label=key, key=key) for key in keys}
+    with SessionLocal() as db:
+        ids = {
+            one.slug: one.id
+            for one in db.scalars(
+                select(ObjectType).where(ObjectType.slug.in_((old_slug, new_slug)))
+            )
+        }
+        origin, target = (
+            DataSource(
+                slug=f"{name}_{tag}",
+                name=name,
+                kind="sp_core",
+                base_url=_base(tag),
+                entity_set=f"{name}hub{tag}",
+                type_id=ids[slug],
+            )
+            for name, slug in (("old", old_slug), ("new", new_slug))
+        )
+        db.add_all([origin, target])
+        db.flush()
+        for source, made in ((origin, left), (target, arrived)):
+            for key, row in made.items():
+                db.add(
+                    ObjectAlias(
+                        object_id=uuid.UUID(row["id"]),
+                        type_id=source.type_id,
+                        kind=aliases.source_kind(source.slug),
+                        value=key,
+                        norm=compare_key(key),
+                    )
+                )
+        # 원 타입의 객체를 **이 프로세스의 시계보다 한 시간 뒤**로 — DB 의 시계가 앞선 서버.
+        ahead = datetime.now(UTC) + timedelta(hours=1)
+        db.execute(
+            _update_objects()
+            .where(ObjectInstance.type_id == origin.type_id)
+            .values(updated_at=ahead)
+        )
+        db.flush()
+        seen = subscriptions._seen_floor(db, origin)
+        assert seen is not None and datetime.fromisoformat(seen) == ahead
+        # 처음 본 뒤에 다시 받은 것 — 선보다 뒤에 고쳐졌다.
+        db.execute(
+            _update_objects()
+            .where(ObjectInstance.id == uuid.UUID(left["K-2"]["id"]))
+            .values(updated_at=ahead + timedelta(seconds=1))
+        )
+        assert subscriptions._retire_moved(db, None, origin, target, seen) == (1, 0)
+        db.commit()
+    assert _active(old_slug) == {"K-2"}
+    assert _active(new_slug) == set(keys)
+
+    with SessionLocal() as db:
+        # 원 타입이 비어 있던 때 처음 봤으면 아무것도 사용 중지하지 않는다 — 그 뒤에 온 것은
+        # 모두 옮긴 뒤 다시 받은 것이다.
+        empty = DataSource(
+            slug=f"empty_{tag}",
+            name="empty",
+            kind="sp_core",
+            base_url=_base(tag),
+            entity_set=f"emptyhub{tag}",
+            type_id=db.scalar(
+                select(ObjectType.id).where(
+                    ObjectType.slug == _make_type(client, admin, label=f"빈 {tag}")
+                )
+            ),
+        )
+        db.add(empty)
+        db.flush()
+        floor = subscriptions._seen_floor(db, empty)
+        assert floor is not None and datetime.fromisoformat(floor).year == 1
+        assert subscriptions._seen_floor(db, None) is None
+        db.rollback()
+
+
+def _update_objects() -> Any:
+    from sqlalchemy import update
+
+    return update(ObjectInstance).execution_options(synchronize_session=False)
+
+
 def test_이_설치가_만든_같은_이름의_타입은_건드리지_않는다(
     client: TestClient, admin: Signed, world: tuple[str, Hub]
 ) -> None:

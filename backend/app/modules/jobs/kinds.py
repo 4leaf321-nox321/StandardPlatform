@@ -22,6 +22,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, date, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, BinaryIO
 
@@ -40,7 +41,7 @@ from app.modules.objects import bulk
 from app.modules.objects.schemas import ImportPlanOut, ImportRowOut
 from app.modules.objects.services import apply_sort, properties_of
 from app.modules.ontology.models import ObjectType
-from app.shared import sheets
+from app.shared import sheets, viewlimits
 from app.shared.errors import Conflict, Forbidden, NotFound, code
 from app.shared.permissions import resolve_owner_workspace
 
@@ -90,6 +91,15 @@ class Work:
         self.output_file_id = stored.id
         return stored
 
+    def emit_file(self, *, name: str, content_type: str, source: Path, cap: int) -> JobFile:
+        """**디스크에 이미 쓴** 결과 파일(`files.part_path` 에 흘려 쓴 것) — 수 GB 라 메모리에
+        모을 수 없는 이관 꾸러미(ADR 0104). 상한은 그 종류가 정한다(`cap`)."""
+        stored = files.adopt(
+            self.db, name=name, content_type=content_type, source=source, cap=cap
+        )
+        self.output_file_id = stored.id
+        return stored
+
 
 @dataclass(frozen=True)
 class Kind:
@@ -122,6 +132,49 @@ class Kind:
     """올리는 파일의 상한을 읽는 **설정 이름** — 종류마다 다르다(2026-10-10). 표 파일(일괄
     입력 · 묶음)은 통째로 메모리에 올려 풀므로 100MB(`job_file_max_bytes`), 사진 zip 은 파일로
     열어 한 장씩 읽으므로 2GB(`job_photos_max_bytes`). 값은 설치가 `.env` 로 정한다."""
+    apply_kind: str | None = None
+    """계획의 적용을 **다른 종류의 작업으로** 넣는다(`services.make_apply`) — 비면 같은 종류에
+    `apply` 를 붙인다(일괄 입력 · 묶음). 이관 꾸러미(ADR 0104)는 계획(`migration_plan`)과 적용
+    (`migration_apply`)이 따로다: 적용이 사람이 고른 부서 맞춤표를 받고, 작업 목록에서 둘이
+    다른 이름으로 보인다. 이것을 적은 종류는 **일반 적용 경로(`POST /api/jobs/{id}/apply`)로
+    적용하지 않는다** — 전용 경로(`apply_route`)가 맞춤표 · 지문을 받아 본다."""
+    apply_route: str = ""
+    """적용을 받는 전용 경로 — 일반 적용 경로가 거절할 때 사람에게 알려 줄 자리."""
+    max_seconds: int = 0
+    """이 종류가 **이보다 오래 돌면 이상하다**고 보는 시간(초) — 넘기면 워커가 시스템
+    관리자에게 작업마다 한 번 알린다(`services.notify_overruns`). 0 이면 갈래의
+    기본(`max_seconds_of`). 죽이지는 않는다 — 큰 설치에서는 정말 오래 걸리는 것일 수 있다.
+    설치 전체의 배율은 `job_overrun_factor` 다."""
+
+
+#: 종류가 따로 적지 않았을 때의 예상 최대 소요(초) — **갈래마다**(`max_seconds_of`). 박동은
+#: 살아 있는데 몇 시간째 `running` 인 작업은 「멎은 작업 복구」 가 거두지 않는다(살아 있는
+#: 워커의 것은 안 빼앗는다) — 잠금을 기다리며 멈춘 질의 · 끝나지 않는 외부 읽기는 화면에서
+#: 영영 「진행 중」 이었다(2026-12-05 점검). 문턱은 넉넉히 둔다: 넘긴 것은 거의 틀림없이
+#: 이상한 것이어야 알림이 잡음이 안 된다.
+MAX_SECONDS_HEAVY = 12 * 3600
+"""다시 안 돌리는 큰 계산(`retries=False` · `stop_midway` — 지도 · 밤 그래프 계산). 밤에 돌아
+아침까지 끝나는 일이다 — 열두 시간이면 멈춘 것이다."""
+MAX_SECONDS_FILE = 6 * 3600
+"""파일을 받거나 계획 → 적용의 두 단계인 것(일괄 입력 · 사진 · 묶음 · 키 변경 · 옮기기)."""
+MAX_SECONDS_SYSTEM = 3 * 3600
+"""타이머가 넣는 것(`allow_system` — 동기화 · 지표 · 눈여겨볼 것). 다음 차례가 또 들어온다."""
+MAX_SECONDS_DEFAULT = 6 * 3600
+"""나머지(내보내기 · 병합 · 검토함)."""
+
+
+def max_seconds_of(spec: Kind) -> int:
+    """그 종류의 예상 최대 소요(초) — 적은 값(`Kind.max_seconds`)이 있으면 그것, 없으면 갈래의
+    기본. 설치의 배율(`job_overrun_factor`)은 부르는 쪽이 곱한다."""
+    if spec.max_seconds > 0:
+        return spec.max_seconds
+    if not spec.retries or spec.stop_midway:
+        return MAX_SECONDS_HEAVY
+    if spec.needs_file or spec.two_step:
+        return MAX_SECONDS_FILE
+    if spec.allow_system:
+        return MAX_SECONDS_SYSTEM
+    return MAX_SECONDS_DEFAULT
 
 
 _registry: dict[str, Kind] = {}
@@ -423,6 +476,91 @@ def _short(slugs: list[str]) -> str:
     return "-".join(slugs) if len(slugs) <= 3 else f"{slugs[0]}-외{len(slugs) - 1}"
 
 
+# --- 데이터 이관 꾸러미(ADR 0104) --------------------------------------------------------
+
+
+def migration_export(work: Work) -> dict[str, Any]:
+    """이 설치의 데이터를 꾸러미 하나로 — **디스크에 흘려 쓴다**(작업 폴더의 `.part`). 상한은
+    `job_migration_max_bytes`(쓰는 도중에도 본다). 요약 한 줄(`migration.export`)을 남긴다."""
+    from app.modules.migration import exporter
+
+    cap = get_settings().job_migration_max_bytes
+    part = files.part_path()
+    result = exporter.export_package(
+        work.db,
+        part,
+        groups=[str(one) for one in work.params.get("groups") or [] if str(one).strip()],
+        files=bool(work.params.get("files", True)),
+        extras=[str(one) for one in work.params.get("extras") or []],
+        progress=work.progress,
+        limit=cap,
+        on_too_big=lambda size, limit: _migration_too_big(size, limit),
+    )
+    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    work.emit_file(
+        name=f"{get_settings().app_slug}-이관-{stamp}.zip",
+        content_type="application/zip",
+        source=part,
+        cap=cap,
+    )
+    exporter.record_export(work.db, work.user, result)
+    return result
+
+
+def _migration_too_big(size: int, limit: int) -> Exception:
+    """꾸러미가 상한을 넘었다 — 묶음을 나누거나 파일을 빼거나 서버의 스크립트로."""
+    from app.shared.errors import AppError
+
+    return AppError(
+        code("JOBS", 1),
+        f"이관 꾸러미가 상한({limit // 1024 // 1024:,}MB)을 넘었습니다"
+        f"({size // 1024 // 1024:,}MB 이상) — 묶음을 나눠 내보내거나 「첨부 파일 포함」 을 "
+        "해제하거나, 서버에서 `scripts/migration.py export` 로 내보내세요(상한 없음).",
+        status=413,
+        details={"size_bytes": size, "max_bytes": limit},
+    )
+
+
+def migration_plan(work: Work) -> dict[str, Any]:
+    """올린 꾸러미의 계획 — 아무것도 바꾸지 않는다. 적용은 전용 경로
+    (`POST /api/migration/plans/{id}/apply`)가 부서 맞춤표와 함께 `migration_apply` 로
+    넣는다."""
+    from app.modules.migration import package, planner
+
+    if work.params.get("apply"):
+        return migration_apply(work)
+    with work.open_input() as handle:
+        reader = package.Reader(handle)
+        try:
+            return planner.analyze(work.db, reader, work.progress).result
+        finally:
+            reader.close()
+
+
+def migration_apply(work: Work) -> dict[str, Any]:
+    """계획대로 적용한다 — 미리 본 지문과 지금 계획이 다르면 거절(다시 미리 본다)."""
+    from app.modules.migration import applier, package
+
+    raw_map = work.params.get("workspace_map") or {}
+    workspace_map = {
+        str(source): (str(target) if target else None)
+        for source, target in (raw_map.items() if isinstance(raw_map, dict) else [])
+    }
+    with work.open_input() as handle:
+        reader = package.Reader(handle)
+        try:
+            return applier.apply_package(
+                work.db,
+                _user(work),
+                reader,
+                fingerprint=str(work.params.get("fingerprint") or "") or None,
+                workspace_map=workspace_map,
+                progress=work.progress,
+            )
+        finally:
+            reader.close()
+
+
 # --- 내보내기 — 목록 그대로 파일로 ---------------------------------------------------
 
 
@@ -478,7 +616,9 @@ def objects_census(work: Work) -> dict[str, Any]:
     pairs = [(key, value) for key, values in query.items() for value in values]
     params = QueryParams(pairs)
     request = SimpleNamespace(query_params=params)
-    scope = objects_routes._scope(work.db, str(work.params.get("type_slug") or ""))
+    scope = objects_routes._scope(
+        work.db, str(work.params.get("type_slug") or ""), _user(work)
+    )
     under = params.get("under")
     year = params.get("year")
     as_of = params.get("as_of")
@@ -574,7 +714,10 @@ def objects_export(work: Work) -> dict[str, Any]:
     from app.modules.objects import linked
 
     object_type, stmt = _list_query(work)
-    defs = properties_of(work.db, object_type.id)
+    # 맡긴 사람에게 가려진 칸(열람 제한, ADR 0112)은 열째 뺀다 — 파일이 화면에서 가린 것을 열지
+    # 않게. 정렬도 그 칸이면 이름순.
+    hidden = viewlimits.limits_of(work.user).masked_keys(object_type.id)
+    defs = [one for one in properties_of(work.db, object_type.id) if one.key not in hidden]
     more_columns = _linked_columns(work, object_type)
     total = int(
         work.db.scalar(select(func.count()).select_from(stmt.order_by(None).subquery())) or 0
@@ -592,7 +735,9 @@ def objects_export(work: Work) -> dict[str, Any]:
     out.write(("﻿" + _csv_line(columns, None)).encode() if fmt == "csv" else b'{"rows": [\n')
     done = 0
     rows = work.db.scalars(
-        apply_sort(stmt, object_type.list_view or {}).execution_options(yield_per=EXPORT_CHUNK)
+        apply_sort(stmt, object_type.list_view or {}, hidden).execution_options(
+            yield_per=EXPORT_CHUNK
+        )
     )
     for part in rows.partitions():
         found = list(part)
@@ -1152,6 +1297,7 @@ def metric_insights(work: Work) -> dict[str, Any]:
         "plans": found.plans,
         "found": found.found,
         "new": found.new,
+        "notified": found.notified,
         "failed": found.failed[:20],
     }
 
@@ -1187,8 +1333,9 @@ def ontology_retype(work: Work) -> dict[str, Any]:
 
 
 def ontology_rename(work: Work) -> dict[str, Any]:
-    """속성 키 변경 — 값이 있는 객체가 많은 타입(ADR 0093). 계획 → 사람 확정 → 적용.
-    화면과 **같은 함수**(`ontology.routes.run_rename_job`)를 부른다."""
+    """키 · slug 변경 — 값이 있는 객체가 많은 타입의 속성 키(ADR 0093), 선 · 값이 많은 관계
+    종류 · 공통 속성 · 관계 칸(ADR 0108, `params.target`). 계획 → 사람 확정 → 적용. 화면과
+    **같은 함수**(`ontology.routes.run_rename_job`)를 부른다."""
     user = _user(work)
     if not user.is_system_admin:
         raise Forbidden(code("JOBS", 21), "키 변경은 시스템 관리자만 합니다.")
@@ -1319,7 +1466,7 @@ register(
     Kind("ontology_retype", "속성 종류 변경", False, True, ontology_retype, admin_only=True)
 )
 register(
-    Kind("ontology_rename", "속성 키 변경", False, True, ontology_rename, admin_only=True)
+    Kind("ontology_rename", "키 · slug 변경", False, True, ontology_rename, admin_only=True)
 )
 register(Kind("ontology_move", "객체 옮기기", False, True, ontology_move, admin_only=True))
 register(Kind("relations_import", "관계 일괄 입력", True, True, relations_import, public=True))
@@ -1330,6 +1477,47 @@ register(Kind("objects_export", "객체 내보내기", False, False, objects_exp
 register(Kind("objects_census", "전수 집계", False, False, objects_census))
 register(Kind("ontology_export", "온톨로지 통째로 내보내기", False, False, ontology_export))
 register(Kind("relations_export", "관계 내보내기", False, False, relations_export))
+# 데이터 이관(ADR 0104) — 셋 다 시스템 관리자만, 전용 경로(`/api/migration`)로만 넣는다. 계획의
+# 적용은 따로 둔 종류(`migration_apply`)이고, 일반 적용 경로로는 받지 않는다(부서 맞춤표 ·
+# 지문).
+register(
+    Kind(
+        "migration_export",
+        "데이터 이관 내보내기",
+        False,
+        False,
+        migration_export,
+        admin_only=True,
+        # 꾸러미가 10GB 까지다(`job_migration_max_bytes`) — 디스크에 흘려 쓰는 데 몇 시간.
+        max_seconds=24 * 3600,
+    )
+)
+register(
+    Kind(
+        "migration_plan",
+        "데이터 이관 가져오기",
+        True,
+        True,
+        migration_plan,
+        admin_only=True,
+        max_file_setting="job_migration_max_bytes",
+        apply_kind="migration_apply",
+        apply_route="POST /api/migration/plans/{job_id}/apply",
+        max_seconds=24 * 3600,
+    )
+)
+register(
+    Kind(
+        "migration_apply",
+        "데이터 이관 적용",
+        True,
+        False,
+        migration_apply,
+        admin_only=True,
+        max_file_setting="job_migration_max_bytes",
+        max_seconds=24 * 3600,
+    )
+)
 register(
     Kind(
         "webhook_dispatch",
@@ -1338,6 +1526,9 @@ register(
         False,
         webhook_dispatch,
         allow_system=True,
+        # 한 바퀴가 스스로 2분에서 끊는다(`webhooks.RUN_BUDGET_SECONDS`) — 30분이면 멈춘
+        # 것이다.
+        max_seconds=30 * 60,
     )
 )
 register(
@@ -1349,6 +1540,8 @@ register(
         metrics_recompute,
         allow_system=True,
         admin_only=True,
+        # 사람의 「다시 세기」 는 지표 여럿을 한 작업으로 전량 센다.
+        max_seconds=6 * 3600,
     )
 )
 register(
@@ -1440,6 +1633,8 @@ register(
         datasource_sync,
         allow_system=True,
         admin_only=True,
+        # 처음 받기 · 전량 대조는 몇백만 줄을 읽는다.
+        max_seconds=6 * 3600,
     )
 )
 register(
@@ -1473,6 +1668,7 @@ register(
         datasource_sync_round,
         allow_system=True,
         admin_only=True,
+        max_seconds=6 * 3600,
     )
 )
 register(
@@ -1518,6 +1714,8 @@ register(
         semantic_sync,
         allow_system=True,
         admin_only=True,
+        # 하루 한 번의 「전부」 는 CPU 의 Ollama 로 몇십만 객체를 뜻의 자리로 바꾼다.
+        max_seconds=12 * 3600,
     )
 )
 
@@ -1548,6 +1746,8 @@ register(
         alias_suggest,
         allow_system=True,
         admin_only=True,
+        # 스스로 10분에서 멈춘다(`misses.refresh`).
+        max_seconds=3600,
     )
 )
 

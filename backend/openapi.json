@@ -5410,6 +5410,50 @@
         }
       }
     },
+    "/api/jobs/{job_id}/download-ticket": {
+      "post": {
+        "tags": [
+          "jobs"
+        ],
+        "summary": "Download Ticket",
+        "description": "결과 파일을 **브라우저가 바로** 받는 한 번 쓰는 표(2분) — 받은 `url` 로 이동하면\n(Authorization 없이) 파일로 흘려 받는다. 화면이 fetch → blob 으로 받으면 수 GB 의 결과(이관\n꾸러미)가 탭의 메모리를 다 쓴다. 볼 수 있는 작업이면 낸다(받기와 같은 규칙).",
+        "operationId": "download_ticket_api_jobs__job_id__download_ticket_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DownloadTicketOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/jobs/{job_id}/download": {
       "get": {
         "tags": [
@@ -5427,6 +5471,26 @@
               "format": "uuid",
               "title": "Job Id"
             }
+          },
+          {
+            "name": "ticket",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "minLength": 20,
+                  "maxLength": 200
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "한 번 쓰는 표(`POST /api/jobs/{id}/download-ticket`) — 주면 Authorization 없이 받는다",
+              "title": "Ticket"
+            },
+            "description": "한 번 쓰는 표(`POST /api/jobs/{id}/download-ticket`) — 주면 Authorization 없이 받는다"
           }
         ],
         "responses": {
@@ -5989,6 +6053,184 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ontology/view-restrictions": {
+      "get": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "View Restrictions",
+        "operationId": "view_restrictions_api_ontology_view_restrictions_get",
+        "parameters": [
+          {
+            "name": "type_slug",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 64
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "이 타입의 규칙만",
+              "title": "Type Slug"
+            },
+            "description": "이 타입의 규칙만"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewRestrictionsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "View Restriction Create",
+        "operationId": "view_restriction_create_api_ontology_view_restrictions_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ViewRestrictionIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewRestrictionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ontology/view-restrictions/{rule_id}": {
+      "patch": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "View Restriction Update",
+        "operationId": "view_restriction_update_api_ontology_view_restrictions__rule_id__patch",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ViewRestrictionPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ViewRestrictionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "View Restriction Delete",
+        "operationId": "view_restriction_delete_api_ontology_view_restrictions__rule_id__delete",
+        "parameters": [
+          {
+            "name": "rule_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Rule Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -8088,6 +8330,466 @@
         }
       }
     },
+    "/api/ontology/relation-types/{slug}/rename": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Rename Relation Slug",
+        "description": "**관계 종류 slug 변경**(ADR 0108) — 정의 · 관계 · 해제된 관계의 기록 · 제안된 관계 · 원 표와 맺은 관계 · 그래프 계산의 결과 · 주소의 걸음(`out.<slug>` · `in.<slug>`) · 트리 설정 · 데이터 소스의 관계 대응을 한 번에 바꾼다. 관계의 `updated_at` 은 그대로다.\n\n`apply=false`(기본)면 계획(`places` · `warnings` · `errors`), 적용 직전 정의를 스냅샷으로\n남긴다. 옮길 것(선 · 값이 있는 객체)이 2만을 넘으면 ONTOLOGY-105 — 같은 주소의 `/job` 으로\n작업을 만든다. 외부에 공개된 것이면 `accept_core`(ONTOLOGY-46), 미리 본 계획의 `fingerprint`\n를 `expected_fingerprint` 로 보내면 그 사이 달라졌을 때 바꾸지 않는다(ONTOLOGY-114).",
+        "operationId": "rename_relation_slug_api_ontology_relation_types__slug__rename_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenameOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ontology/relation-types/{slug}/rename/job": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Rename Relation Slug Job",
+        "description": "관계 종류 slug 변경을 **작업으로** — 계획 작업을 만든다(`POST /api/jobs/{id}/apply`).",
+        "operationId": "rename_relation_slug_job_api_ontology_relation_types__slug__rename_job_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ontology/interfaces/{slug}/rename": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Rename Interface Slug",
+        "description": "**인터페이스 slug 변경**(ADR 0108) — 정의 · 구현 타입의 인터페이스 목록 · 이어받는 인터페이스 · 그것을 가리키는 참조 칸 · 관계 종류의 끝 · 주소 · 웹훅 · 못 찾은 말을 한 번에 바꾼다. 객체는 그대로다.\n\n`apply=false`(기본)면 계획(`places` · `warnings` · `errors`), 적용 직전 정의를 스냅샷으로\n남긴다. 옮길 것(선 · 값이 있는 객체)이 2만을 넘으면 ONTOLOGY-105 — 같은 주소의 `/job` 으로\n작업을 만든다. 외부에 공개된 것이면 `accept_core`(ONTOLOGY-46), 미리 본 계획의 `fingerprint`\n를 `expected_fingerprint` 로 보내면 그 사이 달라졌을 때 바꾸지 않는다(ONTOLOGY-114).",
+        "operationId": "rename_interface_slug_api_ontology_interfaces__slug__rename_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenameOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ontology/interfaces/{slug}/rename/job": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Rename Interface Slug Job",
+        "description": "인터페이스 slug 변경을 **작업으로**.",
+        "operationId": "rename_interface_slug_job_api_ontology_interfaces__slug__rename_job_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ontology/interfaces/{slug}/properties/{key}/rename-key": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Rename Interface Property Key",
+        "description": "**공통 속성 키 변경**(ADR 0108) — 인터페이스의 정의와 구현 타입 **전부**의 정의 · 객체 값 · 타입 설정 · 데이터 소스 칸 대응 · 주소를 한 번에 바꾼다. 구현 타입 하나라도 막히면 막는다(같은 키를 다른 인터페이스도 정함, 이미 있는 키 · 남은 저장값 …).\n\n`apply=false`(기본)면 계획(`places` · `warnings` · `errors`), 적용 직전 정의를 스냅샷으로\n남긴다. 옮길 것(선 · 값이 있는 객체)이 2만을 넘으면 ONTOLOGY-105 — 같은 주소의 `/job` 으로\n작업을 만든다. 외부에 공개된 것이면 `accept_core`(ONTOLOGY-46), 미리 본 계획의 `fingerprint`\n를 `expected_fingerprint` 로 보내면 그 사이 달라졌을 때 바꾸지 않는다(ONTOLOGY-114).",
+        "operationId": "rename_interface_property_key_api_ontology_interfaces__slug__properties__key__rename_key_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenameOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ontology/interfaces/{slug}/properties/{key}/rename-key/job": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Rename Interface Property Key Job",
+        "description": "공통 속성 키 변경을 **작업으로**.",
+        "operationId": "rename_interface_property_key_job_api_ontology_interfaces__slug__properties__key__rename_key_job_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ontology/relation-types/{slug}/properties/{key}/rename-key": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Rename Relation Property Key",
+        "description": "**관계 속성 키 변경**(ADR 0108) — 정의 · 그 종류의 관계(원 표와 맺은 관계 · 제안 포함)마다의 값 · 수량 칸 설정 · 주소의 관계 속성(`out.<slug>~<키>`) · 데이터 소스의 관계 대응을 한 번에 바꾼다.\n\n`apply=false`(기본)면 계획(`places` · `warnings` · `errors`), 적용 직전 정의를 스냅샷으로\n남긴다. 옮길 것(선 · 값이 있는 객체)이 2만을 넘으면 ONTOLOGY-105 — 같은 주소의 `/job` 으로\n작업을 만든다. 외부에 공개된 것이면 `accept_core`(ONTOLOGY-46), 미리 본 계획의 `fingerprint`\n를 `expected_fingerprint` 로 보내면 그 사이 달라졌을 때 바꾸지 않는다(ONTOLOGY-114).",
+        "operationId": "rename_relation_property_key_api_ontology_relation_types__slug__properties__key__rename_key_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RenameOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/ontology/relation-types/{slug}/properties/{key}/rename-key/job": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Rename Relation Property Key Job",
+        "description": "관계 속성 키 변경을 **작업으로**.",
+        "operationId": "rename_relation_property_key_job_api_ontology_relation_types__slug__properties__key__rename_key_job_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/ontology/types/{slug}/properties/{key}/usage": {
       "get": {
         "tags": [
@@ -8296,7 +8998,7 @@
           "ontology"
         ],
         "summary": "Dynamic Nav",
-        "description": "동적 사이드바. **정적 메뉴를 대체하지 않고 그 아래 합류한다.**\n\n빈 묶음은 내보내지 않는다 — 제목은 「여기 여럿이 있다」 는 신호라서, 하나도\n없는데 달면 거짓말이 된다.",
+        "description": "동적 사이드바. **정적 메뉴를 대체하지 않고 그 아래 합류한다.**\n\n빈 묶음은 내보내지 않는다 — 제목은 「여기 여럿이 있다」 는 신호라서, 하나도\n없는데 달면 거짓말이 된다. 그 사람에게 타입 규칙으로 가려진 타입(열람 제한, ADR 0112)은\n싣지 않는다.",
         "operationId": "dynamic_nav_api_ontology_nav_get",
         "responses": {
           "200": {
@@ -9092,6 +9794,139 @@
                     "$ref": "#/components/schemas/MentionOut"
                   },
                   "title": "Response Mentions Api Objects  Type Slug   Object Id  Mentions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/objects/{type_slug}/deleted": {
+      "get": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Deleted Objects",
+        "description": "볼 수 있는 지운 객체 — 최근에 지운 것부터. 줄마다 되살릴 수 있나와 그 까닭.",
+        "operationId": "deleted_objects_api_objects__type_slug__deleted_get",
+        "parameters": [
+          {
+            "name": "type_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Type Slug"
+            }
+          },
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 200,
+              "description": "이름 · 식별자에 든 글자",
+              "default": "",
+              "title": "Q"
+            },
+            "description": "이름 · 식별자에 든 글자"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 200,
+              "minimum": 1,
+              "default": 50,
+              "title": "Limit"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 100000,
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DeletedPageOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/objects/{type_slug}/{object_id}/undelete": {
+      "post": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Undelete Object",
+        "description": "지운 객체를 되살린다 — 값 · 문서 · 첨부 · 관계 · 연도 · 지켜보기는 그대로 있던 것이\n돌아오고, 별칭은 지울 때 기록한 것 중 그사이 아무도 안 쓰게 된 것만 돌아온다.",
+        "operationId": "undelete_object_api_objects__type_slug___object_id__undelete_post",
+        "parameters": [
+          {
+            "name": "type_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Type Slug"
+            }
+          },
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UndeleteOut"
                 }
               }
             }
@@ -12575,6 +13410,24 @@
               "type": "string",
               "title": "Type Slug"
             }
+          },
+          {
+            "name": "Idempotency-Key",
+            "in": "header",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "같은 만들기를 다시 보낼 때 새로 만들지 않게 하는 키(ADR 0107) — 공백 없는 영문 · 숫자 · 기호 1~200자. 같은 사람 · 같은 타입 · 같은 키 · 같은 내용이면 처음 만든 객체를 돌려준다(응답 머리 `Idempotent-Replayed: true`). 24시간 남는다.",
+              "title": "Idempotency-Key"
+            },
+            "description": "같은 만들기를 다시 보낼 때 새로 만들지 않게 하는 키(ADR 0107) — 공백 없는 영문 · 숫자 · 기호 1~200자. 같은 사람 · 같은 타입 · 같은 키 · 같은 내용이면 처음 만든 객체를 돌려준다(응답 머리 `Idempotent-Replayed: true`). 24시간 남는다."
           }
         ],
         "requestBody": {
@@ -13968,6 +14821,59 @@
         }
       }
     },
+    "/api/objects/{type_slug}/{object_id}/evidence": {
+      "get": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Object Evidence",
+        "description": "**칸마다 지금 값의 근거**(ADR 0110) — 그 칸을 마지막으로 바꾼 기록과 그 근거(파일 ·\n시트 · 행 · 쪽 · 인용). 이력을 거꾸로 읽어 센다. 근거 없이 바뀐 칸은 `evidence=null`.\n이력과 같이 볼 수 있는 사람은 누구나.",
+        "operationId": "object_evidence_api_objects__type_slug___object_id__evidence_get",
+        "parameters": [
+          {
+            "name": "type_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Type Slug"
+            }
+          },
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectEvidenceOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/objects/{type_slug}/{object_id}/restore": {
       "post": {
         "tags": [
@@ -14650,7 +15556,7 @@
           "metrics"
         ],
         "summary": "List Metrics",
-        "description": "정의 전부 — 값은 보이는 것만 더하므로 정의 자체는 누구나 본다.",
+        "description": "정의 전부 — 값은 보이는 것만 더하므로 정의 자체는 누구나 본다. 열람 제한(ADR 0112)으로\n그 사람에게 가려진 지표는 빠진다.",
         "operationId": "list_metrics_api_metrics_get",
         "responses": {
           "200": {
@@ -18922,6 +19828,85 @@
         }
       }
     },
+    "/api/insights/watching": {
+      "get": {
+        "tags": [
+          "insights"
+        ],
+        "summary": "Watching",
+        "description": "내가 알림 받는 지표 — 켠 차례. `visible=false` 면 지금은 그 지표의 결론을 볼 수 없어\n알림이 가지 않는다(켜 둔 것은 남는다).",
+        "operationId": "watching_api_insights_watching_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/InsightWatchedOut"
+                  },
+                  "type": "array",
+                  "title": "Response Watching Api Insights Watching Get"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/insights/metrics/{slug}/watch": {
+      "put": {
+        "tags": [
+          "insights"
+        ],
+        "summary": "Set Watch",
+        "description": "이 지표에 새 눈여겨볼 것이 서면 알려 달라(또는 그만) — 훑기 한 번에 한 통.\n\n**그 지표의 결론이 보이는 사람만 켠다** — 켜 놓고 아무것도 안 오면 왜인지 모른다. 끄기는\n언제나 된다(못 보게 된 지표의 알림 받기를 치울 수 있어야 한다).",
+        "operationId": "set_watch_api_insights_metrics__slug__watch_put",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/InsightWatchIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InsightWatchOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/bundles/import": {
       "post": {
         "tags": [
@@ -19083,6 +20068,144 @@
             }
           },
           "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/migration/export": {
+      "post": {
+        "tags": [
+          "migration"
+        ],
+        "summary": "Export Package",
+        "description": "꾸러미 내보내기 — 작업(`migration_export`)이 된다. 결과는 `{format, counts: {types,\nrelation_types, objects, relations, aliases, documents, attachments, file_bytes, metrics,\nslides, slide_templates}, warnings}`, 파일은 `GET /api/jobs/{id}/download`\n(`<slug>-이관-<YYYYmmdd-HHMM>.zip`).",
+        "operationId": "export_package_api_migration_export_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ExportIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/migration/import": {
+      "post": {
+        "tags": [
+          "migration"
+        ],
+        "summary": "Import Package",
+        "description": "꾸러미 올리기 — 계획 작업(`migration_plan`)이 된다. 아무것도 바꾸지 않는다. 결과는\n`{format, source, fingerprint, counts: {objects, relations, documents, attachments:\n{create, update, unchanged}}, definitions, types, workspaces, conflicts, warnings,\nerrors}` — `errors` 가 있으면 적용할 수 없다(충돌도 `errors` 에 오른다).",
+        "operationId": "import_package_api_migration_import_post",
+        "requestBody": {
+          "content": {
+            "multipart/form-data": {
+              "schema": {
+                "$ref": "#/components/schemas/Body_import_package_api_migration_import_post"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/migration/plans/{job_id}/apply": {
+      "post": {
+        "tags": [
+          "migration"
+        ],
+        "summary": "Apply Plan",
+        "description": "미리 본 계획을 적용한다 — 적용 작업(`migration_apply`, 계획의 자식)이 된다. 보낸 지문이\n계획의 지문과 다르면 409(그 계획을 본 것이 아니다). 워커가 적용 직전에 계획을 다시 세워 그\n사이 이 설치가 바뀌었으면 거절한다(다시 미리 본다). 결과는 `counts` 아래 절마다 `{created,\nupdated, unchanged}` 와 `warnings`.",
+        "operationId": "apply_plan_api_migration_plans__job_id__apply_post",
+        "parameters": [
+          {
+            "name": "job_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Job Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ApplyIn"
+              }
+            }
+          }
         },
         "responses": {
           "202": {
@@ -20974,7 +22097,7 @@
           "search"
         ],
         "summary": "Search",
-        "description": "이름·식별자·별칭으로 타입을 가리지 않고 찾는다.\n\n**볼 수 있는 것만 나온다**(`visible_owner_clause`). 남의 부서 것이 수에만 잡혀도\n그것은 샌 것이다.",
+        "description": "이름·식별자·별칭으로 타입을 가리지 않고 찾는다.\n\n**볼 수 있는 것만 나온다**(`visible_owner_clause`). 남의 부서 것이 수에만 잡혀도\n그것은 샌 것이다. 뺄 타입 · 묶음은 어디서나 빠진다 — 모르는 이름은 422(SEARCH-0001).",
         "operationId": "search_api_search_get",
         "parameters": [
           {
@@ -21043,6 +22166,36 @@
               "title": "Meaning"
             },
             "description": "뜻이 가까운 것도 함께(ADR 0052) — 첫 쪽에만. 찾을 말을 뜻으로 바꾸는 데 한 번 더 든다"
+          },
+          {
+            "name": "exclude_types",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "뺄 타입 · 인터페이스(구현 타입 전부)의 slug — 여럿이면 되풀어 적는다",
+              "default": [],
+              "title": "Exclude Types"
+            },
+            "description": "뺄 타입 · 인터페이스(구현 타입 전부)의 slug — 여럿이면 되풀어 적는다"
+          },
+          {
+            "name": "exclude_groups",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              },
+              "description": "뺄 메뉴 묶음의 slug — 그 묶음의 타입 전부가 빠진다",
+              "default": [],
+              "title": "Exclude Groups"
+            },
+            "description": "뺄 메뉴 묶음의 slug — 그 묶음의 타입 전부가 빠진다"
           }
         ],
         "responses": {
@@ -21401,7 +22554,7 @@
           "server"
         ],
         "summary": "Platform Profile Live",
-        "description": "자기소개 + **지금 담긴 것**(읽을 때 센다 — 기록 · 축과 건수, 들어오는 곳, 정본이 바깥인\n타입, 지표, 확장) + **낡음**(사람이 쓴 뒤 생기고 없어진 것). 로그인한 사람(토큰)에게 —\nMCP 가 접속 때 그 사람의 토큰으로 읽어 안내문에 싣는다.",
+        "description": "자기소개 + **지금 담긴 것**(읽을 때 센다 — 기록 · 축과 건수, 들어오는 곳, 정본이 바깥인\n타입, 지표, 확장) + **낡음**(사람이 쓴 뒤 생기고 없어진 것). 로그인한 사람(토큰)에게 —\nMCP 가 접속 때 그 사람의 토큰으로 읽어 안내문에 싣는다.\n\n열람 제한(ADR 0112)이 걸리는 사람에게는 「담긴 것」 · 「지표」 를 그 사람의 것으로 바꿔\n싣는다 — 가려진 타입 · 지표의 이름이 안내문으로 새지 않게. 낡음은 설치 전체의 것으로\n센다(사람이 쓴 소개와 견주는 일이라 보는 사람과 상관없다).",
         "operationId": "platform_profile_live_api_server_profile_live_get",
         "responses": {
           "200": {
@@ -22499,6 +23652,163 @@
                 }
               }
             }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/call-examples": {
+      "get": {
+        "tags": [
+          "call-examples"
+        ],
+        "summary": "Call Examples",
+        "operationId": "call_examples_api_call_examples_get",
+        "parameters": [
+          {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "maxLength": 300,
+              "description": "물은 질문 — 비슷한 예시를 높은 것부터. 비우면 전부(최근 저장 순)",
+              "default": "",
+              "title": "Q"
+            },
+            "description": "물은 질문 — 비슷한 예시를 높은 것부터. 비우면 전부(최근 저장 순)"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 5,
+              "minimum": 1,
+              "description": "돌려줄 수(물었을 때)",
+              "default": 3,
+              "title": "Limit"
+            },
+            "description": "돌려줄 수(물었을 때)"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallExamplesOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "call-examples"
+        ],
+        "summary": "Call Example Save",
+        "operationId": "call_example_save_api_call_examples_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CallExampleIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallExampleOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/call-examples/refresh": {
+      "post": {
+        "tags": [
+          "call-examples"
+        ],
+        "summary": "Call Examples Refresh",
+        "description": "뜻의 자리가 없거나 옛 모델의 것인 예시를 지금 모델로 다시 바꾼다(「다시 계산」).",
+        "operationId": "call_examples_refresh_api_call_examples_refresh_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CallExamplesRefreshOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/call-examples/{example_id}": {
+      "delete": {
+        "tags": [
+          "call-examples"
+        ],
+        "summary": "Call Example Delete",
+        "operationId": "call_example_delete_api_call_examples__example_id__delete",
+        "parameters": [
+          {
+            "name": "example_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Example Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
           },
           "422": {
             "description": "Validation Error",
@@ -26241,6 +27551,37 @@
         "title": "AnalysisAvailOut",
         "description": "이 지표에 되는 분석(ADR 0014) — 안 되면 그 이유 한 줄. 화면이 고르개를 끄고 말로\n보인다."
       },
+      "ApplyIn": {
+        "properties": {
+          "workspace_map": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Workspace Map"
+          },
+          "fingerprint": {
+            "type": "string",
+            "maxLength": 128,
+            "minLength": 1,
+            "title": "Fingerprint"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "fingerprint"
+        ],
+        "title": "ApplyIn",
+        "description": "`POST /api/migration/plans/{job_id}/apply`."
+      },
       "ApproveRequest": {
         "properties": {
           "workspace_slug": {
@@ -28055,6 +29396,21 @@
         ],
         "title": "Body_import_objects_api_objects__type_slug__import_post"
       },
+      "Body_import_package_api_migration_import_post": {
+        "properties": {
+          "file": {
+            "type": "string",
+            "contentMediaType": "application/octet-stream",
+            "title": "File",
+            "description": "이관 꾸러미(zip, `sp-migration/1`)"
+          }
+        },
+        "type": "object",
+        "required": [
+          "file"
+        ],
+        "title": "Body_import_package_api_migration_import_post"
+      },
       "Body_import_photos_api_objects__type_slug__photos_import_post": {
         "properties": {
           "file": {
@@ -29346,6 +30702,247 @@
           "items"
         ],
         "title": "CalcTopOut"
+      },
+      "CallExampleIn": {
+        "properties": {
+          "question": {
+            "type": "string",
+            "maxLength": 300,
+            "minLength": 1,
+            "title": "Question"
+          },
+          "calls": {
+            "items": {
+              "$ref": "#/components/schemas/CallIn"
+            },
+            "type": "array",
+            "maxItems": 5,
+            "minItems": 1,
+            "title": "Calls"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "question",
+          "calls"
+        ],
+        "title": "CallExampleIn"
+      },
+      "CallExampleOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "question": {
+            "type": "string",
+            "title": "Question"
+          },
+          "calls": {
+            "items": {
+              "$ref": "#/components/schemas/CallOut"
+            },
+            "type": "array",
+            "title": "Calls"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "saved_by_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved By Label"
+          },
+          "saved_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Saved At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "score": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Score"
+          },
+          "by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "뜻",
+                  "글자"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "By"
+          },
+          "stale": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Stale"
+          },
+          "meaning": {
+            "type": "boolean",
+            "title": "Meaning"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "question",
+          "calls",
+          "note",
+          "saved_by_label",
+          "saved_at",
+          "created_at",
+          "meaning"
+        ],
+        "title": "CallExampleOut"
+      },
+      "CallExamplesOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/CallExampleOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "saved": {
+            "type": "integer",
+            "title": "Saved"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "how": {
+            "type": "string",
+            "enum": [
+              "뜻",
+              "글자",
+              "전부"
+            ],
+            "title": "How"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "saved",
+          "limit",
+          "how"
+        ],
+        "title": "CallExamplesOut"
+      },
+      "CallExamplesRefreshOut": {
+        "properties": {
+          "done": {
+            "type": "integer",
+            "title": "Done"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          }
+        },
+        "type": "object",
+        "required": [
+          "done"
+        ],
+        "title": "CallExamplesRefreshOut"
+      },
+      "CallIn": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{0,63}$",
+            "title": "Tool"
+          },
+          "args": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Args"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "tool"
+        ],
+        "title": "CallIn"
+      },
+      "CallOut": {
+        "properties": {
+          "tool": {
+            "type": "string",
+            "title": "Tool"
+          },
+          "args": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Args"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tool",
+          "args"
+        ],
+        "title": "CallOut"
       },
       "CandidateOut": {
         "properties": {
@@ -32340,6 +33937,9 @@
             },
             "type": "array",
             "title": "Groups"
+          },
+          "previous": {
+            "$ref": "#/components/schemas/CorePreviousNamesOut"
           }
         },
         "type": "object",
@@ -32588,6 +34188,53 @@
         "title": "CorePeriodOut",
         "description": "같은 두 객체 사이 선의 **기간 하나**(`shape=sp`) — 지난 · 앞으로의 선까지."
       },
+      "CorePreviousNamesOut": {
+        "properties": {
+          "types": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Types"
+          },
+          "interfaces": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Interfaces"
+          },
+          "relation_types": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Relation Types"
+          },
+          "properties": {
+            "additionalProperties": {
+              "items": {
+                "type": "string"
+              },
+              "type": "array"
+            },
+            "type": "object",
+            "title": "Properties"
+          }
+        },
+        "type": "object",
+        "title": "CorePreviousNamesOut",
+        "description": "정의 창구에 싣는 **옛 이름**(ADR 0108) — 지금 이름 → 옛 이름들(옛 것부터, 지금 이름은\n제외). 바뀐 적 없는 것은 싣지 않는다.\n\n정의(`ontology`)는 가져오기와 같은 모양이라 칸을 더하지 않는다 — 0.4.96 까지의 받는 쪽은\n모르는 칸을 거절한다(`bundles/export._shared`). 그래서 옆에 따로 싣는다."
+      },
       "CorePropertyOut": {
         "properties": {
           "key": {
@@ -32639,6 +34286,13 @@
             "type": "string",
             "title": "Help",
             "default": ""
+          },
+          "previous_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Previous Keys"
           }
         },
         "type": "object",
@@ -32760,6 +34414,13 @@
             "type": "string",
             "title": "Lineage Source",
             "default": ""
+          },
+          "previous_slugs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Previous Slugs"
           }
         },
         "type": "object",
@@ -33731,6 +35392,13 @@
               }
             ],
             "title": "Moved To"
+          },
+          "previous_slugs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Previous Slugs"
           }
         },
         "type": "object",
@@ -35927,6 +37595,115 @@
         "title": "DeletePlanOut",
         "description": "**지우기 전에 무엇이 막고, 무엇이 함께 사라지고, 무엇이 남는지.**\n\n삭제 경로와 같은 함수가 센다 — 미리 보기가 따로 세면 「미리 보기는 된다는데 지우면 거절」\n이 되고, 그때 어느 쪽이 맞는지 알 방법이 없다."
       },
+      "DeletedObjectOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "deleted_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Deleted At"
+          },
+          "deleted_by": {
+            "type": "string",
+            "title": "Deleted By"
+          },
+          "how": {
+            "type": "string",
+            "enum": [
+              "delete",
+              "detach",
+              "merge",
+              "undo",
+              "source",
+              "other"
+            ],
+            "title": "How"
+          },
+          "merged_into": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/MergedIntoOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "aliases": {
+            "type": "integer",
+            "title": "Aliases"
+          },
+          "can_undelete": {
+            "type": "boolean",
+            "title": "Can Undelete"
+          },
+          "blocked": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Blocked"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "key",
+          "deleted_at",
+          "deleted_by",
+          "how",
+          "merged_into",
+          "aliases",
+          "can_undelete",
+          "blocked"
+        ],
+        "title": "DeletedObjectOut"
+      },
+      "DeletedPageOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/DeletedObjectOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "DeletedPageOut"
+      },
       "DeliveryOut": {
         "properties": {
           "id": {
@@ -36727,6 +38504,36 @@
         "title": "DoneIn",
         "description": "작성 완료 — 켜고 끈다."
       },
+      "DownloadTicketOut": {
+        "properties": {
+          "ticket": {
+            "type": "string",
+            "title": "Ticket"
+          },
+          "url": {
+            "type": "string",
+            "title": "Url"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Expires At"
+          },
+          "expires_in_seconds": {
+            "type": "integer",
+            "title": "Expires In Seconds"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ticket",
+          "url",
+          "expires_at",
+          "expires_in_seconds"
+        ],
+        "title": "DownloadTicketOut",
+        "description": "결과 파일을 **브라우저가 바로** 받는 한 번 쓰는 표 — 화면이 fetch → blob 으로 받으면 수\nGB 의 이관 꾸러미가 탭의 메모리를 다 쓴다. 표가 든 주소(`url`)로 이동하면(머리 없이)\n브라우저가 파일로 흘려 받는다."
+      },
       "EdgeOut": {
         "properties": {
           "id": {
@@ -37262,6 +39069,39 @@
         ],
         "title": "ExplodeTotalsOut"
       },
+      "ExportIn": {
+        "properties": {
+          "groups": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Groups"
+          },
+          "files": {
+            "type": "boolean",
+            "title": "Files",
+            "default": true
+          },
+          "extras": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "metrics",
+                "slides"
+              ]
+            },
+            "type": "array",
+            "maxItems": 2,
+            "title": "Extras"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ExportIn",
+        "description": "`POST /api/migration/export` — 아무것도 안 보내면 전부(첨부 파일 포함, 덧붙임 없이)."
+      },
       "ExportRequest": {
         "properties": {
           "group": {
@@ -37426,6 +39266,62 @@
           "enabled"
         ],
         "title": "ExtensionPatchIn"
+      },
+      "FieldEvidenceOut": {
+        "properties": {
+          "evidence": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          },
+          "actor_label": {
+            "type": "string",
+            "title": "Actor Label"
+          },
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "entry_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Entry Id"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "evidence",
+          "at",
+          "actor_label",
+          "action",
+          "entry_id"
+        ],
+        "title": "FieldEvidenceOut",
+        "description": "칸 하나의 지금 값이 **어디서 왔나**(ADR 0110) — 그 칸을 마지막으로 바꾼 기록."
       },
       "FieldOptionOut": {
         "properties": {
@@ -39471,6 +41367,18 @@
               }
             ]
           },
+          "evidence": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Evidence"
+          },
           "document": {
             "anyOf": [
               {
@@ -40374,6 +42282,76 @@
           "off"
         ],
         "title": "InsightSettingOut"
+      },
+      "InsightWatchIn": {
+        "properties": {
+          "on": {
+            "type": "boolean",
+            "title": "On",
+            "default": true
+          }
+        },
+        "type": "object",
+        "title": "InsightWatchIn",
+        "description": "알림 받기를 켜고 끈다(ADR 0109). 같은 것을 다시 보내도 같은 답."
+      },
+      "InsightWatchOut": {
+        "properties": {
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "watching": {
+            "type": "boolean",
+            "title": "Watching"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slug",
+          "watching"
+        ],
+        "title": "InsightWatchOut"
+      },
+      "InsightWatchedOut": {
+        "properties": {
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "since": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Since"
+          },
+          "visible": {
+            "type": "boolean",
+            "title": "Visible"
+          },
+          "insights_off": {
+            "type": "boolean",
+            "title": "Insights Off"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slug",
+          "label",
+          "since",
+          "visible",
+          "insights_off",
+          "is_active"
+        ],
+        "title": "InsightWatchedOut",
+        "description": "내가 알림 받는 지표 하나."
       },
       "InsightsOut": {
         "properties": {
@@ -44288,6 +46266,36 @@
           "relations_dropped": {
             "type": "integer",
             "title": "Relations Dropped"
+          },
+          "documents_moved": {
+            "type": "integer",
+            "title": "Documents Moved",
+            "default": 0
+          },
+          "documents_appended": {
+            "type": "integer",
+            "title": "Documents Appended",
+            "default": 0
+          },
+          "documents_kept": {
+            "type": "integer",
+            "title": "Documents Kept",
+            "default": 0
+          },
+          "mentions_moved": {
+            "type": "integer",
+            "title": "Mentions Moved",
+            "default": 0
+          },
+          "watches_moved": {
+            "type": "integer",
+            "title": "Watches Moved",
+            "default": 0
+          },
+          "elsewhere_moved": {
+            "type": "integer",
+            "title": "Elsewhere Moved",
+            "default": 0
           }
         },
         "type": "object",
@@ -44298,6 +46306,25 @@
           "relations_dropped"
         ],
         "title": "MergeResultOut"
+      },
+      "MergedIntoOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "label"
+        ],
+        "title": "MergedIntoOut"
       },
       "MetricIn": {
         "properties": {
@@ -45830,6 +47857,28 @@
             ],
             "title": "Aliases Mode",
             "default": "add"
+          },
+          "sources": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sources"
           }
         },
         "type": "object",
@@ -45907,6 +47956,22 @@
           "label"
         ],
         "title": "ObjectCreateRequest"
+      },
+      "ObjectEvidenceOut": {
+        "properties": {
+          "fields": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/FieldEvidenceOut"
+            },
+            "type": "object",
+            "title": "Fields"
+          }
+        },
+        "type": "object",
+        "required": [
+          "fields"
+        ],
+        "title": "ObjectEvidenceOut"
       },
       "ObjectInterfaceOut": {
         "properties": {
@@ -46224,6 +48289,13 @@
             "additionalProperties": true,
             "type": "object",
             "title": "Properties"
+          },
+          "hidden_properties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Hidden Properties"
           },
           "ref_labels": {
             "additionalProperties": {
@@ -48533,6 +50605,18 @@
             },
             "type": "array",
             "title": "Scopes"
+          },
+          "purpose": {
+            "anyOf": [
+              {
+                "type": "string",
+                "const": "pipeline_kit"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purpose"
           }
         },
         "type": "object",
@@ -48549,6 +50633,11 @@
           },
           "pat": {
             "$ref": "#/components/schemas/PatOut"
+          },
+          "replaced": {
+            "type": "integer",
+            "title": "Replaced",
+            "default": 0
           }
         },
         "type": "object",
@@ -53208,6 +55297,28 @@
             ],
             "title": "Mode",
             "default": "add"
+          },
+          "sources": {
+            "anyOf": [
+              {
+                "items": {
+                  "anyOf": [
+                    {
+                      "additionalProperties": true,
+                      "type": "object"
+                    },
+                    {
+                      "type": "null"
+                    }
+                  ]
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sources"
           }
         },
         "type": "object",
@@ -54579,6 +56690,11 @@
             "type": "array",
             "title": "Core Consumers"
           },
+          "core": {
+            "type": "boolean",
+            "title": "Core",
+            "default": false
+          },
           "snapshot_id": {
             "anyOf": [
               {
@@ -54666,7 +56782,7 @@
           "to"
         ],
         "title": "RenameRequest",
-        "description": "속성 키 · 타입 slug 바꾸기(ADR 0093) — `apply=false`(기본)면 계획만."
+        "description": "속성 키 · 타입 slug 바꾸기(ADR 0093), 관계 종류 · 인터페이스 slug · 공통 속성 · 관계\n칸 키 바꾸기(ADR 0108) — `apply=false`(기본)면 계획만."
       },
       "RenderOut": {
         "properties": {
@@ -58145,6 +60261,35 @@
         "title": "ScheduleItem",
         "description": "일정의 한 단계 — 날짜와 짧은 이름(「설계 변경」 · 비워도 된다)."
       },
+      "SearchExcludedOut": {
+        "properties": {
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "types": {
+            "type": "integer",
+            "title": "Types"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slug",
+          "label",
+          "kind",
+          "types"
+        ],
+        "title": "SearchExcludedOut",
+        "description": "뺀 것 하나 — 무엇을 빼고 찾았는지 답이 말한다(보낸 이름이 맞았는지 보는 근거)."
+      },
       "SearchMeaningOut": {
         "properties": {
           "id": {
@@ -58250,6 +60395,11 @@
             "title": "Records",
             "default": 0
           },
+          "projected": {
+            "type": "integer",
+            "title": "Projected",
+            "default": 0
+          },
           "items": {
             "items": {
               "$ref": "#/components/schemas/app__modules__search__schemas__SearchHitOut"
@@ -58281,6 +60431,14 @@
             "type": "integer",
             "title": "Posts Total",
             "default": 0
+          },
+          "excluded": {
+            "items": {
+              "$ref": "#/components/schemas/SearchExcludedOut"
+            },
+            "type": "array",
+            "title": "Excluded",
+            "default": []
           },
           "meaning": {
             "items": {
@@ -62743,6 +64901,51 @@
         ],
         "title": "TypeNodeOut"
       },
+      "UndeleteOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "type_slug": {
+            "type": "string",
+            "title": "Type Slug"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "aliases_restored": {
+            "type": "integer",
+            "title": "Aliases Restored"
+          },
+          "aliases_skipped": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Aliases Skipped"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type_slug",
+          "label",
+          "aliases_restored",
+          "aliases_skipped",
+          "notes"
+        ],
+        "title": "UndeleteOut"
+      },
       "UnreadCountOut": {
         "properties": {
           "unread": {
@@ -62934,6 +65137,258 @@
           "value"
         ],
         "title": "ValueMissOut"
+      },
+      "ViewRestrictionIn": {
+        "properties": {
+          "type_slug": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Type Slug"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "type",
+              "row",
+              "field"
+            ],
+            "title": "Kind"
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 48,
+            "title": "Key",
+            "description": "값 · 칸 규칙의 속성 키",
+            "default": ""
+          },
+          "values": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Values",
+            "description": "값 규칙 — 이 값이면 가린다"
+          },
+          "workspaces": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Workspaces",
+            "description": "볼 수 있는 부서의 slug"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 300,
+            "title": "Note",
+            "description": "왜 가리나",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type_slug",
+          "kind",
+          "workspaces"
+        ],
+        "title": "ViewRestrictionIn",
+        "description": "규칙 하나 — 타입 전부(`type`) · 값이 맞는 객체(`row`) · 칸(`field`). 볼 수 있는 사람은\n고른 부서의 구성원과 시스템 관리자."
+      },
+      "ViewRestrictionOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "type_slug": {
+            "type": "string",
+            "title": "Type Slug"
+          },
+          "type_label": {
+            "type": "string",
+            "title": "Type Label"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "kind_label": {
+            "type": "string",
+            "title": "Kind Label"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "key_label": {
+            "type": "string",
+            "title": "Key Label"
+          },
+          "values": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Values"
+          },
+          "workspaces": {
+            "items": {
+              "$ref": "#/components/schemas/ViewRestrictionWorkspaceOut"
+            },
+            "type": "array",
+            "title": "Workspaces"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "applies_to_me": {
+            "type": "boolean",
+            "title": "Applies To Me"
+          },
+          "created_by_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created By Label"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type_slug",
+          "type_label",
+          "kind",
+          "kind_label",
+          "key",
+          "key_label",
+          "values",
+          "workspaces",
+          "note",
+          "applies_to_me",
+          "created_by_label",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ViewRestrictionOut"
+      },
+      "ViewRestrictionPatch": {
+        "properties": {
+          "values": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 50
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Values"
+          },
+          "workspaces": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 20,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspaces"
+          },
+          "note": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 300
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Note"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "ViewRestrictionPatch",
+        "description": "바꿀 것만 — 종류 · 타입 · 칸은 못 바꾼다(지우고 새로 만든다)."
+      },
+      "ViewRestrictionWorkspaceOut": {
+        "properties": {
+          "slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Slug"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slug",
+          "name"
+        ],
+        "title": "ViewRestrictionWorkspaceOut"
+      },
+      "ViewRestrictionsOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/ViewRestrictionOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total"
+        ],
+        "title": "ViewRestrictionsOut"
       },
       "VisitsIn": {
         "properties": {

@@ -10,6 +10,7 @@ from __future__ import annotations
 import uuid
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
@@ -600,3 +601,47 @@ def test_바뀐_것이_없는_무덤만의_묶음은_판을_안_남긴다(
     assert done["tombstones"]["rows"][0]["action"] == "unchanged", done
     db.expire_all()
     assert runs() == before
+
+
+def test_적용은_넣을_타입을_정의보다_먼저_차례로_잠그고_미리_보기는_잠그지_않는다(
+    client: TestClient, admin: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """묶음은 바깥 트랜잭션 하나라 타입 잠금이 끝까지 간다 — 묶음의 차례대로 잡으면 반대
+    차례로 잡는 옮기기 · 다른 묶음과 서로 기다렸다. 미리 보기는 롤백되니 잠글 까닭이 없다 —
+    큰 묶음을 미리 보는 몇 분 동안 그 타입의 만들기가 줄을 섰다(2026-12-06 검토)."""
+    from app.modules.objects import keylock
+    from app.modules.ontology import importer
+
+    first, _ = _bundle(admin.workspace)
+    done = _send(client, admin, first, apply=True)
+    assert done["applied"] is True, done
+    # 이미 있는 두 타입에 같은 묶음을 다시 — 정의 단계도 함께 돈다.
+    again = first
+    seen: list[str] = []
+    real_types, real_type, real_apply = keylock.hold_types, keylock.hold_type, importer.apply
+
+    def types(db: Any, rows: Any) -> None:
+        seen.append("types:" + ",".join(sorted(one.slug for one in rows)))
+        real_types(db, rows)
+
+    def one(db: Any, object_type: Any, defs: Any = None) -> None:
+        seen.append(f"type:{object_type.slug}")
+        real_type(db, object_type, defs)
+
+    def ontology(*args: Any, **kwargs: Any) -> Any:
+        seen.append("ontology")
+        return real_apply(*args, **kwargs)
+
+    monkeypatch.setattr(keylock, "hold_types", types)
+    monkeypatch.setattr(keylock, "hold_type", one)
+    monkeypatch.setattr(importer, "apply", ontology)
+
+    preview = _send(client, admin, again)
+    assert preview["applied"] is False
+    assert [one for one in seen if one != "ontology"] == []
+
+    seen.clear()
+    _send(client, admin, again, apply=True)
+    wanted = sorted(batch["type_slug"] for batch in again["objects"])
+    assert seen[0] == "types:" + ",".join(wanted), seen
+    assert seen.index("ontology") > 0

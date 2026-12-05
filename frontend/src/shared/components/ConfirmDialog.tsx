@@ -45,6 +45,13 @@ export function ConfirmDialog({
 }: ConfirmDialogProps) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<ApiError | Error | null>(null)
+  // **다시 열면 지난 실패를 지운다.** 부르는 쪽은 창을 놔둔 채 `open` 만 바꾸므로, 안 지우면 다음
+  // 대상의 창이 앞 대상의 실패를 띄운 채 열린다 — 사람은 그것을 이 대상의 실패로 읽는다.
+  const [wasOpen, setWasOpen] = useState(open)
+  if (open !== wasOpen) {
+    setWasOpen(open)
+    if (open) setError(null)
+  }
 
   async function run() {
     setBusy(true)

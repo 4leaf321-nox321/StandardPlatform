@@ -2,7 +2,7 @@
  * 지표 목록이 지키는 것 — **신선도를 숨기지 않고, 다시 세는 일은 작업으로 기다린다.**
  */
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -126,6 +126,47 @@ describe('지표 목록', () => {
     await waitFor(() => expect(jobsApi.waitFor).toHaveBeenCalledWith('j1'))
     expect(metricsApi.recompute).toHaveBeenCalledWith('cases_monthly')
     expect(metricsApi.list).toHaveBeenCalledTimes(2)
+  })
+
+  it('다시 계산 단추는 지표마다 따로 잠긴다 — 다른 지표를 눌러도, 먼저 것이 끝나도 도는 것은 잠긴 채', async () => {
+    metricsApi.list.mockResolvedValue([
+      metric(),
+      metric({ id: 'm2', slug: 'cases_weekly', label: '주별 인입' }),
+    ])
+    metricsApi.recompute.mockImplementation(async (slug: string) => ({
+      id: `job-${slug}`,
+      status: 'queued',
+    }))
+    // 작업을 손으로 끝낸다.
+    const finish: Record<string, () => void> = {}
+    jobsApi.waitFor.mockImplementation(
+      (id: string) =>
+        new Promise((resolve) => {
+          finish[id] = () => resolve({ id, status: 'done', error: null })
+        }),
+    )
+    await mount()
+    const button = (label: string) =>
+      within(screen.getByRole('link', { name: label }).closest('li')!).getByRole('button', {
+        name: '지금 다시 계산',
+      })
+    await waitFor(() => expect(screen.getByText('주별 인입')).toBeInTheDocument())
+
+    await userEvent.click(button('월별 인입'))
+    await waitFor(() => expect(jobsApi.waitFor).toHaveBeenCalledWith('job-cases_monthly'))
+    await userEvent.click(button('주별 인입'))
+    await waitFor(() => expect(jobsApi.waitFor).toHaveBeenCalledWith('job-cases_weekly'))
+    expect(button('월별 인입')).toBeDisabled()
+    expect(button('주별 인입')).toBeDisabled()
+    await userEvent.click(button('월별 인입'))
+    expect(metricsApi.recompute).toHaveBeenCalledTimes(2)
+
+    finish['job-cases_monthly']()
+    await waitFor(() => expect(button('월별 인입')).toBeEnabled())
+    expect(button('주별 인입')).toBeDisabled()
+
+    finish['job-cases_weekly']()
+    await waitFor(() => expect(button('주별 인입')).toBeEnabled())
   })
 
   it('관리자가 아니면 읽기만', async () => {

@@ -36,7 +36,7 @@ from app.modules.notifications import services as notifications
 from app.modules.objects.models import ObjectInstance, ObjectRelation, ObjectWatch
 from app.modules.objects.system import HIDDEN_LABEL
 from app.modules.ontology.models import ObjectType, PropertyDef, RelationType
-from app.shared import events
+from app.shared import events, viewlimits
 from app.shared.batches import chunks
 from app.shared.permissions import visible_owner_clause
 
@@ -54,11 +54,13 @@ RELATION_TABLES = frozenset({"object_relations", "object_links"})
 
 #: 알릴 만한 것 — 객체 자신이 바뀌는 일과 그것에 걸린 선의 일. 만들기는 뺀다(막 만든 사람만
 #: 지켜보고 있고, 그 사람은 방금 자기가 만들었다). 「이력의 그 값으로」(`object_restore`)는
-#: 고치기와 같은 `object.update` 로 남는다 — 지운 객체를 되살리는 길은 없다(AGENTS.md).
+#: 고치기와 같은 `object.update` 로 남는다. 지운 객체를 되살리면(ADR 0106) 지켜보던 사람에게
+#: 알린다 — 지켜보기는 지워도 남아 있다.
 WATCHED_ACTIONS = {
     "object.update",
     "object.delete",
     "object.merge",
+    "object.undelete",
     *RELATION_ACTIONS,
     "object.years.set",
     "object.attachment.add",
@@ -75,7 +77,8 @@ _SWALLOWS_RELATIONS = frozenset({"object.delete", "object.merge"})
 LABELS = {
     "object.update": "값이 수정됐습니다",
     "object.delete": "삭제됐습니다",
-    "object.merge": "다른 객체에 병합됐습니다",
+    "object.merge": "다른 객체가 이 객체에 병합됐습니다",
+    "object.undelete": "삭제했던 객체를 되살렸습니다",
     # 선의 말은 용어집대로(추가 · 수정 · 해제) — 처음으로 화면에 나가는 문구다.
     "object.relation.add": "관계가 추가됐습니다",
     "object.relation.update": "관계가 수정됐습니다",
@@ -143,7 +146,9 @@ FIXED_LABELS = {
 }
 
 
-def _changed_fields(one: events.ChangeEvent, labels: dict[str, str]) -> str:
+def _changed_fields(
+    one: events.ChangeEvent, labels: dict[str, str], hidden: frozenset[str] = frozenset()
+) -> str:
     """무엇이 바뀌었나 — **사람이 읽는 칸 이름으로.**
 
     `properties.weight` 같은 내부 키를 그대로 내보내면 알림을 받은 사람은 그것이
@@ -151,7 +156,7 @@ def _changed_fields(one: events.ChangeEvent, labels: dict[str, str]) -> str:
     (열지 말지 정하기)이 안 된다.
 
     **값은 안 싣는다**: 알림은 못 보는 사람에게도 남고, 남의 부서 값이 거기 적히면
-    그것은 샌 것이다.
+    그것은 샌 것이다. 받는 사람에게 가려진 칸(`hidden`, 열람 제한 ADR 0112)은 이름도 안 싣는다.
     """
     shown: list[str] = []
     for key, change in (one.changes or {}).items():
@@ -160,7 +165,9 @@ def _changed_fields(one: events.ChangeEvent, labels: dict[str, str]) -> str:
         if key == "properties":
             # 속성은 통째로 한 칸에 담겨 온다(JSONB) — **무엇이 바뀌었는지는 그 안에
             # 있다.** 「속성이 바뀌었습니다」 로 뭉뚱그리면 열어 보는 수밖에 없다.
-            shown.extend(_changed_properties(change, labels))
+            shown.extend(_changed_properties(change, labels, hidden))
+            continue
+        if key.startswith("properties.") and key.split(".", 1)[1] in hidden:
             continue
         shown.append(labels.get(key, FIXED_LABELS.get(key, key.split(".")[-1])))
     if not shown:
@@ -168,15 +175,22 @@ def _changed_fields(one: events.ChangeEvent, labels: dict[str, str]) -> str:
     return ", ".join(shown[:3]) + (f" 외 {len(shown) - 3}개" if len(shown) > 3 else "")
 
 
-def _changed_properties(change: object, labels: dict[str, str]) -> list[str]:
-    """`{"before": {...}, "after": {...}}` 에서 **실제로 달라진 속성**의 이름만."""
+def _changed_properties(
+    change: object, labels: dict[str, str], hidden: frozenset[str] = frozenset()
+) -> list[str]:
+    """`{"before": {...}, "after": {...}}` 에서 **실제로 달라진 속성**의 이름만(가려진 칸
+    빼고)."""
     if not isinstance(change, dict):
         return []
     before = change.get("before") or {}
     after = change.get("after") or {}
     if not isinstance(before, dict) or not isinstance(after, dict):
         return []
-    keys = sorted(key for key in {*before, *after} if before.get(key) != after.get(key))
+    keys = sorted(
+        key
+        for key in {*before, *after}
+        if before.get(key) != after.get(key) and key not in hidden
+    )
     return [labels.get(f"properties.{key}", key) for key in keys]
 
 
@@ -410,6 +424,14 @@ def on_events(staged: list[events.ChangeEvent]) -> None:
                     looked.setdefault(end.other, []).extend(by_object[end.watched])
             seen = _visible_to(db, looked)
             sent = 0
+            limits: dict[uuid.UUID, viewlimits.ViewLimits] = {}
+
+            def hidden_of(user_id: uuid.UUID, type_id: uuid.UUID) -> frozenset[str]:
+                """받는 사람에게 가려진 칸(ADR 0112) — 사람마다 한 번 읽는다."""
+                if user_id not in limits:
+                    limits[user_id] = viewlimits.limits_of(db.get(User, user_id))
+                return limits[user_id].masked_keys(type_id)
+
             for one in wanted:
                 target = one.target_id
                 if target is None:
@@ -427,7 +449,13 @@ def on_events(staged: list[events.ChangeEvent]) -> None:
                     row = objects.get(target)
                     object_type = types.get(row.type_id) if row else None
                     slug = object_type.slug if object_type else None
-                    fields = _changed_fields(one, labels.get(row.type_id, {}) if row else {})
+                    shown_labels = labels.get(row.type_id, {}) if row else {}
+                    hidden = hidden_of(user_id, row.type_id) if row else frozenset()
+                    fields = _changed_fields(one, shown_labels, hidden)
+                    if hidden and not fields and _changed_fields(one, shown_labels):
+                        # 바뀐 것이 모두 그 사람에게 가려진 칸이면 알리지 않는다 — 「고쳤다」
+                        # 만 와도 가려진 값이 언제 바뀌는지 샌다.
+                        continue
                     # **감사 기록의 이름표를 그대로 쓰지 않는다.** 그것은 `slug:이름`
                     # 이라 타입 슬러그가 알림 제목으로 새어 나온다 — 사람이 화면에서
                     # 본 적 없는 글자다.

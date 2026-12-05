@@ -21,6 +21,7 @@ import { jobsApi } from '@/modules/jobs/api'
 import type { Job, JobProgress } from '@/modules/jobs/api'
 import { ontologyApi } from '@/modules/ontology/api'
 import type { MoveField, MoveOut, MoveRequest } from '@/modules/ontology/api'
+import { ContinueInJobs, useJobWatch } from '@/modules/ontology/jobWatch'
 import { ApiError } from '@/shared/api/client'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { Button } from '@/shared/components/ui/button'
@@ -62,6 +63,7 @@ export function MoveDialog({ type, targets, onDone, onClose }: MoveDialogProps) 
   const [progress, setProgress] = useState<JobProgress | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Error | null>(null)
+  const watch = useJobWatch()
 
   const stale = () => {
     setPlan(null)
@@ -75,7 +77,7 @@ export function MoveDialog({ type, targets, onDone, onClose }: MoveDialogProps) 
   }
 
   async function follow(started: Job): Promise<MoveOut> {
-    const done = await jobsApi.waitFor(started.id, (job) => setProgress(job.progress))
+    const done = await watch.wait(started.id, (job) => setProgress(job.progress))
     setProgress(null)
     if (done.status !== 'done' || !done.result) {
       throw new Error(done.error ?? '작업이 끝나지 않았습니다.')
@@ -104,6 +106,8 @@ export function MoveDialog({ type, targets, onDone, onClose }: MoveDialogProps) 
       setPlan(result)
       if (result.applied) onDone()
     } catch (caught) {
+      // 「작업 화면에서 계속 보기」 · 닫힘으로 기다림을 멈췄다 — 작업은 서버에서 계속 돈다.
+      if (watch.stopped()) return
       setProgress(null)
       // 미리 본 뒤 바뀌었다 — 옛 계획으로는 다시 옮기지 않게 비우고 「계획 보기」 로 돌린다.
       if (caught instanceof ApiError && caught.code.endsWith('ONTOLOGY-0114')) stale()
@@ -141,7 +145,8 @@ export function MoveDialog({ type, targets, onDone, onClose }: MoveDialogProps) 
     plan !== null && !plan.applied && plan.errors.length === 0 && (!needsCore || acceptCore)
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    // 기다리는 동안은 Esc · X · 바깥 클릭으로 닫히지 않는다(`jobWatch`).
+    <Dialog open onOpenChange={(open) => !open && !busy && onClose()}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>「{type.label}」 객체를 다른 타입으로 옮기기</DialogTitle>
@@ -307,9 +312,19 @@ export function MoveDialog({ type, targets, onDone, onClose }: MoveDialogProps) 
         </div>
 
         <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={busy}>
-            취소
-          </Button>
+          {watch.running ? (
+            <ContinueInJobs
+              job={watch.running}
+              onLeave={() => {
+                watch.stop()
+                onClose()
+              }}
+            />
+          ) : (
+            <Button variant="outline" onClick={onClose} disabled={busy}>
+              취소
+            </Button>
+          )}
           {!canApply ? (
             <Button disabled={!to || busy} onClick={() => void run(false)}>
               {busy && <Loader2 className="mr-1 size-3.5 animate-spin" />}

@@ -38,11 +38,11 @@ FORMAT = "sp-work/1"
 #: 「새 정의 없음」 을 확정했다는 표시 — 정의 파일의 지문 자리에 둔다.
 NO_DEFINITION = "none"
 WORK = "work.json"
-SOURCES = "00-원천"
+SOURCES = pipeline.WORK_SOURCES  # "00-원천"
 SURVEY = "01-조사"
 DEFINITION = "02-정의"
 MAPPING = "03-대응"
-RUNS = "runs"
+RUNS = pipeline.WORK_RUNS  # "runs"
 DOCS = "docs"
 """Word(.docx)에서 꺼낸 글 초안과 그림 — `docs/<이름>/` 의 `draft.md` · `media/` ·
 `manifest.json`."""
@@ -483,6 +483,7 @@ def _run_state(folder: Path, run: Path) -> dict[str, Any]:
         "broken": "",
         "apply_failed": "",
         "applying": "",
+        "lock": {},
     }
     closed = pipeline._read_json(run / pipeline.CLOSED, [])
     if isinstance(closed, dict):
@@ -497,7 +498,10 @@ def _run_state(folder: Path, run: Path) -> dict[str, Any]:
             str(error).splitlines()[0][:300] if str(error) else type(error).__name__
         )
         return state
-    state["sources"] = [str(one.get("name")) for one in loaded.manifest.get("sources") or []]
+    # 변환이 적은 원천(`bundle.json`)과 행의 출처가 가리키는 원천 — 문서에서 뽑은 실행도 그
+    # 문서를 「뽑음」 으로 센다.
+    named = [str(one.get("name")) for one in loaded.manifest.get("sources") or []]
+    state["sources"] = list(dict.fromkeys([*named, *pipeline.source_lock(body)]))
     state["unresolved"] = len(loaded.unresolved)
     state["objects"] = sum(len(batch.rows) for batch in loaded.objects)
     state["digest"] = pipeline.digest(body)
@@ -565,7 +569,35 @@ def _run_state(folder: Path, run: Path) -> dict[str, Any]:
             state["preview"] = "괜찮음"
         else:
             state["preview"] = "오류 있음"
+    if state["applied"]:
+        # **넣은 원천의 지문**(ADR 0110) — 미리 볼 때 적은 것이 적용한 그 묶음의 것일 때만.
+        applied = pipeline._read_json(run / pipeline.APPLIED, [])
+        lock = pipeline._read_json(run / pipeline.SOURCES_LOCK, [])
+        if (
+            isinstance(applied, dict)
+            and isinstance(lock, dict)
+            and lock.get("digest")
+            and lock.get("digest") == applied.get("digest")
+            and isinstance(lock.get("files"), dict)
+        ):
+            state["lock"] = lock["files"]
+            state["applied_at"] = str(applied.get("at") or "")
     return state
+
+
+def _last_applied(runs: list[dict[str, Any]]) -> dict[str, dict[str, Any]]:
+    """원천 이름 → **가장 최근에 적용한 실행**이 넣은 그 원천(`run` · `sha256` · `objects` ·
+    `relations`). 적용한 때(같으면 실행 이름) 차례로 뒤의 것이 이긴다."""
+    out: dict[str, dict[str, Any]] = {}
+    applied = sorted(
+        (one for one in runs if one.get("lock")),
+        key=lambda one: (str(one.get("applied_at") or ""), one["run"]),
+    )
+    for one in applied:
+        for name, entry in one["lock"].items():
+            if isinstance(entry, dict) and entry.get("sha256"):
+                out[name] = {"run": one["run"], **entry}
+    return out
 
 
 def status(folder: Path) -> dict[str, Any]:
@@ -627,6 +659,30 @@ def status(folder: Path) -> dict[str, Any]:
         ):
             one["same_as"] = applied_by[one["digest"]]
             one["screen"] = ""
+    # **원천이 지난번에 넣은 그 판인가**(ADR 0110) — 같으면 다시 뽑을 일이 없고(AI 가 같은
+    # 문서를 다시 읽지 않는다), 바뀌었으면 그 원천에서 넣은 것을 다시 확인할 일이다.
+    last = _last_applied(runs)
+    for one in sources:
+        put = last.get(one["name"])
+        if not put:
+            continue
+        current = pipeline.file_sha(folder / SOURCES / one["name"])
+        one["last"] = {
+            "run": put["run"],
+            "objects": int(put.get("objects") or 0),
+            "relations": int(put.get("relations") or 0),
+            "same": current == put["sha256"],
+            # 바뀐 원천을 다시 뽑아 둔, 아직 안 넣은 실행.
+            "redo": [
+                run["run"]
+                for run in runs
+                if one["name"] in run["sources"]
+                and not run["applied"]
+                and not run["closed"]
+                and not run["same_as"]
+                and run["run"] != put["run"]
+            ],
+        }
 
     steps: list[str] = []
     if not sources:
@@ -666,6 +722,16 @@ def status(folder: Path) -> dict[str, Any]:
                 steps.append(
                     f"{one['name']}: 추출 — run_init 뒤 objects/ · relations/ 를 쓴다"
                 )
+    for one in sources:
+        seen = one.get("last")
+        if seen and not seen["same"] and not seen["redo"]:
+            steps.append(
+                f"{one['name']}: 원천이 바뀜 — {seen['run']} 에 넣은 "
+                + _counted(seen)
+                + "를 다시 확인할 것. 이 파일만 다시 뽑아 새 실행으로 넣는다("
+                + ("table_convert" if one["kind"] in {"표", "엑셀"} else "run_init 뒤 행 파일")
+                + ") — 미리 보기가 바뀐 값만 「고침」 으로 보인다"
+            )
     for run in runs:
         if run["applied"] or run["closed"]:
             continue
@@ -731,6 +797,16 @@ def status(folder: Path) -> dict[str, Any]:
     }
 
 
+def _counted(seen: dict[str, Any]) -> str:
+    """「객체 N개 · 관계 M개」 — 없는 쪽은 뺀다."""
+    parts = [
+        f"{word} {seen[key]}개"
+        for key, word in (("objects", "객체"), ("relations", "관계"))
+        if seen.get(key)
+    ]
+    return " · ".join(parts) or "행 0개"
+
+
 def render(state: dict[str, Any]) -> str:
     lines = [
         f"작업: {state['work']} (그룹 {state['group'] or '-'})",
@@ -742,6 +818,15 @@ def render(state: dict[str, Any]) -> str:
         marks = [one["kind"], "조사함" if one["profiled"] else "조사 전"]
         if one["mapping"]:
             marks.append(f"대응 {one['mapping']}")
+        seen = one.get("last")
+        if seen and seen["same"]:
+            marks.append(
+                f"지난번과 같음 — 다시 뽑지 않아도 됩니다({seen['run']} {_counted(seen)})"
+            )
+        elif seen and seen["redo"]:
+            marks.append(f"원천이 바뀜 — 다시 뽑는 중: {', '.join(seen['redo'])}")
+        elif seen:
+            marks.append(f"원천이 바뀜 — 다시 확인할 것: {seen['run']} {_counted(seen)}")
         lines.append(f"- {one['name']} ({' · '.join(marks)})")
     if not state["sources"]:
         lines.append("- 없음")

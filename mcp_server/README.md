@@ -132,7 +132,7 @@ cp -r skill/standardplatform ~/.claude/skills/standardplatform   # 선택. 한 �
 | `objects_list` · `object_get` | 객체 읽기 — 화면과 같은 조건 거르기, 조건 묶음을 빼는 **제외**(`exclude`, 주소의 `nf<번호>.`) · 같은 선 하나에서 함께 맞는 **같은 관계 묶음**(`edge`, 주소의 `fe<번호>.` — ADR 0043) 포함 (`object_get` 은 관련 객체까지). **이어진 칸** `columns=[주소…]` — 줄마다 상대의 값을 한 번에(칸마다 20개 · `more`), 줄마다 `object_get` 하지 않게. **0건이면 `diagnosis` 가 붙는다**. 긴 글 칸은 잘라 준다(목록 300자 · 상세 6,000자씩, `clipped` · `text_from`) |
 | `objects_similar` | **비슷한 기록**(ADR 0022) — 축 태그(참조 칸)가 많이 겹치는 같은 타입의 기록, 드문 태그가 겹칠수록 위에. 겹친 태그(왜 비슷한가)와 함께. 기록 대신 태그 묶음으로도 |
 | `objects_summary` · `object_fields` | 통계(서버가 센다 — 화면의 「통계」 와 같다) · 다른 타입의 칸 주소(`ref.vendor.country` 등, 선의 칸 `out.<관계>~<관계 속성>` — `edge: true`) |
-| `object_history` · `object_references` · `object_rollup` · `quality_report` | 이력 · 가리키는 것 · 아래 전부의 합(수량 반영 · 말단만 · 곱 — ADR 0040) · 품질 — 화면의 읽기와 대칭 |
+| `object_history` · `object_references` · `object_rollup` · `quality_report` | 이력(기록마다 그 줄의 근거 `evidence` — ADR 0110) · 가리키는 것 · 아래 전부의 합(수량 반영 · 말단만 · 곱 — ADR 0040) · 품질 — 화면의 읽기와 대칭. `object_get(evidence=True)` 는 칸마다 지금 값의 근거 |
 | `graph_neighbors` · `graph_overview` | **이것과 이어진 것들**(한 걸음 너머, 질의어 없이 — `direction` 으로 한쪽 선만) · 타입 사이의 지형 — 화면의 지식 그래프와 같은 길 |
 | `graph_reach` | **영향 범위** — 고른 관계 · 참조 칸을 한 방향으로 끝까지(20단). 타입별 · 단계별 수와 노드마다 가장 가까운 길 하나(ADR 0047) |
 | `graph_path` | **두 객체가 어떻게 이어져 있나** — 가장 짧은 길들(관계 · 참조 칸, 방향 무관). 상한에 닿으면 「찾다가 멈춤」 |
@@ -156,6 +156,7 @@ cp -r skill/standardplatform ~/.claude/skills/standardplatform   # 선택. 한 �
 | `server_maintenance` · `notifications` · `filestore_gc` | 홈의 「남은 일」(보는 사람의 권한대로) · 내 알림 · 첨부 저장소의 고아 파일 정리(계획 → `job_apply`, 시스템 관리자) |
 | `extensions_schema` · `extension_call` | **이 설치에만 있는 기능**(확장)의 자리 목록 · 그 자리 부르기. 쓰기는 그 확장의 범위를 가진 토큰만 |
 | `metric_list` · `metric_query` · `metric_define` | **지표** — 미리 세어 둔 값(ADR 0013). 비율 · 추이 · 코호트 · 기준 값 목록 · **구성비**(`composition`)는 목록을 받아 직접 세지 않고 여기서 읽는다. 정의는 계획 먼저(시스템 관리자). 기준은 주소거나 **규칙**(ADR 0015 — 첫 일치로 성격을 붙인다, 계획이 규칙마다의 수 · 막힌 규칙 · 기타의 몫을 말한다) |
+| `call_examples` · `call_example_save` | **검증된 호출 예시**(ADR 0111) — 이 설치에서 사람이 맞다고 확인한 「질문 → 호출」 을 비슷한 질문(뜻 · 글자)에 돌려준다. 저장은 사람이 답이 맞다고 한 뒤에만, 시스템 관리자 · `ontology:write`. 관리 › 서버 › 「AI 호출 예시」 에서 보고 삭제한다 |
 | `insights` · `insight_manage` | **눈여겨볼 것**(ADR 0032) — 플랫폼이 스스로 지표를 기준 값마다(증상 x 모델 같은 조합까지) 훑어 찾은 변화 · 차이, 점수 높은 것부터. 「요즘 뭐가 이상해?」 에 먼저. 처리(그만 보기 · 되돌리기 · 지금 훑기 · 지표마다 끄기)는 `insight_manage` — 시스템 관리자, `ontology:write`, 모두 되돌릴 수 있다 |
 | `metric_runs` · `metric_recompute` · `metric_home` | 계산 기록(전부/바뀐 기간만 · 그 까닭 · 실패 이유 · 규칙 판) · 지금 전부 다시 세기(시스템 관리자) · 부서 홈에 추이 그림으로 올리기/내리기(그 부서 관리자) |
 | `metric_analyze` | **분석** — 세어 둔 셀 위의 통계(ADR 0014): 수명 · B수명, 순차 검정(전작 대비), 관리도, 계절 · 변화점, 파레토 · 집중도. 셀을 받아 직접 계산하지 않는다 — 주의(`caveats`)를 그대로 전한다 |
@@ -269,4 +270,6 @@ cd .. && mcp_server/venv/bin/python -m pytest mcp_server/tests
 | 도구가 `… → HTTP 401: [APP-AUTH-0100]` 로 실패 | 헤더가 안 갔다. `claude mcp add` 에 `--header "Authorization: Bearer ..."` |
 | 도구가 `… → HTTP 401: [APP-AUTH-0101]` 로 실패 | 토큰이 폐기 · 만료됐다. 「내 정보」 에서 새로 발급(게이트웨이로 붙었으면 게이트웨이가 스스로 다시 받는다 — 그래도 실패하면 그 사람이 승인된 계정이 없거나 정지) |
 | 도구가 `[APP-AUTH-0106] ... 범위가 없습니다` | 토큰 범위 부족. 「내 정보」 에서 범위를 넓혀 다시 발급 |
+| `[APP-AUTH-0109] ... 시스템 관리자만 합니다` | 삭제 · 병합 · 복원 · 일괄 수정 · 계획의 적용 · 취소 같은 위험한 쓰기를 시스템 관리자가 아닌 사람의 토큰으로 REST 를 바로 불렀다 — 서버도 막는다(MCP 의 위험 도구와 같은 자리). 화면에서 하거나 시스템 관리자에게 요청한다. 정제 키트의 적용(묶음 가져오기 · 되돌리기 · 문서 올리기)은 막지 않는다 |
+| 사진 업로드가 「들어온 주소를 알 수 없거나 주소의 모양이 아니어서」 로 실패 | 들어온 `Host` 가 호스트 이름[:포트] 모양이 아니다. `.env` 에 `MCP_PUBLIC_URL`(`<앱 주소>/mcp`)을 적는다. `X-Forwarded-Host` 만 넘기는 프록시 뒤면 MCP 유닛에 `MCP_TRUST_PROXY=1` |
 | 421 `Invalid Host header` | 비-localhost 로 열었다. `MCP_ALLOWED_HOSTS` 를 지정하거나 비워 둔다(server.py 주석) — HWAX 게이트웨이가 부르는 주소는 포트까지 |

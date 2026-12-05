@@ -12,8 +12,18 @@
 import { Fragment } from 'react'
 
 import type { Job } from '@/modules/jobs/api'
+import {
+  applyResultOf,
+  bytesText,
+  exportResultOf,
+  migrationPlanOf,
+  PLAN_SECTIONS,
+  SECTION_LABEL,
+} from '@/modules/migration/api'
+import type { MigrationExportCounts } from '@/modules/migration/api'
 import type { MoveOut, RenameOut } from '@/modules/ontology/api'
 import { MOVE_ACTION_LABEL } from '@/modules/ontology/MoveDialog'
+import { PUBLIC_PATH } from '@/shared/base'
 import { Alert, AlertDescription, AlertTitle } from '@/shared/components/ui/alert'
 import { Badge } from '@/shared/components/ui/badge'
 
@@ -535,6 +545,151 @@ export function GcConfirmText({
         </label>
       )}
     </div>
+  )
+}
+
+// --- 데이터 이관(ADR 0104) ------------------------------------------------------------
+
+const MIGRATION_KINDS = new Set(['migration_export', 'migration_plan', 'migration_apply'])
+
+/**
+ * 데이터 이관의 작업인가 — 내보내기 · 가져오기(계획) · 적용.
+ *
+ * **계획의 적용은 여기서 하지 않는다** — 부서 맞춤표 · 지문이 필요해 서버도 일반 적용 길로는
+ * 받지 않는다(JOBS-0033). 여기서는 짧은 요약과 「데이터 이관」 화면으로 가는 링크만 낸다 — 그 화면이
+ * `?plan=` 으로 같은 계획을 다시 읽는다.
+ */
+export function isMigrationJob(job: Pick<Job, 'kind'>): boolean {
+  return MIGRATION_KINDS.has(job.kind)
+}
+
+const EXPORT_LINE_KEYS: (keyof MigrationExportCounts)[] = [
+  'types',
+  'objects',
+  'relations',
+  'documents',
+  'attachments',
+]
+
+function sectionLine(
+  key: string,
+  counts: { create: number; update: number; unchanged: number },
+): string {
+  return `${SECTION_LABEL[key] ?? key} 새로 ${counts.create.toLocaleString()} · 고침 ${counts.update.toLocaleString()} · 그대로 ${counts.unchanged.toLocaleString()}`
+}
+
+/** 작업 목록 한 줄의 요약 — 이관 작업이 아니거나 아직 결과가 없으면 null. */
+export function migrationLine(job: Pick<Job, 'kind' | 'result'>): string | null {
+  if (job.kind === 'migration_export') {
+    const done = exportResultOf(job.result)
+    if (!done) return null
+    const parts = EXPORT_LINE_KEYS.filter((key) => done.counts[key] !== undefined).map(
+      (key) => `${SECTION_LABEL[key] ?? key} ${(done.counts[key] ?? 0).toLocaleString()}`,
+    )
+    return parts.length > 0 ? `내보냄 — ${parts.join(' · ')}` : '내보냄'
+  }
+  if (job.kind === 'migration_plan') {
+    const plan = migrationPlanOf(job.result)
+    if (!plan) return null
+    const line = `계획 — ${sectionLine('objects', plan.counts.objects)}`
+    return plan.errors.length > 0 ? `${line} · 오류 ${plan.errors.length.toLocaleString()}` : line
+  }
+  if (job.kind === 'migration_apply') {
+    const done = applyResultOf(job.result)
+    const objects = done?.sections.find((one) => one.key === 'objects')?.counts
+    if (!objects) return done ? '적용' : null
+    return `적용 — ${sectionLine('objects', {
+      create: objects.created,
+      update: objects.updated,
+      unchanged: objects.unchanged,
+    })}`
+  }
+  return null
+}
+
+/** 「데이터 이관」 화면의 주소 — 계획은 그 계획을, 적용은 그 적용의 계획(부모)을 연다. */
+export function migrationHref(job: Pick<Job, 'id' | 'kind' | 'parent_id'>): string {
+  const base = `${PUBLIC_PATH}/admin/migration`
+  if (job.kind === 'migration_plan') return `${base}?plan=${job.id}`
+  if (job.kind === 'migration_apply' && job.parent_id) return `${base}?plan=${job.parent_id}`
+  return base
+}
+
+/** 펼친 이관 작업 — 짧은 요약과 「데이터 이관 화면에서 보기」. */
+export function MigrationJobView({
+  job,
+}: {
+  job: Pick<Job, 'id' | 'kind' | 'parent_id' | 'result' | 'status'>
+}) {
+  const exported = job.kind === 'migration_export' ? exportResultOf(job.result) : null
+  const plan = job.kind === 'migration_plan' ? migrationPlanOf(job.result) : null
+  const applied = job.kind === 'migration_apply' ? applyResultOf(job.result) : null
+  const missing = plan?.workspaces.filter((one) => !one.target).length ?? 0
+  return (
+    <section aria-label="데이터 이관" className="space-y-1 text-xs">
+      {exported && (
+        <p>
+          {EXPORT_LINE_KEYS.filter((key) => exported.counts[key] !== undefined)
+            .map(
+              (key) =>
+                `${SECTION_LABEL[key] ?? key} ${(exported.counts[key] ?? 0).toLocaleString()}`,
+            )
+            .join(' · ')}
+          {exported.counts.file_bytes !== undefined &&
+            ` (첨부 파일 ${bytesText(exported.counts.file_bytes)})`}
+          {exported.warnings.length > 0 && ` · 경고 ${exported.warnings.length.toLocaleString()}`}
+        </p>
+      )}
+      {plan && (
+        <>
+          {plan.source && (
+            <p>
+              내보낸 인스턴스 {plan.source.app_name || plan.source.app_slug}
+              {plan.source.version && ` (판 ${plan.source.version})`}
+            </p>
+          )}
+          <ul className="text-muted-foreground">
+            {PLAN_SECTIONS.map((key) => (
+              <li key={key}>{sectionLine(key, plan.counts[key])}</li>
+            ))}
+          </ul>
+          {missing > 0 && (
+            <p>
+              이 설치에 없는 부서 {missing.toLocaleString()}개 — 새 객체를 넣을 부서는 「데이터
+              이관」 화면의 부서 맞춤표에서 정합니다(정하지 않으면 전역).
+            </p>
+          )}
+          {plan.errors.length > 0 && (
+            <p className="text-destructive">
+              오류 {plan.errors.length.toLocaleString()}건 — 적용할 수 없습니다.
+            </p>
+          )}
+          <p className="text-muted-foreground">
+            적용은 「데이터 이관」 화면에서 합니다 — 부서 맞춤표를 정하고 미리 본 계획 그대로
+            적용합니다.
+          </p>
+        </>
+      )}
+      {applied && (
+        <ul className="text-muted-foreground">
+          {applied.sections.map((one) => (
+            <li key={one.key}>
+              {sectionLine(one.key, {
+                create: one.counts.created,
+                update: one.counts.updated,
+                unchanged: one.counts.unchanged,
+              })}
+            </li>
+          ))}
+        </ul>
+      )}
+      <a
+        href={migrationHref(job)}
+        className="text-primary inline-block underline-offset-4 hover:underline"
+      >
+        데이터 이관 화면에서 보기
+      </a>
+    </section>
   )
 }
 

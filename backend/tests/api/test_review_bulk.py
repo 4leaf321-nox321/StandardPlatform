@@ -288,13 +288,32 @@ def _auto(client: TestClient, who: Signed, kind: str) -> dict[str, Any]:
     return next(one for one in got.json() if one["kind"] == kind)
 
 
+def _backdate(db: Session, model: Any, column: Any, *where: Any) -> None:
+    """그 칸의 시각을 한 시간 앞으로 — 「켠 때 뒤의 일」 · 「다시 켠 때 앞의 일」 을 시계와
+    상관없이 못 박는다. 이 PC(WSL)의 시계는 1초 남짓 뒤로 튄다 — 켠 때(`enabled_at`, 앱의
+    시계)와 자동 결정의 때(`decided_at`, DB 의 `now()`)가 몇 초 사이라, 그 사이에 튀면
+    「복원하면 멈춘다」 · 「다시 켜면 이어 한다」 가 거꾸로 읽혔다(부하에서만 떨어지던
+    까닭)."""
+    db.execute(
+        update(model)
+        .where(*where)
+        .values({column: column - timedelta(hours=1)})
+        .execution_options(synchronize_session=False)
+    )
+    db.commit()
+
+
 def test_자동_확인은_시스템_관리자가_켜고_근거가_충분할_때만_돈다(
     client: TestClient,
     admin: Signed,
     manager: Signed,
     db: Session,
     fake_kind: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    # **하루 중 언제 돌려도 같게** — 넣는 것은 `REVIEW_AUTO_HOUR`(기본 6시)가 지난 뒤라, 이
+    # 시험을 자정 ~ 6시에 돌리면 첫 판단(건너뜀)도 「다음 날」 도 아무것도 안 넣어 떨어졌다.
+    monkeypatch.setattr(get_settings(), "review_auto_hour", 0)
     kind = fake_kind["kind"]
     path = f"/api/review/auto/{kind}"
     refused = client.put(
@@ -310,6 +329,8 @@ def test_자동_확인은_시스템_관리자가_켜고_근거가_충분할_때�
     assert "근거가 모자랍니다" in state["why"]
     seen = _auto(client, manager, kind)  # 부서 관리자는 볼 수만 있다
     assert seen["can_edit"] is False and seen["enabled"] is True
+    # 켠 때를 앞으로 — 아래의 자동 결정이 시계 튐과 상관없이 「켠 뒤」 다.
+    _backdate(db, ReviewAutoRule, ReviewAutoRule.enabled_at, ReviewAutoRule.kind == kind)
 
     # 근거가 모자라면 넣지 않고 까닭을 적는다.
     assert kind not in review_services.schedule_auto(db)
@@ -348,7 +369,15 @@ def test_자동_확인은_시스템_관리자가_켜고_근거가_충분할_때�
     stopped = _auto(client, admin, kind)
     assert stopped["ready"] is False and "복원한 적이 있어 멈췄습니다" in stopped["why"]
     assert kind not in review_services.schedule_auto(db, now=tomorrow + timedelta(days=1))
-    # 다시 켜면(켠 때부터 다시 센다) 이어 한다.
+    # 다시 켜면(켠 때부터 다시 센다) 이어 한다. 복원한 자동 결정을 앞으로 — 시계 튐과 상관없이
+    # 「다시 켠 때 앞」 이다.
+    _backdate(
+        db,
+        ReviewDecision,
+        ReviewDecision.decided_at,
+        ReviewDecision.kind == kind,
+        ReviewDecision.mode == "auto",
+    )
     client.put(path, json={"enabled": False, "threshold": 0.95}, headers=admin.headers)
     again = client.put(path, json={"enabled": True, "threshold": 0.95}, headers=admin.headers)
     assert again.json()["ready"] is True

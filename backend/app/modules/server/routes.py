@@ -22,6 +22,8 @@ from app import schema_version, version
 from app.config import get_settings
 from app.database import engine, get_db
 from app.modules.accounts.models import User
+from app.modules.metrics import services as metric_services
+from app.modules.ontology import profile as ontology_profile
 from app.modules.review import services as review_services
 from app.modules.server import performance, services
 from app.modules.server.schemas import (
@@ -59,6 +61,7 @@ from app.shared import cut_questions, embedding, extensions, ops, rerank
 from app.shared.auth import current_user, require_system_admin
 from app.shared.errors import NotFound, code
 from app.shared.pagination import MAX_LIMIT, clamp_limit
+from app.shared.permissions import sees_everything
 
 router = APIRouter(prefix="/server", tags=["server"])
 
@@ -267,15 +270,31 @@ def platform_profile(db: Session = Depends(get_db)) -> PlatformProfileOut:
 
 @router.get("/profile/live", response_model=PlatformProfileLiveOut)
 def platform_profile_live(
-    _: User = Depends(current_user), db: Session = Depends(get_db)
+    user: User = Depends(current_user), db: Session = Depends(get_db)
 ) -> PlatformProfileLiveOut:
     """자기소개 + **지금 담긴 것**(읽을 때 센다 — 기록 · 축과 건수, 들어오는 곳, 정본이 바깥인
     타입, 지표, 확장) + **낡음**(사람이 쓴 뒤 생기고 없어진 것). 로그인한 사람(토큰)에게 —
-    MCP 가 접속 때 그 사람의 토큰으로 읽어 안내문에 싣는다."""
+    MCP 가 접속 때 그 사람의 토큰으로 읽어 안내문에 싣는다.
+
+    열람 제한(ADR 0112)이 걸리는 사람에게는 「담긴 것」 · 「지표」 를 그 사람의 것으로 바꿔
+    싣는다 — 가려진 타입 · 지표의 이름이 안내문으로 새지 않게. 낡음은 설치 전체의 것으로
+    센다(사람이 쓴 소개와 견주는 일이라 보는 사람과 상관없다)."""
     facts = services.live_facts(db)
+    shown = facts
+    if not sees_everything(user):
+        mine = {
+            "types": ontology_profile.facts(db, user),
+            "metrics": metric_services.profile_facts(db, user),
+        }
+        shown = []
+        for one in facts:
+            if one.key in mine:
+                shown.extend(mine.pop(one.key))
+            else:
+                shown.append(one)
     return PlatformProfileLiveOut(
         **_profile_out(db).model_dump(),
-        facts=[ProfileFactOut(key=one.key, label=one.label, lines=one.lines) for one in facts],
+        facts=[ProfileFactOut(key=one.key, label=one.label, lines=one.lines) for one in shown],
         stale=services.stale_reasons(services.profile(db), facts),
     )
 

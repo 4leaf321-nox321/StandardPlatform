@@ -23,18 +23,28 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import delete, func, literal, or_, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
 from app.modules.files import services as files_services
-from app.modules.objects import aliases, links, proposals, rewrite, system
+from app.modules.objects import aliases, documents, links, proposals, rewrite, system
 from app.modules.objects import edges as edge_rule
 from app.modules.objects import relations as rel
-from app.modules.objects.models import ObjectInstance, ObjectRef, ObjectRelation
+from app.modules.objects.models import (
+    ObjectDocument,
+    ObjectDocumentMention,
+    ObjectInstance,
+    ObjectRef,
+    ObjectRelation,
+    ObjectWatch,
+    ObjectYear,
+    SearchMiss,
+)
 from app.modules.ontology import interfaces
 from app.modules.ontology.models import ObjectType, PropertyDef, RelationType
-from app.shared import audit
+from app.shared import audit, extensions
 from app.shared.errors import AppError, Conflict, NotFound, code
 from app.shared.permissions import require_owner_edit, visible_owner_clause
 
@@ -223,13 +233,29 @@ def _visible(db: Session, user: User, row: ObjectInstance) -> bool:
     )
 
 
+#: 지울 때 기록에 남기는 별칭의 상한 — 넘으면 앞의 것만 남기고 `aliases_truncated` 를 단다.
+#: 감사 기록 한 줄이 별칭 수만 개를 싣지 않게.
+ALIAS_RECORD_LIMIT = 2_000
+#: 지움 기록(`object.delete`)에서 별칭을 싣는 키 — `_` 로 시작해 이력 · 알림의 칸 목록에는 안
+#: 선다(`history._split_properties`).
+ALIAS_RECORD = "_aliases"
+ALIAS_RECORD_TRUNCATED = "_aliases_truncated"
+
+
 def _soft_delete(
     db: Session, user: User, row: ObjectInstance, object_type: ObjectType, *, reason: str
 ) -> None:
     row.deleted_at = datetime.now(UTC)
     # 지운 객체의 별칭은 비운다 — 남기면 그 이름을 다른 객체가 못 쓴다. (합치기는 이 전에
-    # 이긴 쪽으로 옮겨 두었다.)
+    # 이긴 쪽으로 옮겨 두었다.) 비우기 전에 기록에 남긴다 — 되살리기가 아직 아무도 안 쓰는
+    # 것만 돌려놓는다(ADR 0106, `undelete`).
+    dropped = aliases.snapshot(db, row.id, limit=ALIAS_RECORD_LIMIT + 1)
     aliases.drop_all(db, row.id)
+    changes: dict[str, Any] = {}
+    if dropped:
+        changes[ALIAS_RECORD] = dropped[:ALIAS_RECORD_LIMIT]
+        if len(dropped) > ALIAS_RECORD_LIMIT:
+            changes[ALIAS_RECORD_TRUNCATED] = True
     # 제안된 관계(ADR 0042)는 남긴다 — 끝이 지워진 제안은 목록 · 검토함에서 빠지고 확정은
     # 거절된다(OBJECTS-0141). 되살리면 다시 뜬다.
     audit.record(
@@ -240,6 +266,7 @@ def _soft_delete(
         target_id=row.id,
         target_label=f"{object_type.slug}:{row.label}",
         workspace_id=row.owner_workspace_id,
+        changes=changes,
         reason=reason,
     )
 
@@ -335,6 +362,12 @@ MERGED = "가리키던 객체를 다른 객체에 병합"
 MERGED_INTO = "다른 객체를 이 객체에 병합"
 #: 진 쪽의 지움 기록의 까닭 — 「참조를 비우고 지움」 과 짝.
 MERGED_AWAY = "다른 객체에 병합하고 삭제"
+#: 병합에서 진 쪽의 문서 본문을 이긴 쪽에 쓴 판의 까닭(ADR 0106) — 이름을 싣지 않는다
+#: (위와 같다).
+DOCUMENT_TAKEN = "병합한 객체의 본문을 가져옴"
+DOCUMENT_APPENDED = "병합한 객체의 본문을 뒤에 붙임"
+#: 둘 다 본문이 있을 때 이긴 쪽 본문 뒤에 진 쪽 본문을 붙이는 가름줄.
+DOCUMENT_SEPARATOR = "\n\n---\n\n"
 #: `changes` 에 싣는 표식의 키 — `{"kind": "detach" | "merge", "object": 지운 · 진 쪽 id,
 #: "into": 이긴 쪽 id(합침만)}`. `_` 로 시작해 이력의 칸 목록에는 안 선다.
 BECAUSE = "_because"
@@ -658,6 +691,9 @@ def merge_into(
     attachments_moved = files_services.move_owner(
         db, "objects", row.id, target.id, target.owner_workspace_id
     )
+    # 문서 본문 · 언급 · 연도 · 지켜보기 · 못 찾은 말 · 장표(ADR 0106) — 안 옮기면 지운 진 쪽에
+    # 남아 아무 화면에서도 안 보인다.
+    carried = _carry_rest(db, user, row, target)
 
     row.merged_into_id = target.id
     _soft_delete(db, user, row, object_type, reason=MERGED_AWAY)
@@ -680,6 +716,7 @@ def merge_into(
             "attachments_moved": attachments_moved,
             "proposals_moved": proposals_moved,
             "proposals_dropped": proposals_dropped,
+            **carried,
             **audit.diff({"properties": before}, {"properties": target.properties or {}}),
             BECAUSE: marker,
         },
@@ -690,4 +727,120 @@ def merge_into(
         "property_refs": moved_refs,
         "relations_moved": moved_edges,
         "relations_dropped": dropped_edges,
+        **{key: value for key, value in carried.items() if isinstance(value, int)},
     }
+
+
+def _carry_rest(
+    db: Session, user: User, row: ObjectInstance, target: ObjectInstance
+) -> dict[str, Any]:
+    """병합의 나머지 — 진 쪽의 문서 본문, 다른 문서가 진 쪽을 언급한 것, 연도, 지켜보는 사람,
+    못 찾은 말의 붙인 곳, 등록된 모듈(장표)의 행을 이긴 쪽으로(ADR 0106). 커밋하지 않는다.
+
+    문서는 칸마다 — 이긴 쪽이 비었으면 진 쪽 본문을 쓰고, 둘 다 있고 다르면 **이긴 쪽 본문
+    뒤에 붙인다**(가름줄 `---`). 어느 쪽도 버리지 않는다 — 이긴 쪽의 앞 판이 남아 되돌릴 수
+    있다. 붙이면 상한(`documents.MAX_CHARS`)을 넘는 칸만 진 쪽에 남기고 센다.
+    연도는 합집합이다 — 연도 축은 배정이 없으면 그 해의 목록에 안 나온다
+    (`services.apply_year`)."""
+    out: dict[str, Any] = {
+        "documents_moved": 0,
+        "documents_appended": 0,
+        "documents_kept": 0,
+        "mentions_moved": 0,
+        "years_added": [],
+        "watches_moved": 0,
+        "elsewhere_moved": 0,
+    }
+    theirs = list(
+        db.scalars(
+            select(ObjectDocument)
+            .where(ObjectDocument.object_id == row.id)
+            .order_by(ObjectDocument.key)
+        )
+    )
+    if theirs:
+        mine = {
+            one.key: one
+            for one in db.scalars(
+                select(ObjectDocument)
+                .where(
+                    ObjectDocument.object_id == target.id,
+                    ObjectDocument.key.in_([one.key for one in theirs]),
+                )
+                .with_for_update()
+            )
+        }
+        for doc in theirs:
+            body = doc.body or ""
+            here = mine.get(doc.key)
+            current = here.body if here is not None else ""
+            if not body.strip() or body == current:
+                continue
+            if not current.strip():
+                documents.write_body(
+                    db, user, target, doc.key, body, note=DOCUMENT_TAKEN, found=here
+                )
+                out["documents_moved"] += 1
+                continue
+            joined = current.rstrip() + DOCUMENT_SEPARATOR + body
+            if len(joined) > documents.MAX_CHARS:
+                out["documents_kept"] += 1
+                continue
+            documents.write_body(
+                db, user, target, doc.key, joined, note=DOCUMENT_APPENDED, found=here
+            )
+            out["documents_appended"] += 1
+
+    # 다른 문서가 진 쪽을 언급한 것 — 이긴 쪽의 「이 객체를 언급한 문서」 로. 본문의 링크는 진
+    # 쪽 id 그대로지만 그 주소는 이긴 쪽으로 간다(`merged_into`). 이긴 쪽 자신의 문서는 빼고
+    # (자기 언급), 이미 있는 줄은 버린다.
+    mention_id = ObjectDocumentMention.target_id
+    moved_mentions = db.execute(
+        pg_insert(ObjectDocumentMention)
+        .from_select(
+            ["object_id", "key", "target_id"],
+            select(
+                ObjectDocumentMention.object_id,
+                ObjectDocumentMention.key,
+                literal(target.id, mention_id.type),
+            ).where(mention_id == row.id, ObjectDocumentMention.object_id != target.id),
+        )
+        .on_conflict_do_nothing()
+    )
+    out["mentions_moved"] = int(getattr(moved_mentions, "rowcount", 0) or 0)
+    db.execute(delete(ObjectDocumentMention).where(mention_id == row.id))
+
+    have = set(db.scalars(select(ObjectYear.year).where(ObjectYear.object_id == target.id)))
+    added = sorted(
+        set(db.scalars(select(ObjectYear.year).where(ObjectYear.object_id == row.id))) - have
+    )
+    for year in added:
+        db.add(ObjectYear(object_id=target.id, year=year))
+    out["years_added"] = added
+
+    watchers = db.execute(
+        pg_insert(ObjectWatch)
+        .from_select(
+            ["id", "object_id", "user_id", "created_at"],
+            select(
+                func.gen_random_uuid(),
+                literal(target.id, ObjectWatch.object_id.type),
+                ObjectWatch.user_id,
+                ObjectWatch.created_at,
+            ).where(ObjectWatch.object_id == row.id),
+        )
+        .on_conflict_do_nothing()
+    )
+    out["watches_moved"] = int(getattr(watchers, "rowcount", 0) or 0)
+    db.execute(delete(ObjectWatch).where(ObjectWatch.object_id == row.id))
+
+    # 별칭으로 붙인 못 찾은 말 — 별칭이 이긴 쪽으로 갔다(`aliases.move`).
+    db.execute(
+        update(SearchMiss)
+        .where(SearchMiss.object_id == row.id)
+        .values(object_id=target.id)
+        .execution_options(synchronize_session=False)
+    )
+    out["elsewhere_moved"] = extensions.object_merged(db, row.id, target.id)
+    db.flush()
+    return out

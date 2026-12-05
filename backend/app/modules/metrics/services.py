@@ -29,7 +29,7 @@ from sqlalchemy.orm import Session
 from app.modules.accounts.models import User
 from app.modules.jobs import services as job_services
 from app.modules.jobs.models import Job
-from app.modules.metrics import alerts, compute, query, recipes, schemas
+from app.modules.metrics import access, alerts, compute, query, recipes, schemas
 from app.modules.metrics import spec as spec_module
 from app.modules.metrics.models import HomeMetric, MetricDef, MetricRun, MetricValue
 from app.modules.objects import home
@@ -37,7 +37,7 @@ from app.modules.objects.summary import METRIC_LABELS
 from app.modules.ontology.models import ObjectType
 from app.modules.ontology.services import require_slug
 from app.modules.workspaces.models import Workspace
-from app.shared import audit, extensions
+from app.shared import audit, extensions, viewlimits
 from app.shared.errors import AppError, Conflict, NotFound, code
 from app.shared.permissions import require_owner_edit
 
@@ -48,9 +48,11 @@ JOB_KIND = "metrics_recompute"
 PAGE = "/metrics"
 
 
-def get(db: Session, slug: str) -> MetricDef:
+def get(db: Session, slug: str, user: User | None = None) -> MetricDef:
+    """지표 하나 — `user` 를 주면 그 사람에게 가려진 지표(열람 제한, ADR 0112)는 없는 것과
+    같다."""
     row = db.scalar(select(MetricDef).where(MetricDef.slug == slug))
-    if row is None:
+    if row is None or (user is not None and access.blocked(viewlimits.limits_of(user), row)):
         raise NotFound(code("METRICS", 1), f"지표를 찾을 수 없습니다: {slug}")
     return row
 
@@ -295,8 +297,10 @@ def delete(db: Session, user: User, metric: MetricDef) -> None:
 
 #: 이 까닭으로 넣은 작업은 **전부** 다시 센다 — 사람이 「다시 세기」 를 누른 것은 지금 값을
 #: 의심한다는 뜻이다. 타이머 · 적재 뒤 · 정의 저장은 되면 바뀐 기간만(정의가 바뀌었으면 정의
-#: 지문이 달라 어차피 전량이다, `incremental.plan`).
-FULL_REASONS = frozenset({"manual"})
+#: 지문이 달라 어차피 전량이다, `incremental.plan`). **데이터 이관**(`migration`, ADR 0104)도
+#: 전량 — 이관은 꾸러미의 「고친 때」 를 그대로 두어, 바뀐 기간을 고친 때로 찾는 증분은 들어온
+#: 기록을 못 본다.
+FULL_REASONS = frozenset({"manual", "migration"})
 
 
 def pending_recompute(db: Session, slug: str) -> Job | None:
@@ -453,6 +457,36 @@ def _request_insights(db: Session, metric_id: uuid.UUID, slug: str) -> bool:
         return False
 
 
+#: 경보 · 눈여겨볼 것을 다시 보지 않은 계산의 말 — 작업 결과(`runs[].rescan_note`)에 남는다.
+NO_RESCAN = (
+    "바뀐 기록이 없고 닫힌 기간 · 분모가 지난 계산과 같아 "
+    "경보 · 눈여겨볼 것을 다시 보지 않았습니다"
+)
+
+
+def needs_rescan(run: MetricRun, before: dict[str, Any] | None) -> bool:
+    """이 계산 뒤에 경보 · 눈여겨볼 것을 **다시 볼 까닭이 있나** — `before` 는 지난 계산(그
+    지표의 마지막 성공 실행)의 `stats`.
+
+    다시 안 보는 것은 셋이 다 같을 때뿐이다: 바뀐 기간만 센 계산이 **바뀐 기록 0건**이고,
+    **닫힌 기간의 선**(`closed_before` — 워터마크의 날짜에서 굳는 날 수를 뺀 날)이 같고, 분모
+    지표가 그 사이 다시 안 세어졌다(`denominator_run`). 셀이 그대로여도 기간이 닫히면 결과가
+    바뀌고(열린 기간은 판정에 안 든다), 비율의 분모가 바뀌어도 바뀐다. 예전에는 늘 다시 봤다 —
+    매시간 도는 지표가 하루 스물네 번, 바뀐 것 없이 경보를 다 돌리고 훑기(지표마다 600초까지)를
+    넣었다(2026-12-05 점검). 지난 계산이 그 칸들이 생기기 전의 것이면 다시 본다(모르는 것은
+    「같다」 로 읽지 않는다)."""
+    if run.mode != "incremental" or before is None:
+        return True
+    # 다시 센 기간이 없다 = 바뀐 기록 0건(`incremental.plan` 이 그때만 빈 목록을 준다).
+    if run.periods is None or run.periods:
+        return True
+    stats = run.stats or {}
+    closed = stats.get("closed_before")
+    if closed is None or before.get("closed_before") != closed:
+        return True
+    return bool(before.get("denominator_run") != stats.get("denominator_run"))
+
+
 def run_recompute(
     db: Session,
     slugs: list[str],
@@ -474,6 +508,9 @@ def run_recompute(
             runs.append({"slug": slug, "status": "failed", "error": "없는 지표"})
             continue
         started = perf_counter()
+        # 지난 계산의 `stats` — 이 계산이 커밋하면 지표가 새 실행을 가리키므로 먼저 읽어 둔다.
+        last = db.get(MetricRun, metric.current_run_id) if metric.current_run_id else None
+        before = dict(last.stats or {}) if last is not None and last.status == "ok" else None
         try:
             run = compute.run_one(db, metric, job_id=job_id, progress=progress, full=full)
         except job_services.Cancelled:
@@ -495,7 +532,9 @@ def run_recompute(
             runs.append({"slug": slug, "status": "failed", "error": message})
             continue
         seconds = round(perf_counter() - started, 3)
-        progress("경보", index, len(slugs))
+        rescan = needs_rescan(run, before)
+        if rescan:
+            progress("경보", index, len(slugs))
         runs.append(
             {
                 "slug": slug,
@@ -506,8 +545,12 @@ def run_recompute(
                 "cells": run.cells,
                 "seconds": seconds,
                 "error": None,
-                "alerts": _check_alerts(db, metric.id, slug),
-                "insights": _request_insights(db, metric.id, slug),
+                "alerts": (
+                    _check_alerts(db, metric.id, slug) if rescan else {"alerts": 0, "new": 0}
+                ),
+                "insights": _request_insights(db, metric.id, slug) if rescan else False,
+                "rescanned": rescan,
+                **({} if rescan else {"rescan_note": NO_RESCAN}),
             }
         )
     if failed:
@@ -591,16 +634,16 @@ def values_count(db: Session, metric: MetricDef) -> int:
     )
 
 
-def profile_facts(db: Session) -> list[extensions.ProfileFact]:
+def profile_facts(db: Session, user: User | None = None) -> list[extensions.ProfileFact]:
     """자기소개의 「지표」(ADR 0019) — 미리 세어 둔 것이 무엇인가. 지표는 자주 생기고 지워져서
-    낡음 표시로 쓰지 않는다(소개가 지표마다 낡으면 아무도 안 고친다)."""
-    labels = list(
+    낡음 표시로 쓰지 않는다(소개가 지표마다 낡으면 아무도 안 고친다). `user` 를 주면 그
+    사람에게 가려진 지표(ADR 0112)는 이름도 싣지 않는다."""
+    rows = list(
         db.scalars(
-            select(MetricDef.label)
-            .where(MetricDef.is_active.is_(True))
-            .order_by(MetricDef.label)
+            select(MetricDef).where(MetricDef.is_active.is_(True)).order_by(MetricDef.label)
         )
     )
+    labels = [one.label for one in (access.open_to(user, rows) if user is not None else rows)]
     if not labels:
         return []
     shown = " · ".join(labels[:10]) + (

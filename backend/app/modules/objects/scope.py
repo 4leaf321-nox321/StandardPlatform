@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import dataclasses
 import uuid
 from dataclasses import dataclass, field
 from typing import Any
@@ -21,10 +22,12 @@ from typing import Any
 from sqlalchemy import false, select
 from sqlalchemy.orm import Session
 
+from app.modules.accounts.models import User
 from app.modules.objects.models import ObjectInstance
 from app.modules.objects.services import properties_of
 from app.modules.ontology import interfaces
 from app.modules.ontology.models import ObjectInterface, ObjectType, PropertyDef
+from app.shared import viewlimits
 
 
 @dataclass
@@ -42,6 +45,22 @@ class Scope:
     interface: ObjectInterface | None = None
     match_slugs: frozenset[str] = field(default_factory=frozenset)
     """관계 종류의 허용 끝과 견줄 slug — 구현 타입과 그 인터페이스들."""
+    hidden: frozenset[str] = field(default_factory=frozenset)
+    """보는 사람에게 가려진 칸(열람 제한, ADR 0112) — `defs` 에서 이미 뺐다. 조건 · 묶기가 이
+    칸을 받으면 「없는 칸」 이 아니라 「볼 수 없는 칸」 으로 거절한다(`for_viewer`)."""
+
+    def for_viewer(self, user: User | None) -> Scope:
+        """그 사람의 범위 — 가려진 칸을 `defs` 에서 뺀다. 인터페이스면 구현 타입
+        **하나에서라도** 가려진 칸이다(그 칸으로 거르면 그 타입의 값이 샌다). 걸리는 것이
+        없으면 그대로."""
+        hidden = viewlimits.limits_of(user).masked_in(self.type_ids)
+        if not hidden:
+            return self
+        return dataclasses.replace(
+            self,
+            defs=[one for one in self.defs if one.key not in hidden],
+            hidden=self.hidden | hidden,
+        )
 
     @property
     def is_interface(self) -> bool:

@@ -60,6 +60,7 @@ const OntologyImportPage = lazy(() => import('@/modules/ontology/OntologyImportP
 const OntologyProposalsPage = lazy(() => import('@/modules/ontology/OntologyProposalsPage'))
 const OntologyCorePage = lazy(() => import('@/modules/ontology/OntologyCorePage'))
 const OntologyCheckPage = lazy(() => import('@/modules/ontology/OntologyCheckPage'))
+const OntologyRestrictionsPage = lazy(() => import('@/modules/ontology/OntologyRestrictionsPage'))
 const NotificationsPage = lazy(() => import('@/modules/notifications/NotificationsPage'))
 const ProfilePage = lazy(() => import('@/modules/auth/ProfilePage'))
 const ServerPage = lazy(() => import('@/modules/server/ServerPage'))
@@ -67,6 +68,7 @@ const ServerPage = lazy(() => import('@/modules/server/ServerPage'))
 const ChartGalleryPage = lazy(() => import('@/shared/charts/GalleryPage'))
 const WebhooksPage = lazy(() => import('@/modules/webhooks/WebhooksPage'))
 const DataSourcesPage = lazy(() => import('@/modules/datasources/DataSourcesPage'))
+const MigrationPage = lazy(() => import('@/modules/migration/MigrationPage'))
 const SignupPage = lazy(() => import('@/modules/auth/SignupPage'))
 const WorkspaceHomePage = lazy(() => import('@/modules/workspaces/WorkspaceHomePage'))
 const WorkspacesAdminPage = lazy(() => import('@/modules/workspaces/WorkspacesAdminPage'))
@@ -167,6 +169,7 @@ export const router = createBrowserRouter(
                 { path: 'relations', element: <OntologyRelationsPage /> },
                 { path: 'import', element: <OntologyImportPage /> },
                 { path: 'core', element: <OntologyCorePage /> },
+                { path: 'restrictions', element: <OntologyRestrictionsPage /> },
                 { path: 'check', element: <OntologyCheckPage /> },
                 { path: 'proposals', element: <OntologyProposalsPage /> },
               ],
@@ -177,6 +180,8 @@ export const router = createBrowserRouter(
             { path: 'admin/server', element: <ServerPage /> },
             { path: 'admin/webhooks', element: <WebhooksPage /> },
             { path: 'admin/datasources', element: <DataSourcesPage /> },
+            // 데이터만 다른 인스턴스로 — 이관 꾸러미의 내보내기 · 가져오기(ADR 0104).
+            { path: 'admin/migration', element: <MigrationPage /> },
 
             // 부서 스코프
             {

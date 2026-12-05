@@ -42,7 +42,7 @@ from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Select, and_, func, or_, select, text
+from sqlalchemy import Select, Text, and_, cast, func, or_, select, text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -1507,6 +1507,70 @@ def cohort(
     return schemas.CohortOut(**header, cumulative=cumulative, ages=ages, rows=rows)
 
 
+#: 이름을 DB 가 그대로 드는 축 — 값이 곧 이름이다(글자 · 고르는 값 · 숫자 …).
+_NAMED_ELSEWHERE = frozenset({"status", "bool", "workspace", "object_ref"})
+
+
+def _label_match(db: Session, axis: axes.Axis, expr: Any, where: list[Any], q: str) -> Any:
+    """기준 값을 **보이는 이름**에 `q` 가 든 것으로 — 많은 순으로 자르기(`MAX_DIM_VALUES`)
+    **전에** 거는 조건. 예전에는 많은 순 200개를 자른 뒤 파이썬에서 걸러, 드문
+    값(201번째부터)은 이름을 정확히 쳐도 빈 목록이었다 — 고르개에서 「없다」 로
+    읽혔다(2026-12-05 점검).
+
+    이름은 축마다 다른 데서 나온다(`axes.labels`): 값이 곧 이름인 축은 값에, 참조 칸은 가리키는
+    객체의 이름에, 부서는 부서 이름에 DB 에서 `ILIKE` 를 건다. 이름을 파이썬이 짓는 축(기간 ·
+    상태 · 예/아니오 · 관계 · 계정 같은 시스템 참조)은 값이 적어 값 전부(`MAX_LABELS` 까지)의
+    이름을 지어 맞는 값만 고른다. 모르는 값은 값 그대로 보이므로(`labels` 가 비면) 값에도 건다.
+    빈 값의 이름(「(비어 있음)」)에 들면 빈 값도."""
+    from app.modules.objects import system
+    from app.modules.objects.models import ObjectInstance
+    from app.modules.workspaces.models import Workspace
+    from app.shared.text import like_escape
+
+    pattern = f"%{like_escape(q)}%"
+    needle = q.casefold()
+    by_value = expr.ilike(pattern, escape="\\")
+    target = (
+        system.types_by_slug(db).get(axis.ref_def.ref_type_slug or "")
+        if axis.kind == "object_ref" and axis.ref_def is not None and axis.namer is None
+        else None
+    )
+    if axis.namer is None and axis.grain is None and axis.kind not in _NAMED_ELSEWHERE:
+        found = by_value
+    elif (
+        axis.namer is None
+        and axis.kind == "object_ref"
+        and axis.ref_def is not None
+        and not (target is not None and system.is_system(target))
+    ):
+        named = select(cast(ObjectInstance.id, Text)).where(
+            ObjectInstance.label.ilike(pattern, escape="\\")
+        )
+        if target is not None:
+            # 상대 타입 안에서만 — 기록 타입 수천만 줄의 이름까지 훑지 않게(이름 색인과 함께).
+            named = named.where(ObjectInstance.type_id == target.id)
+        found = or_(expr.in_(named), by_value)
+    elif axis.namer is None and axis.grain is None and axis.kind == "workspace":
+        named = select(cast(Workspace.id, Text)).where(
+            Workspace.name.ilike(pattern, escape="\\")
+        )
+        found = expr.in_(named)
+        if needle in "(지워진 부서)":
+            found = or_(found, expr.notin_(select(cast(Workspace.id, Text))))
+    else:
+        keys = [
+            str(one)
+            for one in db.scalars(
+                select(expr).where(*where, expr.is_not(None)).distinct().limit(MAX_LABELS)
+            )
+        ]
+        names = axes.labels(db, axis, keys)
+        found = expr.in_([one for one in keys if needle in names.get(one, one).casefold()])
+    if needle in axes.EMPTY_LABEL.casefold():
+        found = or_(found, expr.is_(None))
+    return found
+
+
 def dim_values(
     db: Session,
     user: User,
@@ -1516,19 +1580,23 @@ def dim_values(
     *,
     q: str | None,
 ) -> schemas.DimValuesOut:
-    """기준 하나의 값들 — 화면 고르개. 많은 순, 상한 안에서."""
+    """기준 하나의 값들 — 화면 고르개. 많은 순, 상한 안에서. `q` 는 **자르기 전에** 이름으로
+    거른다(`_label_match`) — 드문 값도 찾힌다."""
     dim = built.dim(name)
     if dim is None:
         raise _bad(8, f"이 지표에 없는 기준입니다: {name}")
     current = select(cells_run_of()).where(MetricDef.id == metric.id).scalar_subquery()
     expr = MetricValue.dims[name].astext
+    mine = [
+        MetricValue.metric_id == metric.id,
+        MetricValue.run_id == current,
+        visible_owner_clause(user, MetricValue.workspace_id),
+    ]
+    if q:
+        mine.append(_label_match(db, dim.axis, expr, mine, q))
     stmt = (
         select(expr.label("v"), func.sum(MetricValue.count).label("n"))
-        .where(
-            MetricValue.metric_id == metric.id,
-            MetricValue.run_id == current,
-            visible_owner_clause(user, MetricValue.workspace_id),
-        )
+        .where(*mine)
         .group_by(expr)
         .order_by(func.sum(MetricValue.count).desc(), expr)
         .limit(MAX_DIM_VALUES + 1)
@@ -1545,6 +1613,8 @@ def dim_values(
         for row in rows[:MAX_DIM_VALUES]
     ]
     if q:
+        # 보이는 이름으로 한 번 더 — 위의 거르기는 DB 의 이름을 보지만 화면의 이름은 꾸민 것일
+        # 수 있다(「… (지워짐)」 · 가린 이름).
         needle = q.casefold()
         values = [one for one in values if needle in one.label.casefold()]
     return schemas.DimValuesOut(

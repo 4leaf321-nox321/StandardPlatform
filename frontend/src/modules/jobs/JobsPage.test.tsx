@@ -830,4 +830,87 @@ describe('작업 화면 · 모르는 모양 · 다른 모양의 결과', () => {
     await userEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: '적용' }))
     await waitFor(() => expect(jobsApi.applyMany).toHaveBeenCalledWith(['j1']))
   })
+
+  it('데이터 이관 — 요약과 「데이터 이관 화면에서 보기」 만, 계획의 「적용」 은 세우지 않는다', async () => {
+    // 계획의 적용은 부서 맞춤표 · 지문이 필요해 그 화면에서만 한다(서버도 일반 적용은 JOBS-0033).
+    await mount([
+      job({
+        id: 'mp1',
+        kind: 'migration_plan',
+        kind_label: '데이터 이관 가져오기',
+        input_file_name: 'pkg.zip',
+        result: {
+          format: 'sp-migration/1',
+          source: { app_slug: 'paperhub', app_name: '논문 허브', version: '0.4.111' },
+          fingerprint: 'fp1',
+          counts: {
+            objects: { create: 120, update: 3, unchanged: 0 },
+            relations: { create: 40, update: 0, unchanged: 0 },
+            documents: { create: 7, update: 0, unchanged: 0 },
+            attachments: { create: 9, update: 0, unchanged: 0 },
+          },
+          workspaces: [{ slug: 'lab', name: '연구실', objects: 80, target: null }],
+          conflicts: [],
+          warnings: [],
+          errors: [],
+        },
+      }),
+      job({
+        id: 'me1',
+        kind: 'migration_export',
+        kind_label: '데이터 이관 내보내기',
+        input_file_name: null,
+        has_output: true,
+        result: {
+          format: 'sp-migration/1',
+          counts: { types: 4, objects: 1234, relations: 10, file_bytes: 2048 },
+          warnings: [],
+        },
+      }),
+      job({
+        id: 'ma1',
+        kind: 'migration_apply',
+        kind_label: '데이터 이관 적용',
+        parent_id: 'mp0',
+        input_file_name: null,
+        result: {
+          applied: true,
+          counts: { objects: { created: 5, updated: 1, unchanged: 2 } },
+          warnings: [],
+        },
+      }),
+    ])
+    // 목록의 한 줄 — 절마다 겹친 셈을 객체 하나로.
+    expect(screen.getByText('계획 — 객체 새로 120 · 고침 3 · 그대로 0')).toBeInTheDocument()
+    expect(screen.getByText('내보냄 — 타입 4 · 객체 1,234 · 관계 10')).toBeInTheDocument()
+    expect(screen.getByText('적용 — 객체 새로 5 · 고침 1 · 그대로 2')).toBeInTheDocument()
+
+    const [plan, exported, applied] = screen.getAllByRole('button', { name: '펼치기' })
+    await userEvent.click(plan)
+    const planView = screen.getByRole('region', { name: '데이터 이관' })
+    expect(planView).toHaveTextContent('내보낸 인스턴스 논문 허브 (판 0.4.111)')
+    expect(planView).toHaveTextContent('이 설치에 없는 부서 1개')
+    expect(
+      within(planView).getByRole('link', { name: '데이터 이관 화면에서 보기' }),
+    ).toHaveAttribute('href', expect.stringMatching(/\/admin\/migration\?plan=mp1$/))
+    expect(screen.queryByRole('button', { name: '적용' })).not.toBeInTheDocument()
+    expect(screen.queryByText('적용 대기')).not.toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '접기' }))
+
+    await userEvent.click(exported)
+    const exportView = screen.getByRole('region', { name: '데이터 이관' })
+    expect(
+      within(exportView).getByRole('link', { name: '데이터 이관 화면에서 보기' }),
+    ).toHaveAttribute('href', expect.stringMatching(/\/admin\/migration$/))
+    expect(screen.getByRole('button', { name: /파일 다운로드/ })).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '접기' }))
+
+    // 적용 작업은 그 계획(부모)을 연다.
+    await userEvent.click(applied)
+    expect(
+      within(screen.getByRole('region', { name: '데이터 이관' })).getByRole('link', {
+        name: '데이터 이관 화면에서 보기',
+      }),
+    ).toHaveAttribute('href', expect.stringMatching(/\/admin\/migration\?plan=mp0$/))
+  })
 })

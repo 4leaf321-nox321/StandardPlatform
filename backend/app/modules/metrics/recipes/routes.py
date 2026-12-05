@@ -88,7 +88,7 @@ def pareto_analysis(
     """⑦ 파레토 · 집중도 — 기준 하나의 값별 몫 · 누적 · ABC, HHI · 유효 개수 · 지니 · CR.
     거르기는 `d.<기준>=<값>`."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(
         request,
@@ -139,7 +139,7 @@ def life_analysis(
     B1 · B5 · B10 을 상태(관측 안 · 외삽 · 이르지 않음 · 불확실)와 함께 낸다. 거르기는
     `d.<기준>=<값>`(분모에도 걸린다)."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(request, cohort_from=cohort_from, cohort_to=cohort_to)
     out = life.run(
@@ -184,7 +184,7 @@ def control_analysis(
     """③ 관리도 — 라니 보정 u-관리도(분모가 없으면 건수 관리도)와 넬슨 규칙 1 · 2 · 3 · 5.
     거르기는 `d.<기준>=<값>`."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(
         request,
@@ -230,7 +230,7 @@ def changes_analysis(
     """⑩ 계절 · 변화점 — 중앙값 계절 지수와 준-포아송 최적 분할을 번갈아 맞춰 수준이 바뀐
     곳을 찾는다. 거르기는 `d.<기준>=<값>`."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(
         request,
@@ -269,7 +269,7 @@ def changes_scan(
     """⑩ 값마다 훑기 — 「계절을 빼면 실제로 늘고 있는 증상은?」 값마다 계절 · 변화점을 맞추고
     (여럿을 보니 변화점 벌점에 2·ln K), 마지막 변화가 오름인 값부터."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(
         request,
@@ -307,7 +307,7 @@ def sprt_scan(
     """④ 값마다 훑기 — 「출시 N주차, 전작보다 빨리 늘고 있는 증상은?」 값마다 그 값으로 걸러
     새 모델 vs 전작 순차 검정(유의수준은 α/K), 「나쁨」 이 선 값부터."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(request)
     out = sprt.scan(
@@ -351,7 +351,7 @@ def groups_analysis(
     """⑤ 집단 비교 — 집단마다 비율, 이질성 χ², 집단 대 나머지 정확 검정(BH), 작은 집단의 과장을
     줄인 비율(감마-포아송 경험적 베이즈). 거르기는 `d.<기준>=<값>`."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(
         request,
@@ -393,7 +393,7 @@ def cutin_analysis(
     """전후 비교 — 적용일 앞(첫 부분군부터)과 뒤(창이 닫힌 것)의 비율과 그 비 · 구간, 「줄었다
     · 늘었다 · 차이 없음 · 아직 이르다」, 앞쪽 추세. 모델은 `d.<기준>=<값>` 으로 거른다."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(
         request,
@@ -444,7 +444,7 @@ def forecast_analysis(
     """클레임 예측 — 수명 분석과 같은 맞춤으로 이미 판 코호트의 앞으로 기간마다 예상 건수와
     80 · 95% 구간, 보증 끝까지의 총량, 되짚어 보기. 모델은 `d.<기준>=<값>` 으로 거른다."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(request, cohort_from=cohort_from, cohort_to=cohort_to)
     out = forecast.run(
@@ -490,7 +490,7 @@ def coverage_analysis(
     다룬 몫, 첫 기준 값마다의 몫, 빈 칸, 기대 밖 조합. 첫 기준은 `d.<기준>=<값>` 으로
     거른다."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(
         request,
@@ -521,7 +521,7 @@ def coverage_ways(
     db: Session = Depends(get_db),
 ) -> list[WayOut]:
     """두 기준의 축 타입 사이의 한 걸음 길 후보 — 화면의 길 고르개."""
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     found = ways.ways(db, ways.axis_type(built, source), ways.axis_type(built, target))
     return [WayOut(address=one.address, label=one.label) for one in found]
@@ -547,7 +547,7 @@ def recurrence_analysis(
     """재발 — 세대마다 나온 서명(축 조합)을 전작의 것과 견준다. 다시 나온 것 · 재발률 · 새로
     나온 것, 여러 세대에 걸쳐 되풀이된 서명."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(
         request,
@@ -587,7 +587,7 @@ def profile_analysis(
     """한 장 요약 — 기준 값 하나의 기록 수 · 몫, 기간 추이, 다른 기준마다 함께 나온
     값(향상도)."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(
         request,
@@ -625,7 +625,7 @@ def sprt_analysis(
     """④ 순차 검정 — 새 모델의 경과별 인입을 전작의 경과별 비율로 낸 기대 건수와 견주는
     포아송 SPRT. 매 기간 봐도 된다. 다른 거르기는 `d.<기준>=<값>`(두 모델에 함께)."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(request)
     out = sprt.run(
@@ -670,7 +670,7 @@ def ratio_analysis(
     맞춘 배율(전작의 경과별 비율로 낸 기대 건수 대비)과 95% 구간, 단순 배율. `by` 를 주면 그
     기준의 값마다 전부. 다른 거르기는 `d.<기준>=<값>`(두 모델에 함께)."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(request)
     out = ratio.run(
@@ -710,7 +710,7 @@ def logit_analysis(
     """⑥ 재방문 위험 요인 — 방문 기준 「재방문」 을 요인별로 묶은 셀 위의 로지스틱. 요인마다
     오즈비 · 구간 · LR 검정, AUC. 거르기는 `d.<기준>=<값>`."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(
         request,
@@ -755,7 +755,7 @@ def assoc_analysis(
     """⑨ 연관 · 묶음 — 기준 둘이 함께 나온 수에서 향상도 · 정확 검정(BH), 행의 묶음(PPMI ·
     평균 연결 · 실루엣), 대응 분석 지도. 거르기는 `d.<기준>=<값>`."""
     query.snapshot(db)
-    metric = services.get(db, slug)
+    metric = services.get(db, slug, user)
     built = compute.built_of(db, metric)
     ask = params.ask_from_request(
         request,

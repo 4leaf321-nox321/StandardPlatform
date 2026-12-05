@@ -3,7 +3,7 @@
  * 보이고, 검토 대기는 읽은 지문으로 적용한다.
  */
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
@@ -193,5 +193,50 @@ describe('코어 구독 목록', () => {
     await userEvent.click(await screen.findByRole('button', { name: /동기화/ }))
     expect(await screen.findByText('확인 끝 — 소스 생성 1')).toBeInTheDocument()
     expect(datasourceApi.coreSubscriptionSync).toHaveBeenCalledWith('sub-1')
+  })
+
+  it('동기화 단추는 구독마다 따로 잠긴다 — 다른 구독을 눌러도, 먼저 것이 끝나도 도는 것은 잠긴 채', async () => {
+    const { CoreSubscriptions } = await import('@/modules/datasources/CoreSubscriptions')
+    datasourceApi.coreSubscriptions.mockResolvedValue([
+      subscription({ held: null, last_status: 'ok' }),
+      subscription({
+        id: 'sub-2',
+        base_url: 'https://other.example/api',
+        system: 'other',
+        held: null,
+        last_status: 'ok',
+      }),
+    ])
+    // 확인을 손으로 끝낸다.
+    const finish: Record<string, () => void> = {}
+    datasourceApi.coreSubscriptionSync.mockImplementation(
+      (id: string) =>
+        new Promise((resolve) => {
+          finish[id] = () => resolve({ id: `job-${id}`, status: 'done', result: {} })
+        }),
+    )
+    render(<CoreSubscriptions version={0} onChanged={vi.fn()} />)
+    // 줄은 허브 주소로 찾는다(시스템 이름은 관리 이름과 겹친다).
+    const button = (address: string) =>
+      within(screen.getByText(address).closest('li')!).getByRole('button', {
+        name: /동기화|확인 중/,
+      })
+    const hub = 'https://hub.example/api'
+    const other = 'https://other.example/api'
+    await screen.findByText(other)
+
+    await userEvent.click(button(hub))
+    await userEvent.click(button(other))
+    expect(button(hub)).toBeDisabled()
+    expect(button(other)).toBeDisabled()
+    await userEvent.click(button(hub))
+    expect(datasourceApi.coreSubscriptionSync).toHaveBeenCalledTimes(2)
+
+    finish['sub-1']()
+    await waitFor(() => expect(button(hub)).toBeEnabled())
+    expect(button(other)).toBeDisabled()
+
+    finish['sub-2']()
+    await waitFor(() => expect(button(other)).toBeEnabled())
   })
 })

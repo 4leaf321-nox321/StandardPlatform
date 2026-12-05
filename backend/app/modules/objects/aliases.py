@@ -628,3 +628,69 @@ def move(db: Session, loser: ObjectInstance, winner: ObjectInstance) -> tuple[in
 def drop_all(db: Session, object_id: uuid.UUID) -> None:
     """지운 객체의 별칭을 비운다 — 남기면 그 이름을 다른 객체가 못 쓴다."""
     db.execute(delete(ObjectAlias).where(ObjectAlias.object_id == object_id))
+
+
+def snapshot(db: Session, object_id: uuid.UUID, *, limit: int) -> list[dict[str, Any]]:
+    """지우기 전의 별칭 전부(사람 별칭 · 외부 식별자) — 지움 기록에 싣는 모양(ADR 0106).
+    `dump` 와 같되 종류(`kind`)까지 담는다 — 외부 식별자가 빠지면 되살린 객체를 다음 동기화가
+    못 찾고 새로 만든다."""
+    return [
+        {
+            "kind": one.kind,
+            "value": one.value,
+            "source": one.source or "",
+            "note": one.note or "",
+            "verified": one.verified_at is not None,
+        }
+        for one in db.scalars(
+            select(ObjectAlias)
+            .where(ObjectAlias.object_id == object_id)
+            .order_by(ObjectAlias.created_at, ObjectAlias.id)
+            .limit(limit)
+        )
+    ]
+
+
+def restore_dropped(
+    db: Session, row: ObjectInstance, recorded: list[Any]
+) -> tuple[int, list[str]]:
+    """되살린 객체에 지울 때의 별칭을 돌려놓는다 — **그사이 다른 객체가 쓰게 된 것은 건너뛴다**
+    (타입 안에서 (종류, 값)은 하나뿐). (돌려놓은 수, 건너뛴 값)."""
+    restored = 0
+    skipped: list[str] = []
+    seen: set[tuple[str, str]] = set()
+    for one in recorded:
+        if not isinstance(one, dict):
+            continue
+        value = str(one.get("value") or "").strip()[:MAX_VALUE]
+        kind = str(one.get("kind") or HUMAN)[:80]
+        norm = compare_key(value)
+        if not value or not norm or (kind, norm) in seen:
+            continue
+        seen.add((kind, norm))
+        holder = db.scalar(
+            select(ObjectAlias.object_id).where(
+                ObjectAlias.type_id == row.type_id,
+                ObjectAlias.kind == kind,
+                ObjectAlias.norm == norm,
+            )
+        )
+        if holder is not None:
+            if holder != row.id:
+                skipped.append(value)
+            continue
+        db.add(
+            ObjectAlias(
+                object_id=row.id,
+                type_id=row.type_id,
+                kind=kind,
+                value=value,
+                norm=norm,
+                source=str(one.get("source") or "")[:80],
+                note=str(one.get("note") or "")[:200],
+                verified_at=datetime.now(UTC) if one.get("verified") else None,
+            )
+        )
+        restored += 1
+    db.flush()
+    return restored, skipped

@@ -25,6 +25,11 @@ class ObjectBatchIn(BaseModel):
     aliases_mode: Literal["add", "replace"] = "add"
     """별칭을 **더할지 맞출지.** 기본은 더하기(사람이 화면에서 붙인 것을 지키려고).
     허브 내보내기는 `replace` 를 적는다 — 허브에서 뺀 별칭이 받는 쪽에 남으면 둘이 갈린다."""
+    sources: list[dict[str, Any] | None] | None = None
+    """**줄마다의 근거**(ADR 0110) — 행과 같은 차례, 근거 없는 행은 null. 하나는 `file` ·
+    `sheet` · `row` · `rows` · `page` · `slide` · `quote` · `confidence` · `sha256`(그 밖은
+    버리고 길면 자른다). 그 줄이 만든 · 고친 객체의 감사 기록에 남아 이력과
+    `GET /api/objects/{type}/{id}/evidence` 가 보인다. 정제 키트가 행의 `_source` 로 채운다."""
 
 
 class RelationBatchIn(BaseModel):
@@ -34,6 +39,9 @@ class RelationBatchIn(BaseModel):
     mode: Literal["add", "replace", "replace_type"] = "add"
     """`replace` 면 이 묶음에 나온 (출발 객체 · 관계 종류) 범위에서 **오지 않은 선을 끊는다.**
     허브 내보내기가 이것을 적는다 — 허브에서 끊은 선이 받는 쪽에 남으면 둘이 갈린다."""
+    sources: list[dict[str, Any] | None] | None = None
+    """**줄마다의 근거**(ADR 0110) — 객체 묶음의 `sources` 와 같다. 그 줄이 맺은 · 고친 관계의
+    기록에 남는다."""
 
 
 class ObjectTombstoneIn(BaseModel):

@@ -4,11 +4,13 @@
  * 지키는 것: 대상을 골라야 계획을 보는가, 칸마다 대응 · 값 건수 · 막는 까닭을 보이는가, 막는 것이
  * 있으면 옮기기 단추가 서지 않는가, 줄의 「버림」 이 mapping 의 null 로 가는가, 겹치는 객체 병합을
  * 보내는가, 옮긴 뒤 알리는가, 적용이 미리 본 계획의 지문을 싣고 「미리 본 뒤 바뀜」(ONTOLOGY-0114)
- * 이면 계획을 비우는가.
+ * 이면 계획을 비우는가, 작업을 기다리는 동안 Esc 로 닫히지 않고 「작업 화면에서 계속 보기」 · 닫힘이
+ * 묻기를 멈추는가.
  */
 
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { MoveDialog } from '@/modules/ontology/MoveDialog'
@@ -70,6 +72,43 @@ function open() {
     />,
   )
   return onDone
+}
+
+/** 끝나지 않는 작업 — 받은 `signal` 을 남기고, 끊으면 `AbortError` 로 멈춘다. */
+function endlessJob(): { signal: () => AbortSignal | undefined } {
+  let seen: AbortSignal | undefined
+  jobsApi.waitFor.mockImplementation(
+    (_id: string, _tick: unknown, _poll: unknown, _giveUp: unknown, signal?: AbortSignal) => {
+      seen = signal
+      return new Promise((_resolve, reject) => {
+        signal?.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+      })
+    },
+  )
+  return { signal: () => seen }
+}
+
+/** 옮길 객체가 많아 작업으로 계획한다(ONTOLOGY-0106) — 그 작업을 기다리는 중까지. */
+async function planAsJob(onClose = vi.fn()) {
+  ontologyApi.moveType.mockRejectedValueOnce(
+    new ApiError(409, { error: { code: 'APP-ONTOLOGY-0106', message: '작업으로' } }),
+  )
+  ontologyApi.moveTypeJob.mockResolvedValue({ id: 'j1' })
+  const job = endlessJob()
+  const view = render(
+    <MemoryRouter>
+      <MoveDialog
+        type={{ slug: 'vendor', label: '협력사' }}
+        targets={[{ slug: 'supplier', label: '공급사' }]}
+        onDone={vi.fn()}
+        onClose={onClose}
+      />
+    </MemoryRouter>,
+  )
+  await userEvent.selectOptions(screen.getByLabelText('대상 타입'), 'supplier')
+  await userEvent.click(screen.getByRole('button', { name: '계획 보기' }))
+  await waitFor(() => expect(jobsApi.waitFor).toHaveBeenCalled())
+  return { job, view, onClose }
 }
 
 describe('객체를 다른 타입으로 옮기기', () => {
@@ -165,5 +204,26 @@ describe('객체를 다른 타입으로 옮기기', () => {
     await waitFor(() => expect(ontologyApi.moveType).toHaveBeenCalledTimes(3))
     expect(ontologyApi.moveType.mock.calls[2][1].apply).toBe(false)
     expect(onDone).not.toHaveBeenCalled()
+  })
+
+  it('작업을 기다리는 동안은 Esc 로 닫히지 않고, 「작업 화면에서 계속 보기」 가 묻기를 멈추고 그 작업으로 간다', async () => {
+    const { job, onClose } = await planAsJob()
+    await userEvent.keyboard('{Escape}')
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.queryByRole('button', { name: '취소' })).toBeNull()
+    const leave = screen.getByRole('link', { name: '작업 화면에서 계속 보기' })
+    expect(leave).toHaveAttribute('href', '/jobs?job=j1')
+    expect(job.signal()?.aborted).toBe(false)
+    await userEvent.click(leave)
+    expect(job.signal()?.aborted).toBe(true)
+    expect(onClose).toHaveBeenCalled()
+    // 멈춘 것은 오류가 아니다 — 작업은 서버에서 계속 돈다.
+    expect(screen.queryByText(/Aborted/)).toBeNull()
+  })
+
+  it('창이 닫히면(언마운트) 작업 묻기를 멈춘다', async () => {
+    const { job, view } = await planAsJob()
+    view.unmount()
+    expect(job.signal()?.aborted).toBe(true)
   })
 })
