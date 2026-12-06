@@ -289,8 +289,9 @@ else
     exit 1
 fi
 # **받은 휠만으로 서는가.** 깨끗한 venv 에 인터넷 없이(--no-index) 깔고, 서버를 읽어 등록된 도구가 소스의
-# `@tool()` 과 같은지 본다 — 빠진 휠 · 안 맞는 판이 운영 서버가 아니라 여기서 드러난다. 운영과 같은 판의
-# 파이썬이 빌드 머신에 없으면 이 확인만 건너뛴다(릴리스 러너는 3.12 다).
+# `@tool(…)`(쓰기 갈래 `writes=` 가 붙은 것도 — ADR 0114)과 같은지 본다 — 빠진 휠 · 안 맞는 판이 운영 서버가
+# 아니라 여기서 드러난다. 운영과 같은 판의 파이썬이 빌드 머신에 없으면 이 확인만 건너뛴다(릴리스 러너는
+# 3.12 다). 이 대조는 `mcp_server/tests/test_lock.py` 가 지금 소스에 그대로 돌려 본다.
 mcp_py="$(command -v "python$MCP_PYTHON" || true)"
 if [[ -d "$mcp_wheels" && -n "$mcp_py" ]]; then
     mcp_check="$(mktemp -d)"
@@ -305,7 +306,10 @@ want = sorted(
     node.name
     for node in ast.walk(tree)
     if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
-    and any(ast.unparse(one) == "tool()" for one in node.decorator_list)
+    and any(
+        isinstance(one, ast.Call) and getattr(one.func, "id", "") == "tool"
+        for one in node.decorator_list
+    )
 )
 spec = importlib.util.spec_from_file_location("bundled_mcp_server", path)
 module = importlib.util.module_from_spec(spec)

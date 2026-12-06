@@ -107,3 +107,25 @@ def test_판은_번들이_찍은_것이고_없으면_저장소의_판이다(tmp_
     assert server.app_version(str(tmp_path)) == "dev"
     # 저장소에서 돌면 프론트의 판 — 접속 때 라이브러리의 판이 아니라 이것을 알린다.
     assert server.app_version(str(HERE)).startswith("v0.")
+
+
+def test_번들의_도구_대조가_지금_소스와_맞는다() -> None:
+    """번들 만들기는 받은 휠로 깐 서버의 도구를 소스의 `@tool(…)` 과 견준다. 그 대조가
+    데코레이터의 모양을 좁게 읽으면(`tool()` 만) `@tool(writes=…)` 도구가 「더함」 으로 잡혀
+    릴리스가 멈춘다 — v0.4.115 태그가 그렇게 떨어졌다(ADR 0114). 그래서 번들의 그 스크립트를
+    지금 소스에 그대로 돌린다(이 venv 의 휠로)."""
+    import subprocess
+    import sys
+
+    body = BUNDLE.read_text(encoding="utf-8")
+    script = body.split("<<'CHECK'\n", 1)[1].split("\nCHECK\n", 1)[0]
+    done = subprocess.run(
+        [sys.executable, "-", str(HERE / "server.py")],
+        input=script,
+        capture_output=True,
+        text=True,
+        timeout=120,
+        check=False,
+    )
+    assert done.returncode == 0, done.stderr[-2000:]
+    assert "도구" in done.stdout
