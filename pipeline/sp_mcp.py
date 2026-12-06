@@ -75,7 +75,9 @@ mcp = FastMCP(
         "**이 PC 는 플랫폼 여럿에 넣을 수 있다** — 작업 폴더가 넣을 곳을 기억하고"
         "(`work_list` 에 보인다), 여럿인데 정해지지 않았으면 짐작하지 말고 사람에게 묻는다. "
         "Word 를 객체의 문서 속성(마크다운 본문)에 넣을 때는 글만 뽑지 말고 `docx_extract` 로 "
-        "그림 자리째 꺼낸다(`pipeline_guide('docx')`)."
+        "그림 자리째 꺼낸다(`pipeline_guide('docx')`). "
+        "답에 `kit_notice` 가 있으면 사람에게 그대로 전한다 — 키트가 플랫폼이 나눠 주는 것과 "
+        "다르다는 말이다(일은 그대로 이어 간다)."
     ),
 )
 
@@ -150,6 +152,22 @@ def _maybe(folder: Path) -> tuple[str, str]:
 # 안내
 # --------------------------------------------------------------------------
 
+#: 키트가 플랫폼의 키트와 어긋났다는 말 — 프로세스마다 한 번만 묻는다(ADR 0113).
+_drift: list[str] | None = None
+
+
+def _kit_notices() -> list[str]:
+    """등록한 플랫폼마다 이 키트가 그곳이 나눠 주는 키트와 내용이 다르면 그 말. 첫 호출에서 한
+    번 묻고 기억한다 — 도구마다 묻으면 일이 느려진다. 개발판 · 못 닿음은 조용하다."""
+    global _drift
+    if _drift is None:
+        found = (
+            pipeline.kit_drift(one["server"], one["token"])
+            for one in pipeline.platforms().values()
+        )
+        _drift = [one for one in found if one]
+    return _drift
+
 
 @mcp.tool()
 def pipeline_guide(topic: str = "") -> dict[str, Any]:
@@ -178,6 +196,8 @@ def pipeline_guide(topic: str = "") -> dict[str, Any]:
         "topic": key,
         "content": sections[key],
         "topics": sorted(one for one in sections if one != key),
+        # 키트가 플랫폼의 것과 어긋났으면 사람에게 그대로 전한다(ADR 0113).
+        **({"kit_notice": _kit_notices()} if _kit_notices() else {}),
     }
 
 
@@ -208,7 +228,10 @@ def work_list() -> dict[str, Any]:
             }
         )
     platforms = {name: one["server"] for name, one in pipeline.platforms().items()}
-    return {"root": str(root), "platforms": platforms, "works": works}
+    found: dict[str, Any] = {"root": str(root), "platforms": platforms, "works": works}
+    if _kit_notices():
+        found["kit_notice"] = _kit_notices()
+    return found
 
 
 @mcp.tool()
@@ -248,7 +271,9 @@ def platform_schema(work: str, types: list[str] | None = None) -> dict[str, Any]
 @mcp.tool()
 def work_status(work: str) -> str:
     """**작업마다 먼저 부른다.** 원천 · 정의 확정 여부 · 실행들의 상태와 **다음 할 일**."""
-    return sp_work.render(sp_work.status(_work(work)))
+    shown = sp_work.render(sp_work.status(_work(work)))
+    notices = _kit_notices()
+    return "\n".join([*(f"⚠ 키트: {one}" for one in notices), shown]) if notices else shown
 
 
 @mcp.tool()

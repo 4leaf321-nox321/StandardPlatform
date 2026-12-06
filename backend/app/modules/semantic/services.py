@@ -44,6 +44,7 @@ from sqlalchemy import (
     delete,
     exists,
     func,
+    literal,
     or_,
     select,
     text,
@@ -61,7 +62,8 @@ from app.modules.objects.models import ObjectAlias, ObjectDocument, ObjectInstan
 from app.modules.objects.services import properties_of
 from app.modules.ontology.models import ObjectType, PropertyDef, ViewRestriction
 from app.modules.semantic.models import ObjectEmbedding, SemanticMark, SemanticTarget
-from app.shared import audit, embedding, rerank, vectors
+from app.shared import audit, embedding, rerank, vectors, viewlimits
+from app.shared.batches import chunks
 from app.shared.errors import AppError, code
 from app.shared.permissions import visible_owner_clause
 
@@ -577,15 +579,96 @@ def _fields_gone(defs: list[PropertyDef], fields: list[str] | None) -> str:
     )
 
 
+#: 아무 객체의 글에도 싣지 않는 참조(열람 제한의 타입 · 값 규칙에 걸림) — `_ref_guard` 의 값.
+_NOBODY = uuid.UUID(int=0)
+
+
+def _ref_guard(db: Session, ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, uuid.UUID]:
+    """참조 대상 중 **보는 사람에 따라 가려지는 것** → 그 이름을 실어도 되는 소유 부서
+    (`_NOBODY` 면 아무 데도). 안 든 것은 누구의 글에나 싣는다.
+
+    뜻의 자리는 모두가 함께 쓰는 색인이다 — 거기 든 참조의 이름으로 찾으면 그것을 가리키는
+    객체가 나와, 못 보는 객체의 이름이 그 길로 샌다(ADR 0112 가 남긴 틈 — ADR 0113 에서 막음).
+    그래서 가리키는 객체를 보는 사람이 **모두** 볼 수 있는 이름만 싣는다:
+
+    - 열람 제한의 타입 · 값 규칙에 걸리는 것 — 아무 데도 안 싣는다(그 부서의 구성원은 늘
+      보지만, 가리키는 객체를 보는 사람이 그 부서뿐이라는 보장이 없다).
+    - 부서로 좁힌 설치(`VIEW_SCOPE=department`)의 부서 소유 객체 — 가리키는 객체가 같은 부서
+      것일 때만 싣는다.
+
+    규칙을 만들거나 지우면 「전부」 한 차례가 들어가고, 소유 부서 · 값 · 설치의 범위가 바뀐
+    것은 하루 한 번의 「전부」 에서 맞춰진다."""
+    wanted = sorted(set(ids))
+    rules = (
+        db.execute(
+            select(
+                ViewRestriction.type_id,
+                ViewRestriction.kind,
+                ViewRestriction.key,
+                ViewRestriction.values,
+            ).where(ViewRestriction.kind.in_(("type", "row")))
+        ).all()
+        if wanted
+        else []
+    )
+    by_department = get_settings().view_scope == "department"
+    if not wanted or (not rules and not by_department):
+        return {}
+    hidden_types = {one.type_id for one in rules if one.kind == "type"}
+    row_rules = [
+        (one.type_id, str(one.key), {str(value) for value in one.values or []})
+        for one in rules
+        if one.kind == "row"
+    ]
+    # 값 규칙이 없으면 속성(JSON)까지 끌어오지 않는다.
+    values_column = ObjectInstance.properties if row_rules else literal(None)
+    out: dict[uuid.UUID, uuid.UUID] = {}
+    for part in chunks(wanted):
+        found = db.execute(
+            select(
+                ObjectInstance.id,
+                ObjectInstance.type_id,
+                ObjectInstance.owner_workspace_id,
+                values_column.label("values"),
+            ).where(ObjectInstance.id.in_(part))
+        )
+        for one in found:
+            values = one.values or {}
+            ruled = one.type_id in hidden_types or any(
+                type_id == one.type_id and viewlimits.texts_of(values.get(key)) & hidden
+                for type_id, key, hidden in row_rules
+            )
+            if ruled:
+                out[one.id] = _NOBODY
+            elif by_department and one.owner_workspace_id is not None:
+                out[one.id] = one.owner_workspace_id
+    return out
+
+
 def _piece_inputs(
     db: Session, defs: list[PropertyDef], fields: list[str] | None, rows: list[ObjectInstance]
 ) -> tuple[
-    Mapping[uuid.UUID, str], dict[uuid.UUID, list[str]], dict[uuid.UUID, dict[str, str]]
+    Callable[[ObjectInstance], Mapping[uuid.UUID, str]],
+    dict[uuid.UUID, list[str]],
+    dict[uuid.UUID, dict[str, str]],
 ]:
-    """조각을 짓는 재료 — 참조 칸이 가리키는 것의 이름 · 사람이 붙인 다른 이름 · 문서의 몸통.
-    뜻의 자리를 맞출 때와 리랭커가 읽을 글을 다시 지을 때 **같은 것**을 쓴다."""
+    """조각을 짓는 재료 — 참조 칸이 가리키는 것의 이름(객체마다 — `_ref_guard`) · 사람이 붙인
+    다른 이름 · 문서의 몸통. 뜻의 자리를 맞출 때와 리랭커가 읽을 글을 다시 지을 때 **같은
+    것**을 쓴다."""
     ids = [row.id for row in rows]
-    labels = system.ref_labels(db, defs, [row.properties or {} for row in rows])
+    every = system.ref_labels(db, defs, [row.properties or {} for row in rows])
+    guarded = _ref_guard(db, every)
+
+    def labels(row: ObjectInstance) -> Mapping[uuid.UUID, str]:
+        if not guarded:
+            return every
+        owner = row.owner_workspace_id
+        return {
+            one: label
+            for one, label in every.items()
+            if one not in guarded or (owner is not None and guarded[one] == owner)
+        }
+
     names: dict[uuid.UUID, list[str]] = {}
     if fields is None or LABEL_FIELD in fields:
         for alias in db.scalars(
@@ -635,7 +718,7 @@ def piece_texts(
                 object_type,
                 row,
                 defs,
-                labels,
+                labels(row),
                 names.get(row.id, []),
                 fields,
                 bodies.get(row.id, {}),
@@ -675,7 +758,7 @@ def _sync_chunk(
             object_type,
             row,
             defs,
-            labels,
+            labels(row),
             names.get(row.id, []),
             fields,
             bodies.get(row.id, {}),

@@ -1,0 +1,40 @@
+# 의존 취약점 점검 — **주마다** 돈다(ADR 0113).
+#
+# 릴리스 때도 같은 점검을 하지만(`release.yml`), 릴리스가 뜸한 주에 새 공지가 나오면 다음 릴리스의 태그를
+# 밀고서야 안다 — 그때 「심각」 이면 그 판이 멈춘다(원격 태그는 못 지워 판을 올려야 한다). 주마다 미리 보고
+# 고칠 시간을 번다. 막는 기준은 릴리스와 같다 — 허용 목록에 없는 「심각」 이면 이 작업이 떨어져 알림이 간다.
+# 나머지는 작업 요약에 보고서로 남는다.
+
+name: 의존 취약점 점검
+
+on:
+  schedule:
+    - cron: '17 0 * * 1'   # 월요일 09:17(한국 시각)
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: 의존 취약점 점검
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v5
+
+      - uses: actions/setup-node@v5
+        with:
+          node-version-file: '.node-version'
+
+      - uses: actions/setup-python@v6
+        with:
+          python-version-file: '.python-version'
+
+      - name: 점검
+        run: |
+          set -uo pipefail
+          python3 -m pip install --quiet pip-audit==2.10.1 || echo "pip-audit 를 못 깔았다 — 보고서에 「못 본 것」 으로 남는다"
+          python3 backend/scripts/audit_deps.py --report "$RUNNER_TEMP/audit.md"
+          code=$?
+          [ -s "$RUNNER_TEMP/audit.md" ] && cat "$RUNNER_TEMP/audit.md" >> "$GITHUB_STEP_SUMMARY"
+          exit $code

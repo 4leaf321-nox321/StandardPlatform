@@ -26,7 +26,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.modules.accounts.models import User
 from app.modules.jobs.models import Job
-from app.modules.ontology.models import ObjectType
+from app.modules.ontology.models import ObjectType, ViewRestriction
 from app.modules.semantic import services
 from app.modules.semantic.models import ObjectEmbedding, SemanticMark, SemanticTarget
 from app.modules.workspaces.models import Workspace
@@ -761,3 +761,170 @@ def test_서버_화면이_리랭커를_보인다(client: TestClient, admin: Sign
     up = client.get("/api/server/status", headers=admin.headers).json()["rerank"]
     assert up["state"] == "ready" and up["model"] == "bge-reranker-v2-m3"
     assert isinstance(up["probe_ms"], int)
+
+
+# --- 보는 범위(ADR 0113) ----------------------------------------------------------
+
+
+def _sent_for(ollama: list[list[str]], label: str) -> str:
+    """그 객체의 기본 글 — 이름으로 시작하는 줄을 집는다(타입 이름 뒤)."""
+    sent = [text for batch in ollama for text in batch]
+    found = [one for one in sent if f": {label}" in one.split("\n", 1)[0]]
+    assert found, f"{label} 의 글이 안 갔다: {sent}"
+    return found[-1]
+
+
+def test_뜻의_글에는_가리키는_객체를_보는_사람이_다_보는_참조_이름만_든다(
+    client: TestClient,
+    admin: Signed,
+    member: Signed,
+    db: Session,
+    ollama: list[list[str]],
+    department_scope: None,
+) -> None:
+    """부서로 좁힌 설치 — 남의 부서 모델을 가리키는 부품의 글에 그 모델 이름이 들면, 그
+    이름으로 뜻을 찾아 부품을 고를 수 있다(이름이 샌다). 같은 부서 부품의 글에는 든다(보는
+    사람이 같다)."""
+    other = Workspace(slug=f"other-{uuid.uuid4().hex[:8]}", name="다른 부서")
+    db.add(other)
+    db.commit()
+    tag = uuid.uuid4().hex[:6]
+    model = _make_type(client, admin, label="모델")
+    part = _make_type(client, admin, label="부품")
+    _make_property(client, admin, part, key="model", label="모델", data_type="object_ref",
+                   ref_type_slug=model)  # fmt: skip
+    secret = _make_object(
+        client, admin, model, label=f"비밀모델{tag}", workspace_slug=other.slug
+    )
+    ours = _make_object(
+        client, admin, model, label=f"우리모델{tag}", workspace_slug=member.workspace
+    )
+    shared = _make_object(client, admin, model, label=f"전역모델{tag}", workspace_slug=None)
+    cases = {
+        f"전역부품{tag}": (None, secret, False),  # 누구나 보는 부품 — 남의 모델 이름은 안 든다
+        f"우리부품{tag}": (member.workspace, secret, False),
+        f"남의부품{tag}": (other.slug, secret, True),  # 같은 부서끼리 — 보는 사람이 같다
+        f"우리것{tag}": (member.workspace, ours, True),
+        f"전역것{tag}": (None, shared, True),
+    }
+    for label, (workspace, target, _) in cases.items():
+        _make_object(client, admin, part, label=label, workspace_slug=workspace,
+                     properties={"model": target["id"]})  # fmt: skip
+    _put(client, admin, [part])
+    _sync_now(db)
+
+    for label, (_, target, carried) in cases.items():
+        body = _sent_for(ollama, label)
+        assert (f"모델: {target['label']}" in body) is carried, body
+
+
+def test_뜻의_글에_값_규칙에_걸린_참조의_이름은_누구에게나_안_든다(
+    client: TestClient, admin: Signed, member: Signed, db: Session, ollama: list[list[str]]
+) -> None:
+    """열람 제한의 값 규칙 — 가린 모델을 가리키는 부품은 누구나 볼 수 있으니 그 글에서 뺀다. 그
+    부서의 부품이어도 뺀다(부품을 보는 사람이 그 부서뿐이 아니다). 규칙이 바뀌면 「전부」 를
+    넣는다."""
+    from tests.api.test_view_scope import _elsewhere
+
+    db.execute(delete(ViewRestriction))
+    db.commit()
+    try:
+        far = _elsewhere(client, admin)
+        tag = uuid.uuid4().hex[:6]
+        model = _make_type(client, admin, label="모델")
+        _make_property(client, admin, model, key="level", label="보안등급", data_type="enum",
+                       enum_options=["공개", "대외비"])  # fmt: skip
+        part = _make_type(client, admin, label="부품")
+        _make_property(client, admin, part, key="model", label="모델", data_type="object_ref",
+                       ref_type_slug=model)  # fmt: skip
+        secret = _make_object(client, admin, model, label=f"가린모델{tag}", workspace_slug=far,
+                              properties={"level": "대외비"})  # fmt: skip
+        open_ = _make_object(client, admin, model, label=f"열린모델{tag}", workspace_slug=far,
+                             properties={"level": "공개"})  # fmt: skip
+        for label, target, workspace in (
+            (f"가린것을{tag}", secret, None),
+            (f"그부서가{tag}", secret, far),
+            (f"열린것을{tag}", open_, None),
+        ):
+            _make_object(client, admin, part, label=label, workspace_slug=workspace,
+                         properties={"model": target["id"]})  # fmt: skip
+        made = client.post(
+            "/api/ontology/view-restrictions",
+            json={
+                "type_slug": model,
+                "kind": "row",
+                "key": "level",
+                "values": ["대외비"],
+                "workspaces": [far],
+            },
+            headers=admin.headers,
+        )
+        assert made.status_code == 201, made.text
+        _put(client, admin, [part])
+        _sync_now(db)
+        assert f"모델: 가린모델{tag}" not in _sent_for(ollama, f"가린것을{tag}")
+        assert f"모델: 가린모델{tag}" not in _sent_for(ollama, f"그부서가{tag}")
+        assert f"모델: 열린모델{tag}" in _sent_for(ollama, f"열린것을{tag}")
+
+        # 대상이 있으면 타입 · 값 규칙을 만들거나 지울 때 「전부」 한 차례가 들어간다.
+        rule = made.json()["id"]
+        dropped = client.delete(
+            f"/api/ontology/view-restrictions/{rule}", headers=admin.headers
+        )
+        assert dropped.status_code == 204, dropped.text
+        queued = db.scalar(
+            select(Job)
+            .where(Job.kind == services.SYNC_KIND, Job.status == "queued")
+            .order_by(Job.created_at.desc())
+        )
+        assert queued is not None and queued.params == {
+            "full": True,
+            "reason": "열람 제한(참조 이름)",
+        }
+    finally:
+        db.execute(delete(ViewRestriction))
+        db.commit()
+
+
+def test_뜻으로_찾기도_값_규칙에_가려진_객체를_안_낸다(
+    client: TestClient, admin: Signed, member: Signed, db: Session, ollama: list[list[str]]
+) -> None:
+    """찾기 길 목록(`tests/api/finders.py`)의 뜻 찾기 몫 — 부서 범위는
+    `test_볼_수_없는_부서의_것은_뜻으로도_안_나온다` 가 본다."""
+    from tests.api.test_view_scope import _elsewhere
+
+    db.execute(delete(ViewRestriction))
+    db.commit()
+    try:
+        far = _elsewhere(client, admin)
+        part = _make_type(client, admin, label="부품")
+        _make_property(client, admin, part, key="level", label="보안등급", data_type="enum",
+                       enum_options=["공개", "대외비"])  # fmt: skip
+        hidden = _make_object(client, admin, part, label="숨은 배터리", workspace_slug=far,
+                              properties={"level": "대외비"})  # fmt: skip
+        mine = _make_object(client, admin, part, label="우리 전지", workspace_slug=None,
+                            properties={"level": "공개"})  # fmt: skip
+        made = client.post(
+            "/api/ontology/view-restrictions",
+            json={
+                "type_slug": part,
+                "kind": "row",
+                "key": "level",
+                "values": ["대외비"],
+                "workspaces": [far],
+            },
+            headers=admin.headers,
+        )
+        assert made.status_code == 201, made.text
+        _put(client, admin, [part])
+        _sync_now(db)
+
+        ids = [
+            one["id"] for one in _find(client, member, "battery", meaning="true")["meaning"]
+        ]
+        assert mine["id"] in ids and hidden["id"] not in ids
+        ids = [one["id"] for one in _find(client, admin, "battery", meaning="true")["meaning"]]
+        assert hidden["id"] in ids
+    finally:
+        db.execute(delete(ViewRestriction))
+        db.commit()

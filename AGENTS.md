@@ -139,6 +139,12 @@
 `require_writable` 을 부른다. 전부를 보고 미리 만든 것(그래프 · SPARQL 사본 · 지표 칸)을 내보이는 문은
 `sees_every_department` 가 아니라 `sees_everything` 이다.
 
+**글자 · 이름 · 값으로 객체를 고르는 새 찾기 길**은 `backend/tests/api/finders.py` 의 목록에 적는다
+([ADR 0113](docs/adr/0113-시간-축-키트-어긋남-MCP-배포물-취약점-찾기-범위.md)) — 그 목록이 부서 범위와 값
+규칙 두 판정으로 「못 보는 것이 안 나온다」 를 돌린다. 명세에서 찾는 인자(`q` · `name` · `query` ·
+`meaning`)를 받는 길이 목록에 없으면 구조 시험이 떨어진다. 뜻의 자리처럼 **모두가 함께 쓰는 색인**에는
+그것을 보는 사람이 모두 볼 수 있는 것만 싣는다.
+
 ## 데이터
 
 - 새 ORM 모델을 만들면 **`app/all_models.py` 에 import 를 추가**한다. 빠뜨리면

@@ -50,6 +50,7 @@ def test_있으면_이_서버의_판_이름으로_내려준다(
         "filename": name,
         "version": version.current(),
         "size_bytes": kit.stat().st_size,
+        "digest": None,  # 지문을 안 찍은(옛) 키트
     }
 
     got = client.get("/api/server/pipeline-kit", headers=member.headers)
@@ -62,3 +63,22 @@ def test_있으면_이_서버의_판_이름으로_내려준다(
 def test_로그인하지_않으면_못_받는다(client: TestClient) -> None:
     assert client.get("/api/server/pipeline-kit/info").status_code == 401
     assert client.get("/api/server/pipeline-kit").status_code == 401
+
+
+def test_키트의_내용_지문을_알려_준다(
+    client: TestClient, member: Signed, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """나눠 준 키트가 자기 지문과 견줘 다르면 「새 키트를 내 정보에서」 를 띄운다(ADR 0113) —
+    판은 릴리스마다 오르므로 판으로 견주면 같은 키트를 두고도 조른다. 지문은 만들 때 zip 의
+    `<폴더>/KIT_DIGEST` 에 찍힌다(`deploy/build_pipeline_kit.sh`)."""
+    import zipfile
+
+    kit = tmp_path / "pipeline-kit.zip"
+    with zipfile.ZipFile(kit, "w") as body:
+        body.writestr("sp-pipeline-v9/VERSION", "v9\n")
+        body.writestr("sp-pipeline-v9/KIT_DIGEST", "0123456789abcdef\n")
+        # 더 깊은 곳의 같은 이름(사내 파일 따위)은 지문이 아니다.
+        body.writestr("sp-pipeline-v9/사내/KIT_DIGEST", "nope")
+    monkeypatch.setattr(get_settings(), "pipeline_kit", kit)
+    info = client.get("/api/server/pipeline-kit/info", headers=member.headers).json()
+    assert info["digest"] == "0123456789abcdef"

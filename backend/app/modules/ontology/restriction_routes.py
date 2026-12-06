@@ -113,10 +113,14 @@ def _is_uuid(value: str) -> bool:
 
 
 def _resync(db: Session, user: User, row: ViewRestriction) -> None:
-    """칸 규칙이 바뀌면 그 칸이 뜻으로 찾기의 재료에 들고 나므로 「전부」 한 차례를 넣는다 — 그
-    타입이 뜻으로 찾기의 대상일 때만."""
-    if row.kind == "field" and row.type_id in semantic.target_ids(db):
+    """규칙이 바뀌면 뜻으로 찾기의 재료가 바뀌므로 「전부」 한 차례를 넣는다. 칸 규칙은 그 칸이
+    재료에 들고 나고(그 타입이 대상일 때), 타입 · 값 규칙은 그 객체의 이름이 그것을 가리키는
+    다른 객체의 글에서 들고 난다(ADR 0113 — 대상이 하나라도 있으면)."""
+    targets = semantic.target_ids(db)
+    if row.kind == "field" and row.type_id in targets:
         semantic.enqueue(db, full=True, reason="열람 제한(칸)", user=user)
+    elif row.kind != "field" and targets:
+        semantic.enqueue(db, full=True, reason="열람 제한(참조 이름)", user=user)
 
 
 @router.get("", response_model=ViewRestrictionsOut)
@@ -174,6 +178,9 @@ def view_restriction_update(
         workspaces=payload.workspaces,
         note=payload.note,
     )
+    # 값 규칙의 값이 바뀌면 가려지는 객체가 바뀐다 — 그 이름이 뜻의 글에서 들고 난다.
+    if row.kind == "row" and payload.values is not None:
+        _resync(db, user, row)
     db.commit()
     db.refresh(row)
     return _outs(db, user, [row])[0]

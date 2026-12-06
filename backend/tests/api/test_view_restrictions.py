@@ -28,6 +28,7 @@ from app.modules.semantic import services as semantic
 from app.shared import viewlimits
 from app.shared.errors import code
 from tests.api.conftest import Signed
+from tests.api.finders import FINDERS, Finder, build_world
 from tests.api.test_ontology import _make_object, _make_property, _make_type
 from tests.api.test_view_scope import _elsewhere
 
@@ -398,3 +399,31 @@ def test_지표는_원천이_가려졌거나_가려진_칸을_쓰면_그_사람�
     )
     rows = viewlimits.ViewLimits(rows=(viewlimits.RowLimit(source, "level", ("대외비",)),))
     assert metric_access.blocked(rows, counted), "값 규칙이 걸린 원천의 칸은 전부를 센 것이다"
+
+
+@pytest.mark.parametrize("finder", FINDERS, ids=lambda one: one.name)
+def test_찾기_길마다_값_규칙에_가려진_객체가_안_나온다(
+    client: TestClient, admin: Signed, member: Signed, finder: Finder
+) -> None:
+    """부서 범위와 같은 찾기 길 목록(`tests/api/finders.py`)을 값 규칙으로 — 판정이 둘이라 새
+    길이 하나만 빠뜨려도 샌다(ADR 0113). 조회는 넓은 설치(누구나 모든 부서)다."""
+    far = _elsewhere(client, admin)
+    world = build_world(client, admin, hidden_workspace=far, hidden_level="대외비")
+    _made(
+        client,
+        admin,
+        type_slug=world.type_slug,
+        kind="row",
+        key="level",
+        values=["대외비"],
+        workspaces=[far],
+    )
+    mine = finder.call(client, member.headers, world)
+    assert mine.status_code == 200, mine.text
+    assert world.leaked(mine.text) == [], f"{finder.name} 이 가려진 객체를 냈다"
+    if finder.admin_sees:
+        theirs = finder.call(client, admin.headers, world)
+        assert theirs.status_code == 200, theirs.text
+        assert world.leaked(theirs.text), (
+            f"{finder.name} 이 숨은 객체를 찾지 못한다 — 시험이 빈다"
+        )

@@ -18,12 +18,16 @@ export interface SummarySettings {
   splitBy: string
   metric: string
   metricField: string | null
-  chart: ChartKind | 'heatmap' | 'box' | 'scatter'
+  /** 비면 **서버의 규칙**(`chart_hint` — 날짜 축은 꺾은선, 세부 기준 값이 많으면 히트맵)을 따른다. */
+  chart: ChartKind | 'heatmap' | 'box' | 'scatter' | ''
   /** 원값 그림이 쓰는 숫자 칸 — 상자는 x 하나, 산점도는 x·y 둘. */
   x: string
   y: string
   stacked: boolean
-  /** desc(큰 값부터) · asc(작은 값부터) · key(키 순 — 날짜는 시간순). */
+  /**
+   * desc(큰 값부터) · asc(작은 값부터) · key(키 순 — 날짜는 시간순, 최근 기간부터). 비면 서버가
+   * 정한다 — 날짜 축은 시간순, 나머지는 큰 값부터(ADR 0113).
+   */
   order: string
   /** 날짜 축의 기간 단위(day · week · month · quarter · year). 비우면 해. */
   grain: string
@@ -34,11 +38,11 @@ export const DEFAULT_SUMMARY: SummarySettings = {
   splitBy: '',
   metric: 'count',
   metricField: null,
-  chart: 'bar',
+  chart: '',
   x: '',
   y: '',
   stacked: false,
-  order: 'desc',
+  order: '',
   grain: '',
 }
 

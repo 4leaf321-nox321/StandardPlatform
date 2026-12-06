@@ -83,6 +83,8 @@ def test_배포_스크립트가_번들에_함께_담긴다() -> None:
         "metrics.timer.template",
         "mcp_server/server.py",
         "mcp_server/requirements.txt",
+        # MCP 서버의 의존 잠금 — 번들이 휠을 받고 deploy.sh 가 깐다(ADR 0113).
+        "mcp_server/requirements.lock",
         "mcp_server/guide",
         # HWAX 포털 연동 요청서의 틀 — `deploy.sh hwax-request` 가 서버에서 채운다(ADR 0028).
         "HWAX-연동요청서.template.md",

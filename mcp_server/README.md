@@ -8,7 +8,7 @@ Claude(Claude Code/Desktop)에서 온톨로지를 읽고 채우게 하는 MCP �
 ## 설치·실행
 ```bash
 cd mcp_server
-python3 -m venv venv && ./venv/bin/pip install -r requirements.txt
+python3.12 -m venv venv && ./venv/bin/pip install --require-hashes -r requirements.lock
 PLATFORM_API_BASE=http://localhost:8030 ./venv/bin/python server.py
 # → streamable-http, 기본 http://127.0.0.1:8042/mcp
 ```
@@ -116,7 +116,9 @@ cp -r skill/standardplatform ~/.claude/skills/standardplatform   # 선택. 한 �
 
 스텁엔 안내 본문이 없으므로 **한 번 깔면 다시 복사할 일이 없다.**
 
-## 도구 백셋
+## 도구 123개
+
+수는 시험이 `server.py` 와 대조한다(`tests/test_server.py`) — 도구를 더하거나 빼면 이 표와 수를 함께 고친다.
 
 | 도구 | 무엇 |
 | --- | --- |
@@ -169,6 +171,17 @@ cp -r skill/standardplatform ~/.claude/skills/standardplatform   # 선택. 한 �
 | `server_status` | **서버 상태**(판 · 스키마 · 디스크 · 백업 · 확장 · 정제 도구 키트) · 느린 경로 · 최악 사례 · 작업 소요(`performance`). 읽기만 — 확장 켜고 끄기는 화면에서. 시스템 관리자 |
 | `export_start` | **파일로 내보내기**(객체 — 목록과 같은 거르기 · 관계) — 작업만 시작하고 파일은 사람이 화면의 「작업」 에서 받는다 |
 | `config_delete` | **설정 지우기** — 지표 · 경보 · 데이터 소스 · 뷰 · 장표 · 장표 틀. 미리 보기 먼저, 되살리는 길이 없다(위험 도구 — MCP 로는 시스템 관리자) |
+| `objects_census` | **전수 집계**(ADR 0079) — 묶음을 접거나 자르지 않고 전부, 묶음 합이 전체와 같은지의 검증값과 함께. 묶음이 많으면 작업이 만든다 |
+| `table_infer` · `table_build` | **표에서 정의 제안받기** — 행 목록의 열마다 역할 · 종류를 제안(`table_infer`), 사람이 고친 열로 정의 스키마와 넣을 행을 만든다(`table_build`) |
+| `ontology_propose` · `ontology_proposals` | **정의 제안**(ADR 0096) — 적용 대신 시스템 관리자의 검토함에 올리고, 올린 제안의 상태를 본다 |
+| `ontology_check` | **정의 점검**(ADR 0092) — 지우거나 묶을 후보. 아무것도 안 바꾼다(시스템 관리자) |
+| `ontology_rename` · `ontology_rename_option` · `ontology_retype` · `ontology_promote` | **정의 고치기** — 키 · slug 바꾸기(ADR 0093 · 0108), 고를 값 이름 바꾸기(저장값까지), 속성의 종류 바꾸기(저장값 변환, ADR 0007), 고를 값 → 코드표(참조 타입) 승격. 기본은 미리 보기 |
+| `ontology_move` | **객체를 다른 타입으로 옮기기 · 타입 합치기**(ADR 0094) — 미리 보기 뒤 계획 작업 |
+| `ontology_delete` · `ontology_restore` | 정의 하나 지우기(`?source=` 로 원천의 것도 — ADR 0090) · 정의를 그때의 모습(스냅샷)으로 되돌리기 — 위험 도구 |
+| `objects_delete` · `object_restore` · `object_merge` | 객체 지우기(행은 남아 되살릴 수 있다 — ADR 0106) · 이력의 그 시점 값으로 되돌리기 · 같은 것 둘을 합치기 — 위험 도구(MCP 로는 시스템 관리자) |
+| `attachment_upload_prepare` · `attachment_remove` | 사진 · 파일을 객체 · 자주검증 칸 · 문서의 그림 자리에 붙일 **curl 명령**(바이트는 MCP 를 안 지난다) · 붙은 첨부 떼기 |
+| `graph_metrics` · `graph_query` | **그래프** — 밤에 센 지표(ADR 0067)를 한 번에 · 그래프 사본(Neo4j)에 Cypher 로 묻기(읽기만) |
+| `rdf_schema` · `rdf_query` | 정의를 **OWL(Turtle)** 로 · **SPARQL** 로 묻기(읽기만 — SELECT · ASK) |
 
 ### 유효 기간과 기준일(ADR 0039)
 
@@ -203,7 +216,7 @@ cp -r skill/standardplatform ~/.claude/skills/standardplatform   # 선택. 한 �
 ### 왜 타입마다 도구를 안 만드나
 
 타입 20개에 도구가 80개가 되고, **도구 목록이 길수록 모델은 엉뚱한 것을 고른다.**
-도구는 백으로 고정하고 `ontology_schema` 하나가 「지금 무엇이 있고 각 타입이 무엇을
+도구는 타입 수와 상관없이 고정하고 `ontology_schema` 하나가 「지금 무엇이 있고 각 타입이 무엇을
 받는가」 를 말한다 — **동적인 것은 도구가 아니라 스키마다.**
 
 검증도 권한도 백엔드가 한다. 여기에 규칙을 두면 **MCP 로는 되는데 화면에서는 안
@@ -242,18 +255,36 @@ MCP_TRACE_FILE=~/mcp-trace.jsonl ./venv/bin/python server.py
 **CI 에 넣지 않는다.** AI 의 답은 같은 물음에도 흔들리고, 흔들리는 수로 빌드를 막으면
 사람은 그 시험을 끄는 법부터 배운다.
 
+## 의존 — 범위와 잠금 (ADR 0113)
+
+`requirements.txt` 는 **범위**(`mcp>=1.27,<2`)이고, 실제로 까는 것은 **잠금**(`requirements.lock` — 판과 해시까지
+고정)이다. CI · 번들(휠 받기) · `deploy.sh`(휠 깔기)가 모두 잠금으로 `--require-hashes` 설치를 하므로, CI 가 시험한
+판이 운영에 그대로 깔린다. 잠금은 운영 서버의 파이썬(3.12)으로 푼다.
+
+```bash
+./mcp_server/lock.sh              # 범위를 고쳤을 때 — 있는 고정은 되도록 둔다
+./mcp_server/lock.sh --upgrade    # 범위 안의 최신으로 — 의존의 보안 고침을 받을 때
+```
+
+`tests/test_lock.py` 가 「고정마다 해시가 있다 · 잠금의 판이 범위 안이다 · 잠금을 푼 파이썬이 번들의 파이썬이다」 를
+본다. `tests/test_paths.py` 는 도구가 부르는 REST 경로와 메서드가 `backend/openapi.json` 에 있는지 **코드를 읽어**
+대조한다 — 도구 시험은 가짜 백엔드로 돌아 경로가 사라져도 통과하기 때문이다.
+
 ## 운영 배포
 
 릴리스 번들의 `deploy.sh install`/`update` 가 **이 서버까지 자동 설치**한다 — 별도
 venv 생성 + (번들에 동봉된 휠로) 오프라인 pip 설치 + `<slug>-mcp` systemd 서비스
-기동까지. 자세한 것은 [운영 배포 가이드](../deploy/README_OPERATOR.md)의 「MCP 서버」.
+기동까지. 번들은 잠금의 휠을 운영 서버 모양(파이썬 3.12 · linux x86_64)으로 받고, 못 받으면 빌드를 멈추며, 받은
+휠만으로 깨끗한 venv 에 깔아 도구 목록이 소스와 같은지 본다. 자세한 것은
+[운영 배포 가이드](../deploy/README_OPERATOR.md)의 「MCP 서버」.
 
 ## 시험
 
 `mcp` 를 백엔드 venv 에 깔지 않는다(HTTP 스택이 바뀌어 그쪽 시험이 흔들린다).
 
 ```bash
-cd mcp_server && python3 -m venv venv && ./venv/bin/pip install -r requirements.txt pytest
+cd mcp_server && python3.12 -m venv venv && ./venv/bin/pip install --require-hashes -r requirements.lock
+./venv/bin/pip install pytest -r ../pipeline/requirements.txt
 cd .. && mcp_server/venv/bin/python -m pytest mcp_server/tests
 ```
 

@@ -262,13 +262,24 @@ def period_label(key: str, grain: str) -> str:
     return key[:10]
 
 
+def parse_period(key: str) -> date:
+    """버킷 키(`YYYY-MM-DD`, 기간의 시작일) → 날짜."""
+    return _parse_day(key)
+
+
 def next_period(start: date, grain: str) -> date:
     """다음 기간의 시작일."""
+    return shift_period(start, grain, 1)
+
+
+def shift_period(start: date, grain: str, steps: int) -> date:
+    """`steps` 기간 뒤(음수면 앞)의 시작일 — 「최근 30달」 의 첫 달은 `shift_period(끝,
+    "month", -29)`."""
     if grain == "day":
-        return start + timedelta(days=1)
+        return start + timedelta(days=steps)
     if grain == "week":
-        return start + timedelta(days=7)
-    months = {"month": 1, "quarter": 3, "year": 12}[grain]
+        return start + timedelta(days=7 * steps)
+    months = {"month": 1, "quarter": 3, "year": 12}[grain] * steps
     total = start.year * 12 + (start.month - 1) + months
     year, month = divmod(total, 12)
     day = min(start.day, calendar.monthrange(year, month + 1)[1])

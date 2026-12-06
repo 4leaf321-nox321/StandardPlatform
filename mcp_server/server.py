@@ -121,6 +121,31 @@ mcp = FastMCP(
     instructions=BASE_INSTRUCTIONS,
 )
 
+
+def app_version(here: str | None = None) -> str:
+    """이 MCP 서버의 판 — 번들이 찍은 `VERSION`, 저장소면 프론트의 판, 둘 다 없으면 `dev`.
+
+    접속 때 알리는 판(`serverInfo.version`)이 예전에는 라이브러리(`mcp`)의 판이었다 — AI
+    쪽에서는 어느 플랫폼 판의 도구를 쓰는지 알 수 없었다(ADR 0113)."""
+    here = here or os.path.dirname(os.path.abspath(__file__))
+    stamped = os.path.join(here, "VERSION")
+    with contextlib.suppress(OSError), open(stamped, encoding="utf-8") as f:
+        found = f.read().strip()
+        if found:
+            return found
+    package = os.path.join(here, "..", "frontend", "package.json")
+    with (
+        contextlib.suppress(OSError, ValueError, AttributeError, KeyError),
+        open(package, encoding="utf-8") as f,
+    ):
+        return "v" + str(json.load(f)["version"])
+    return "dev"
+
+
+APP_VERSION = app_version()
+if getattr(mcp, "_mcp_server", None) is not None:
+    mcp._mcp_server.version = APP_VERSION
+
 #: 시험이 갈아 끼우는 자리 — 진짜 앱(ASGI)이나 가짜 응답을 여기로 붙인다.
 #: 운영에서는 None(실제 네트워크).
 _TRANSPORT: httpx.AsyncBaseTransport | None = None
@@ -2336,7 +2361,7 @@ async def objects_summary(
     split_by: str | None = None,
     metric: str = "count",
     metric_field: str | None = None,
-    order: str = "desc",
+    order: str | None = None,
     grain: str | None = None,
     q: str | None = None,
     properties: dict[str, str] | None = None,
@@ -2375,18 +2400,20 @@ async def objects_summary(
     - `metric`: `count`(기본)·`sum`·`avg`·`min`·`max`. `count` 가 아니면
       `metric_field`(숫자 속성 `properties.<키>`)가 필요하다.
     - `order`: `desc`(큰 값부터)·`asc`(작은 값부터 — 「가장 낮은 것」)·`key`(키 순 —
-      날짜 축을 **시간순**으로 볼 때).
+      날짜 축을 **시간순**으로 볼 때). 안 주면 날짜 축은 `key`, 나머지는 `desc`.
     - `as_of`: 기준일(`YYYY-MM-DD`, 비우면 오늘) — 관계 너머의 기준(`out.` · `in.`) · 계층 축
       (`@<단계>`) · 관계 조건이 **그날 유효한 관계만** 따라간다(`objects_list` 와 같다).
     - `year` · `types`: 목록과 같다.
     - `grain`: 날짜 축의 기간 단위 `day`·`week`·`month`·`quarter`·`year`(기본). 「월별
-      추이」 는 `grain="month", order="key"`. 날짜 칸의 `buckets[].key` 는 그 기간의
+      추이」 는 `grain="month"`(차례는 저절로 시간순). **날짜 축 시간순은 최근 30기간**이
+      남고(`recent`) 그 안의 빈 기간은 `count` 0 칸이다 — 더 앞은 기간 조건으로 좁히거나
+      `next_offset` 으로(기간 수로 넘어간다). 날짜 칸의 `buckets[].key` 는 그 기간의
       **시작일**이고 `range` 가 `{gte, lt}` 다 — 그 칸을 보려면 `objects_list` 에
       `{field: <칸>, op: "gte"}` 와 `{op: "lt"}` 둘을 건다(`eq` 는 0건).
     - **문턱 · 쪽** — 「불합격 8건 이상인 모델 **전부**」 는 `group_by` 를 그 모델 칸으로,
       `min_value=8`(막대의 값 — 건수 또는 `metric` — 이 이상)·`max_value`(이하). 막대는 기본
       30개에서 접힌다 — 전부가 필요하면 `limit`(500 까지)·`offset` 으로 넘긴다:
-      `offset + len(buckets) < groups` 면 다음 쪽이 있다. 문턱에 못 미친 막대는
+      다음 쪽은 응답의 `next_offset`(null 이면 끝). 문턱에 못 미친 막대는
       `below_groups` · `below_count` 다(「그 밖에」 가 아니다). **원본 기록을 받아 직접 세지
       않는다.** 막대가 수백 개를 넘거나 표가 답이면(「시장 165곳 전부」) **`objects_census`**
       — 접지도 자르지도 않고 전부, 합의 검증값과 함께.
@@ -2395,7 +2422,9 @@ async def objects_summary(
     - `freshness`(수집 현황) — 원천의 최종 수집 시각 · 수집 실패 · 수집 지연 · 적재 진행 중.
       이상이 있으면 「○○ 원천의 △△ 까지 자료」 라고 붙인다(GUIDE 「기본 습관」).
     - `total` 은 거른 **객체 수**. 「(비어 있음)」 칸도 숨기지 않는다.
-    - `other_groups`·`other_count` 가 0 이 아니면 「그 밖에 N종류 M건」.
+    - `other_groups`·`other_count` 가 0 이 아니면 「그 밖에 N종류 M건」 — `recent` 이고 첫
+      쪽이면 「이전 기간 N개 M건」.
+    - 그림으로 옮기면 `chart_hint`(규칙으로 정한 모양 — 날짜 축은 꺾은선)를 따른다.
     - `overlap` 이 true 면 한 객체가 여러 칸에 든다(여러 값 칸, 여럿과 이어진
       관계) — 칸의 합이 `total` 보다 클 수 있다고 함께 말한다.
     - 「그 칸이 뭔데」 는 `buckets[].key` 를 조건 값으로 `objects_list`:
@@ -2406,8 +2435,9 @@ async def objects_summary(
     params: list[tuple[str, Any]] = [
         ("group_by", group_by),
         ("metric", metric),
-        ("order", order),
     ]
+    if order:
+        params.append(("order", order))
     if split_by:
         params.append(("split_by", split_by))
     if metric_field and metric != "count":
@@ -5613,7 +5643,8 @@ async def view_save(
     - `query` — `{"q": "...", "conditions": [{"field", "op", "value", "exclude"}], "status":
       ...}` (`objects_list` 의 거르기와 같다 — 주소는 `object_fields`).
     - `summary` — 통계 모양(`group_by` · `split_by` · `metric` · `metric_field` · `chart` ·
-      `order` · `grain`, `objects_summary` 와 같다). 없으면 목록 뷰.
+      `order` · `grain`, `objects_summary` 와 같다). 없으면 목록 뷰. `chart` · `order` 를 안
+      주면 규칙대로 담긴다 — 날짜 기준은 꺾은선 · 시간순, 나머지는 막대 · 큰 값부터.
     - `workspace_slug` — 주면 **그 부서와 함께 쓰는** 뷰(그 부서의 관리자만), 비우면 내 것.
       새로 만들 때만 정한다.
     - `on_home` · `home_position` — 부서 홈에 올리기와 그 차례.

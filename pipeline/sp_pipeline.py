@@ -162,6 +162,80 @@ def platforms() -> dict[str, dict[str, str]]:
     }
 
 
+# --- 키트의 내용 지문(ADR 0113) ----------------------------------------------------
+#
+# 사람 PC 로 나간 키트는 서버의 판과 견줄 길이 없었다 — 서버가 고쳐져도 옛 키트가 옛 동작으로
+# 돈다. 판(`VERSION`)은 릴리스마다 오르므로 그것으로 견주면 **같은 키트를 두고도** 갱신하라고
+# 조른다. 그래서 키트를 만들 때 **동작을 정하는 파일**의 지문을 찍고(`KIT_DIGEST`), 서버가 자기
+# 키트의 지문을 알려 주면(`/api/server/pipeline-kit/info` 의 `digest`) 둘이 다를 때만 알린다.
+
+#: 지문에 드는 것. 안내(README · `guide/` — 서버 MCP 의 가이드를 복사한 것)는 뺀다: 가이드가
+#: 바뀔 때마다 키트를 다시 받게 하지 않는다.
+KIT_FILES = (
+    "sp_*.py",
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    "install.cmd",
+    "check.cmd",
+    "requirements.txt",
+    "core/**/*",
+    "templates/**/*",
+)
+KIT_DIGEST = "KIT_DIGEST"
+
+
+def kit_digest(root: Path) -> str:
+    """`root`(키트 폴더 · 저장소의 `pipeline/`)의 내용 지문 — 만들 때 한 번 찍는다
+    (`deploy/build_pipeline_kit.sh`)."""
+    files = sorted(
+        {
+            path
+            for pattern in KIT_FILES
+            for path in root.glob(pattern)
+            if path.is_file() and "__pycache__" not in path.parts and path.suffix != ".pyc"
+        }
+    )
+    digest = hashlib.sha256()
+    for path in files:
+        digest.update(path.relative_to(root).as_posix().encode("utf-8") + b"\0")
+        digest.update(path.read_bytes() + b"\0")
+    return digest.hexdigest()[:16]
+
+
+def own_kit_digest() -> str:
+    """이 키트에 찍힌 지문 — 저장소(개발판)에는 없어 빈 값이다."""
+    stamp = Path(__file__).resolve().parent / KIT_DIGEST
+    try:
+        return stamp.read_text(encoding="utf-8").strip()
+    except OSError:
+        return ""
+
+
+def kit_drift(server: str, token: str) -> str | None:
+    """이 키트가 그 플랫폼이 나눠 주는 키트와 **내용이** 다르면 알릴 말 — 같거나 모르면
+    (개발판 · 지문을 모르는 옛 플랫폼 · 못 닿음) None. 짧게만 기다린다(일을 막지 않는다)."""
+    mine = own_kit_digest()
+    if not mine or not server or not token:
+        return None
+    headers = {"Authorization": f"Bearer {token}", "X-Client": CLIENT}
+    try:
+        url = api_url(server, api_path("api", "server", "pipeline-kit", "info"))
+        status, answer = _transmit("GET", url, headers, None, timeout=PROBE_SECONDS)
+    except (urllib.error.URLError, OSError, ValueError, Stop):
+        return None
+    if status != 200 or not isinstance(answer, dict):
+        return None
+    theirs = str(answer.get("digest") or "")
+    if not theirs or theirs == mine:
+        return None
+    return (
+        f"이 키트는 플랫폼({server})이 나눠 주는 키트(판 {answer.get('version') or '?'})와 "
+        "내용이 다릅니다 — 플랫폼 화면 「내 정보」 → 정제 도구 키트에서 새 zip 을 받아 풀고 "
+        "그 폴더의 install.cmd 를 더블클릭하세요(작업 폴더 · 등록은 그대로 남습니다)."
+    )
+
+
 def setting(name: str) -> str:
     """환경 변수 → 설정 파일 차례로 — 작업 폴더 뿌리(`SP_WORK_ROOT`)와 허브(`SP_HUB_*`).
 

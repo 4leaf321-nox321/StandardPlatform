@@ -285,12 +285,12 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
         splitBy: view.summary.split_by || '',
         metric: view.summary.metric || 'count',
         metricField: view.summary.metric_field,
-        chart: (view.summary.chart as SummarySettings['chart']) || 'bar',
+        chart: (view.summary.chart as SummarySettings['chart']) || '',
         grain: view.summary.grain || '',
         x: '',
         y: '',
         stacked: Boolean(view.summary.stacked),
-        order: view.summary.order || 'desc',
+        order: view.summary.order || '',
       })
       setGrouping(true)
     }
@@ -328,6 +328,8 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
   /** 통계가 실제로 쓰는 기간 단위 — 날짜 축일 때만 값이 있다(패널이 알린다). 「뷰로 저장」 이
    *  이것을 담는다. 빠뜨리던 때는 월별로 저장한 뷰가 다시 열면 해별이었다(2026-10-08). */
   const [summaryGrain, setSummaryGrain] = useState<string | null>(null)
+  // 패널이 실제로 그린 모양 · 차례 — 고르지 않았으면 서버의 규칙으로 정해진 것(ADR 0113).
+  const [summaryShape, setSummaryShape] = useState<{ chart: string; order: string } | null>(null)
   const { user } = useAuth()
   /** 일괄 입력 · 사진 일괄 업로드는 **어느 부서든 관리자일 때만** 선다 — 서버가 소유 부서의
    *  관리자만 받아 준다(`resolve_owner_workspace`). 누구에게나 세우면 눌러 보고서야 403 을 안다.
@@ -805,9 +807,9 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
                       split_by: summary.splitBy,
                       metric: summary.metric,
                       metric_field: summary.metricField,
-                      chart: summary.chart,
+                      chart: summary.chart || summaryShape?.chart || '',
                       stacked: summary.stacked,
-                      order: summary.order,
+                      order: summary.order || summaryShape?.order || '',
                       grain: summaryGrain ?? undefined,
                     }
                   : null
@@ -872,6 +874,7 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
                 onSettings={setSummary}
                 homeWorkspace={homeWorkspace}
                 onGrain={setSummaryGrain}
+                onShape={setSummaryShape}
                 onClose={() => setGrouping(false)}
                 onPick={(field, key, range, drill) => {
                   // **누른 막대가 곧 필터다.** 여기서 필터 칸으로 돌아가 값을 다시

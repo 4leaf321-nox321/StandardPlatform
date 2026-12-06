@@ -10821,12 +10821,18 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string",
-              "description": "desc(큰 값부터)·asc(작은 값부터)·key(키 순 — 날짜는 시간순)",
-              "default": "desc",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "desc(큰 값부터)·asc(작은 값부터)·key(키 순 — 날짜는 시간순, 최근 기간부터 자른다). 안 주면 날짜 축은 key, 나머지는 desc",
               "title": "Order"
             },
-            "description": "desc(큰 값부터)·asc(작은 값부터)·key(키 순 — 날짜는 시간순)"
+            "description": "desc(큰 값부터)·asc(작은 값부터)·key(키 순 — 날짜는 시간순, 최근 기간부터 자른다). 안 주면 날짜 축은 key, 나머지는 desc"
           },
           {
             "name": "metric_field",
@@ -10921,11 +10927,11 @@
             "schema": {
               "type": "integer",
               "minimum": 0,
-              "description": "몇 번째 막대부터(0 부터)",
+              "description": "몇 번째 막대부터(0 부터) — 날짜 축 시간순은 최근에서 몇 기간 앞부터. 다음 쪽은 응답의 `next_offset`",
               "default": 0,
               "title": "Offset"
             },
-            "description": "몇 번째 막대부터(0 부터)"
+            "description": "몇 번째 막대부터(0 부터) — 날짜 축 시간순은 최근에서 몇 기간 앞부터. 다음 쪽은 응답의 `next_offset`"
           },
           {
             "name": "split_limit",
@@ -11731,8 +11737,14 @@
             "in": "query",
             "required": false,
             "schema": {
-              "type": "string",
-              "default": "desc",
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
               "title": "Order"
             }
           },
@@ -22576,7 +22588,7 @@
           "server"
         ],
         "summary": "Pipeline Kit Info",
-        "description": "키트가 이 설치에 있나 — 화면이 단추를 세울지 정한다.",
+        "description": "키트가 이 설치에 있나 — 화면이 단추를 세울지 정한다. 나눠 준 키트는 `digest` 를 자기\n지문과 견줘 다르면 「새 키트를 내 정보에서」 를 띄운다(ADR 0113).",
         "operationId": "pipeline_kit_info_api_server_pipeline_kit_info_get",
         "responses": {
           "200": {
@@ -33813,6 +33825,11 @@
             },
             "type": "array",
             "title": "Shapes"
+          },
+          "kit_version": {
+            "type": "string",
+            "title": "Kit Version",
+            "default": ""
           }
         },
         "type": "object",
@@ -50959,6 +50976,17 @@
           "size_bytes": {
             "type": "integer",
             "title": "Size Bytes"
+          },
+          "digest": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Digest"
           }
         },
         "type": "object",
@@ -63692,6 +63720,27 @@
           "other_count": {
             "type": "integer",
             "title": "Other Count"
+          },
+          "recent": {
+            "type": "boolean",
+            "title": "Recent",
+            "default": false
+          },
+          "next_offset": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Offset"
+          },
+          "chart_hint": {
+            "type": "string",
+            "title": "Chart Hint",
+            "default": "bar"
           },
           "offset": {
             "type": "integer",

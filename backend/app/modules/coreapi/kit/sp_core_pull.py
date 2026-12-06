@@ -65,7 +65,7 @@ from typing import Any, Iterator
 import requests
 
 #: 이 키트의 판 — 바뀐 것은 CHANGES.md 에 같은 이름으로 적는다.
-KIT_VERSION = "2026-11-28"
+KIT_VERSION = "2026-12-06"
 
 ENVELOPE = (
     "key",
@@ -196,6 +196,19 @@ def remember_catalog(cfg: dict[str, Any], catalog: dict[str, Any]) -> list[str]:
             path.replace(cfg["out_dir"] / "catalog.prev.json")
     path.write_text(json.dumps(catalog, ensure_ascii=False, indent=1), encoding="utf-8")
     return lines
+
+
+def kit_notice(catalog: dict[str, Any]) -> str | None:
+    """공개 측이 나눠 주는 연동 키트가 이 키트보다 새 판이면 알릴 말 — 같거나 옛 판, 또는 그 칸이
+    없는 옛 공개 측이면 None. 판은 날짜(`YYYY-MM-DD`)라 글자로 견준다. 받기는 막지 않는다."""
+    theirs = str(catalog.get("kit_version") or "")
+    if not theirs or theirs <= KIT_VERSION:
+        return None
+    return (
+        f"공개 측이 나눠 주는 연동 키트는 {theirs} 판입니다(이 키트는 {KIT_VERSION}) — 공개 측 "
+        "담당자에게 새 연동 키트(그쪽 화면 「온톨로지 › 코어 (외부 공개)」)를 받아 UPGRADE.md 의 "
+        f"「{KIT_VERSION} 판에서 올릴 때」 절대로 올리십시오. 이번 받기는 그대로 합니다."
+    )
 
 
 def diff_catalog(before: dict[str, Any], after: dict[str, Any]) -> list[str]:
@@ -937,6 +950,9 @@ def main(argv: list[str] | None = None) -> int:
         f"키트 {KIT_VERSION} · 시스템 {catalog.get('system')} · 정의 판 {catalog.get('revision')}"
         f" · 공개 타입 {opened}"
     )
+    notice = kit_notice(catalog)
+    if notice:
+        print(notice)
     changed = remember_catalog(cfg, catalog)
     for line in changed:
         print(line)

@@ -14,7 +14,9 @@
 from __future__ import annotations
 
 import json
+import re
 import uuid
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -26,6 +28,7 @@ from app.modules.objects.models import ObjectInstance
 from app.modules.workspaces.models import Workspace
 from app.shared.errors import code
 from tests.api.conftest import Signed, notifications_of
+from tests.api.finders import ELSEWHERE, FINDERS, NOT_OBJECTS, Finder, build_world
 from tests.api.test_ontology import (
     _link,
     _make_object,
@@ -40,6 +43,9 @@ from tests.api.test_watches import _watch
 pytestmark = pytest.mark.usefixtures("department_scope")
 
 HIDDEN = "(볼 수 없는 객체)"
+#: 찾기 길을 가르는 기준 — 찾는 인자 · 찾기인 이름(`_finder_routes`).
+FINDER_PARAMS = {"q", "name", "query", "meaning"}
+FINDER_PATH = re.compile(r"resolve|search|similar|candidates")
 
 
 def _other(db: Session) -> Workspace:
@@ -672,3 +678,52 @@ def test_못_보는_객체를_합친_기록의_까닭에_그_이름이_없다(
     mine = _reasons(client, member, vendor, seen_winner["id"])
     assert "비밀 지사" not in "".join(mine)
     assert f"{HIDDEN} 을 본사 에 병합" in mine
+
+
+# --- 찾기 길마다(ADR 0113) ---------------------------------------------------------
+
+
+@pytest.mark.parametrize("finder", FINDERS, ids=lambda one: one.name)
+def test_찾기_길마다_남의_부서_객체가_안_나온다(
+    client: TestClient, admin: Signed, member: Signed, db: Session, finder: Finder
+) -> None:
+    """글자 · 이름 · 값으로 고르는 길 하나하나 — 남의 부서 객체의 id · 칸 값이 답에 없다.
+    시스템 관리자의 답에는 있어야 한다(그 길이 정말 그것을 찾는다는 증거)."""
+    world = build_world(client, admin, hidden_workspace=_other(db).slug)
+    mine = finder.call(client, member.headers, world)
+    assert mine.status_code == 200, mine.text
+    assert world.leaked(mine.text) == [], f"{finder.name} 이 남의 부서 객체를 냈다"
+    if finder.admin_sees:
+        theirs = finder.call(client, admin.headers, world)
+        assert theirs.status_code == 200, theirs.text
+        assert world.leaked(theirs.text), (
+            f"{finder.name} 이 숨은 객체를 찾지 못한다 — 시험이 빈다"
+        )
+
+
+def _finder_routes() -> set[str]:
+    """명세에서 찾기 길 — 찾는 인자를 받거나 이름이 찾기인 것."""
+    spec = json.loads(
+        (Path(__file__).resolve().parents[2] / "openapi.json").read_text("utf-8")
+    )
+    found: set[str] = set()
+    for path, item in spec["paths"].items():
+        for method, op in item.items():
+            if method not in ("get", "post"):
+                continue
+            params = {one["name"] for one in op.get("parameters", []) if one["in"] == "query"}
+            if params & FINDER_PARAMS or FINDER_PATH.search(path):
+                found.add(f"{method.upper()} {path}")
+    return found
+
+
+def test_찾기_길은_모두_범위_시험에_든다() -> None:
+    """새 찾기 길이 범위 판정을 빠뜨리면 가려야 할 이름이 그 길로 샌다 — 길을 더하면 여기서
+    떨어지고, `tests/api/finders.py` 에 적어야(시험 · 다른 파일의 시험 · 객체가 아님)
+    지나간다."""
+    routes = _finder_routes()
+    listed = {one.route for one in FINDERS} | set(ELSEWHERE) | set(NOT_OBJECTS)
+    assert routes - listed == set(), (
+        "범위 시험이 없는 찾기 길 — tests/api/finders.py 에 적는다"
+    )
+    assert listed - routes == set(), "명세에 없는(사라진 · 이름이 바뀐) 길이 목록에 남았다"

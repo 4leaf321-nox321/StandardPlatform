@@ -139,6 +139,10 @@ class CoreCatalogOut(BaseModel):
     shapes: list[str] = Field(default_factory=lambda: ["core", "sp"])
     """이 창구가 주는 모양 — `core`(기본, 바깥 시스템) · `sp`(형제 SP 가 기준정보를 온전히 받는
     모양, ADR 0055). 0.4.77 까지의 설치는 이 칸이 없다 — `sp` 를 청해도 기본 모양이 온다."""
+    kit_version: str = ""
+    """이 설치가 나눠 주는 연동 키트의 판(`sp_core_pull.KIT_VERSION`, 날짜) — 받는 쪽 키트가
+    자기 판보다 새것이면 「새 패키지를 받아 UPGRADE.md 의 그 판 절대로」 를 알린다(ADR 0113).
+    정의 판 (`revision`)에는 안 든다. 0.4.113 까지의 설치는 이 칸이 없다."""
 
 
 class CoreGroupOut(BaseModel):

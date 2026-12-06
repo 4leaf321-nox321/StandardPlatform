@@ -252,7 +252,8 @@ describe('타입 목록', () => {
       metricField: 'price',
       order: 'key',
       grain: 'month',
-      chart: 'bar',
+      // 그림 모양은 주소에 없다 — 비워 두면 서버의 규칙(날짜 축은 꺾은선)을 따른다(ADR 0113).
+      chart: '',
     })
 
     cleanup()
@@ -261,7 +262,7 @@ describe('타입 목록', () => {
     expect(fallback.settings).toMatchObject({
       groupBy: 'status',
       metric: 'count',
-      order: 'desc',
+      order: '',
       grain: '',
     })
 

@@ -12,7 +12,9 @@
 from __future__ import annotations
 
 import shutil
+import zipfile
 from datetime import UTC, datetime
+from functools import lru_cache
 
 from fastapi import APIRouter, Depends, Query, Request
 from fastapi.responses import FileResponse
@@ -326,9 +328,26 @@ def _kit_name() -> str:
     return f"sp-pipeline-{version.current()}.zip"
 
 
+@lru_cache(maxsize=4)
+def _kit_digest(path: str, _mtime: float) -> str | None:
+    """키트 zip 에 찍힌 **내용 지문**(`<폴더>/KIT_DIGEST`, ADR 0113) — 지문이 없는 옛 키트 ·
+    못 읽는 zip 이면 None. 파일이 바뀌면(시각) 다시 읽는다."""
+    try:
+        with zipfile.ZipFile(path) as kit:
+            for name in kit.namelist():
+                parts = name.split("/")
+                if parts[-1] == "KIT_DIGEST" and len(parts) <= 2:
+                    found = kit.read(name).decode("utf-8").strip()
+                    return found or None
+    except (OSError, zipfile.BadZipFile, UnicodeDecodeError):
+        return None
+    return None
+
+
 @router.get("/pipeline-kit/info", response_model=PipelineKitOut)
 def pipeline_kit_info(_: User = Depends(current_user)) -> PipelineKitOut:
-    """키트가 이 설치에 있나 — 화면이 단추를 세울지 정한다."""
+    """키트가 이 설치에 있나 — 화면이 단추를 세울지 정한다. 나눠 준 키트는 `digest` 를 자기
+    지문과 견줘 다르면 「새 키트를 내 정보에서」 를 띄운다(ADR 0113)."""
     path = get_settings().pipeline_kit
     there = path.is_file()
     return PipelineKitOut(
@@ -336,6 +355,7 @@ def pipeline_kit_info(_: User = Depends(current_user)) -> PipelineKitOut:
         filename=_kit_name(),
         version=version.current(),
         size_bytes=path.stat().st_size if there else 0,
+        digest=_kit_digest(str(path), path.stat().st_mtime) if there else None,
     )
 
 

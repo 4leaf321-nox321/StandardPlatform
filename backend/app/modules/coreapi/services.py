@@ -542,6 +542,7 @@ def catalog(db: Session, user: User, *, base: str) -> CoreCatalogOut:
         revision=revision_of(marks),
         as_of=_stamp(datetime.now(UTC)) or "",
         types=out,
+        kit_version=kit_version(),
     )
 
 

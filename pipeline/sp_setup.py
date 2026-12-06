@@ -511,6 +511,12 @@ def check(python: Path) -> int:
     print(f"[키트] {HERE} ({version}) · 파이썬: {python} ({which})")
     print("\n[등록]")
     print(describe(pipeline.load_settings()))
+    # 나눠 받은 키트가 그 플랫폼의 키트와 내용이 다르면(ADR 0113) — 막힌 곳은 아니다(옛 키트도
+    # 돈다). 판만 다르고 내용이 같으면 말하지 않는다.
+    for name, one in sorted(pipeline.platforms().items()):
+        drift = pipeline.kit_drift(one["server"], one["token"])
+        if drift:
+            print(f"  ⚠ [{name}] {drift}")
 
     print("\n[Claude Desktop 설정 — 앱이 읽을 수 있는 파일마다]")
     expected = server_entry(python)

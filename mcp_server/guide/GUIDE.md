@@ -880,9 +880,13 @@ objects_summary("equip", group_by="type")        # 어느 타입이 몇 건
   같은 것을 다시 부르지 말고 **끝이 좁은 조건을 먼저 걸거나**(특정 부품 · 모델 · 기간), 자주 보는
   물음이면 **지표**(`metric_list` → `metric_query`, 없으면 `metric_define` 제안)로 묻는다.
 - `metric` 이 `sum`·`avg`·`min`·`max` 면 `metric_field`(숫자 속성)가 필요하다.
-- `order="asc"` 는 「가장 낮은 것」 을 찾을 때. **「월별 추이」 는 `grain="month", order="key"`** —
-  `grain`(`day`·`week`·`month`·`quarter`·`year`)이 날짜 축을 그 단위로 묶고, `order="key"` 가
-  시간순으로 세운다. 날짜 칸의 `buckets[].key` 는 기간의 **시작일**, `range` 가 `{gte, lt}` 다.
+- `order="asc"` 는 「가장 낮은 것」 을 찾을 때. **「월별 추이」 는 `grain="month"`** —
+  `grain`(`day`·`week`·`month`·`quarter`·`year`)이 날짜 축을 그 단위로 묶고, 차례를 안 주면 날짜
+  축은 시간순(`key`)이다. 날짜 칸의 `buckets[].key` 는 기간의 **시작일**, `range` 가 `{gte, lt}` 다.
+- **날짜 축 시간순은 최근 30기간**(`recent`)이다 — 그 안의 빈 기간은 `count` 0 칸으로 서고, 더 앞
+  기간은 「그 밖에(이전 기간)」 로 접힌다. 더 앞이 필요하면 **기간 조건**(`gte` · `lt`)으로 좁히거나
+  응답의 `next_offset` 으로 다음 쪽을 받는다(`offset + len(buckets)` 로 셈하지 않는다 — 빈 기간도
+  칸이다). 그림으로 옮기면 `chart_hint`(날짜 축은 꺾은선)를 따른다.
 - 옮길 때 **빼먹지 않는다**: `total` 은 객체 수, 「(비어 있음)」 도 한 칸, `other_groups`·
   `other_count` 가 0 이 아니면 「그 밖에 N종류 M건」, `overlap` 이 true 면 한 객체가 여러 칸에
   들어 **칸의 합이 total 보다 클 수 있다**. `url`(같은 조건의 통계 화면)과 부른 때를 함께 —
@@ -1538,7 +1542,7 @@ SELECT ?project ?task (COUNT(?m) AS ?models) WHERE {
 - **이 쌍둥이에 없는 축** — 그 태그는 `ra_tags` 에 글로 있다:
   `{"field": "ra_tags", "op": "contains", "value": "부품: P-1234"}`.
 - **기간 · 부서로 세기** — `objects_summary("ra_report", group_by="properties.report_date",
-  grain="month", order="key")`, `group_by="properties.ra_workspace"`. 목록을 받아 세지 않는다.
+  grain="month")`, `group_by="properties.ra_workspace"`. 목록을 받아 세지 않는다.
 
 ### 전할 때
 

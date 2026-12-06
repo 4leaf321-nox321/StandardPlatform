@@ -617,6 +617,46 @@ def test_키트_판이_CHANGES_맨_위에_적혀_있다() -> None:
     assert kit.KIT_VERSION in first
 
 
+def test_옛_판에서_올리는_절이_판마다_있다() -> None:
+    """공개 측이 새 키트를 알리면 「UPGRADE.md 의 ○ 판에서 올릴 때」 를 가리킨다(ADR 0113) — 그
+    절이 없으면 가리킨 곳이 빈다. `KIT_VERSION` 이 있는 옛 판(2026-10-21 부터)마다 절이 있어야
+    한다."""
+    import re
+
+    kit = _kit()
+    changes = (KIT.parent / "CHANGES.md").read_text(encoding="utf-8")
+    upgrade = (KIT.parent / "UPGRADE.md").read_text(encoding="utf-8")
+    olds = [
+        one
+        for one in re.findall(r'`KIT_VERSION = "([^"]+)"` 이 있다', changes)
+        if one != kit.KIT_VERSION
+    ]
+    assert olds and "2026-11-28" in olds
+    for one in olds:
+        assert f"## {one} 판에서 올릴 때" in upgrade, one
+
+
+def test_공개_측의_키트가_새_판이면_알리고_받기는_그대로(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    kit = _kit()
+    assert kit.kit_notice({"kit_version": kit.KIT_VERSION}) is None
+    assert kit.kit_notice({"kit_version": "2026-01-01"}) is None
+    assert kit.kit_notice({}) is None  # 그 칸이 없는 옛 공개 측(0.4.113 까지)
+    said = kit.kit_notice({"kit_version": "2099-01-01"})
+    assert said is not None and "2099-01-01" in said
+    assert f"「{kit.KIT_VERSION} 판에서 올릴 때」" in said
+
+    def fake(_cfg: Any, path: str, params: Any = None) -> Any:
+        if path == "/core":
+            return {**_catalog("r1"), "kit_version": "2099-01-01"}
+        return {"as_of": "T1", "next": None, "items": []}
+
+    kit.request_json = fake
+    assert kit.main(["--config", _config(tmp_path, "part")]) == 0
+    assert "2099-01-01 판입니다" in capsys.readouterr().out
+
+
 def test_지운_행은_가진_칸을_두고_비활성만_한다(tmp_path: Path) -> None:
     """지운 행은 칸이 빈 채로 온다 — 그것으로 덮으면 이미 쓴 기록이 보일 값이 사라진다.
     살아 있는 행은 칸을 통째로 바꾼다(SP 에서 비운 칸이 남지 않게)."""

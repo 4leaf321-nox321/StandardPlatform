@@ -682,8 +682,21 @@ def test_기간_단위마다_키와_이름이_다르다(client: TestClient, admi
     assert week["buckets"][0]["key"] == "2026-01-05"
     assert week["buckets"][0]["label"] == "2026-W02"
     assert week["buckets"][0]["range"] == {"gte": "2026-01-05", "lt": "2026-01-12"}
+    # 주 사이의 빈 주도 0 칸으로 선다(ADR 0113) — 꺾은선이 빈 주를 건너뛰어 잇지 않게.
+    assert [one["label"] for one in week["buckets"]][:4] == [
+        "2026-W02",
+        "2026-W03",
+        "2026-W04",
+        "2026-W05",
+    ]
+    assert [one["count"] for one in week["buckets"]][:4] == [1, 0, 1, 0]
     day = _summary(client, admin, kind, group_by="properties.made", grain="day", order="key")
-    assert day["buckets"][0]["label"] == "2026-01-05"
+    # 날은 65일에 걸쳐 있다 — **최근 30일**(2/9 ~ 3/10)이 남고 앞의 세 날은 「그 밖에」 로.
+    assert day["recent"] is True
+    assert day["buckets"][0]["label"] == "2026-02-09"
+    assert day["buckets"][29]["label"] == "2026-03-10"
+    assert day["buckets"][30]["key"] is None
+    assert (day["other_groups"], day["other_count"], day["next_offset"]) == (3, 3, 30)
 
 
 def test_날짜를_월로_묶고_날짜_아닌_칸으로_나눈다(
@@ -809,3 +822,149 @@ def test_문턱을_넘은_막대만_쪽으로_넘겨_받는다(client: TestClien
         headers=admin.headers,
     )
     assert too_many.status_code == 422
+
+
+# --- 날짜 축의 시간순은 최근부터(ADR 0113) ------------------------------------------
+#
+# 오래된 것부터 30기간을 남기면 36개월 자료의 「월별 추이」 가 2년 반 전에서 끝나고 최근
+# 여섯 달이 「그 밖에」 로 접힌다 — 수는 맞는데 그림이 틀리다. 최근 30기간을 남기고 그 안의
+# 빈 달은 0 칸.
+
+
+def _monthly(client: TestClient, admin: Signed) -> str:
+    """2024-01 ~ 2026-12 의 36개월 — 달마다 한 건, 2026-06 만 비었다. 마지막 달은 두 건."""
+    kind = _make_type(client, admin, label="월별 사건")
+    _make_property(client, admin, kind, key="made", label="만든 날", data_type="date")
+    _make_property(client, admin, kind, key="cost", label="비용", data_type="number")
+    for year in (2024, 2025, 2026):
+        for month in range(1, 13):
+            if (year, month) == (2026, 6):
+                continue
+            _make_object(
+                client,
+                admin,
+                kind,
+                label=f"사건{year}{month:02d}",
+                properties={"made": f"{year}-{month:02d}-15", "cost": 10},
+            )
+    _make_object(
+        client, admin, kind, label="사건202612b", properties={"made": "2026-12-01", "cost": 5}
+    )
+    return kind
+
+
+def test_날짜_축_시간순은_최근_30기간을_남기고_빈_달은_0_칸이다(
+    client: TestClient, admin: Signed
+) -> None:
+    kind = _monthly(client, admin)
+    # 차례를 안 주면 날짜 축은 시간순이다 — 건수 순으로 선 날짜 막대는 「추이」 에 답하지
+    # 않는다.
+    found = _summary(client, admin, kind, group_by="properties.made", grain="month")
+    assert (found["order"], found["recent"], found["chart_hint"]) == ("key", True, "line")
+    keys = [one["key"] for one in found["buckets"]]
+    assert len(keys) == 30
+    assert keys[0] == "2024-07-01" and keys[-1] == "2026-12-01"
+    assert keys == sorted(keys)
+    june = next(one for one in found["buckets"] if one["key"] == "2026-06-01")
+    assert (june["count"], june["value"], june["label"]) == (0, None, "2026-06")
+    assert june["range"] == {"gte": "2026-06-01", "lt": "2026-07-01"}
+    assert found["buckets"][-1]["count"] == 2
+    # 앞의 여섯 달(2024-01 ~ 06)이 접혔다 — 수는 그대로 맞는다.
+    assert (found["other_groups"], found["other_count"]) == (6, 6)
+    shown = sum(one["count"] for one in found["buckets"])
+    assert shown + found["other_count"] == found["total"]
+    assert found["groups"] == 35 and found["next_offset"] == 30
+
+    # 다음 쪽은 기간 수로 — 남은 여섯 달. 앞에 0 칸을 채우지 않는다.
+    older = _summary(client, admin, kind, group_by="properties.made", grain="month", offset=30)
+    assert [one["key"] for one in older["buckets"]] == [
+        f"2024-{month:02d}-01" for month in range(1, 7)
+    ]
+    assert older["next_offset"] is None
+
+    # 합계는 빈 달을 비운다(0 이 아니다 — 「비용 0」 과 「기록 없음」 은 다르다).
+    cost = _summary(
+        client,
+        admin,
+        kind,
+        group_by="properties.made",
+        grain="month",
+        metric="sum",
+        metric_field="properties.cost",
+    )
+    june_cost = next(one for one in cost["buckets"] if one["key"] == "2026-06-01")
+    assert (june_cost["count"], june_cost["value"]) == (0, None)
+    assert cost["buckets"][-1]["value"] == 15.0
+
+    # 문턱이 있으면 빈 달은 못 채운다 — 문턱을 넘은 달만, 최근부터 막대 수로.
+    busy = _summary(
+        client, admin, kind, group_by="properties.made", grain="month", min_value=1
+    )
+    busy_keys = [one["key"] for one in busy["buckets"]]
+    assert len(busy_keys) == 30 and "2026-06-01" not in busy_keys
+    assert busy_keys == sorted(busy_keys) and busy_keys[-1] == "2026-12-01"
+    assert busy["next_offset"] == 30
+
+    # 값 순을 고르면 그대로 — 최근부터 자르는 것은 시간순만.
+    by_count = _summary(
+        client, admin, kind, group_by="properties.made", grain="month", order="desc"
+    )
+    assert by_count["recent"] is False and by_count["buckets"][0]["key"] == "2026-12-01"
+    assert by_count["chart_hint"] == "line"
+
+
+def test_날짜_축_시간순의_파일은_접힌_줄을_이전_기간이라고_적는다(
+    client: TestClient, admin: Signed
+) -> None:
+    import csv
+    import io
+
+    kind = _monthly(client, admin)
+    got = client.get(
+        f"/api/objects/{kind}/summary/export",
+        params={"group_by": "properties.made", "grain": "month", "format": "csv"},
+        headers=admin.headers,
+    )
+    assert got.status_code == 200, got.text
+    rows = list(csv.reader(io.StringIO(got.content.decode("utf-8-sig"))))
+    assert rows[1][0] == "2024-07" and rows[30][0] == "2026-12"
+    assert ["2026-06", "0"] in rows
+    assert rows[-2] == ["그 밖에(이전 기간) 6개", "6"]
+    assert rows[-1] == ["전체", "36"]
+
+
+def test_그림_모양을_안_고른_뷰는_규칙으로_담는다(client: TestClient, admin: Signed) -> None:
+    kind = _monthly(client, admin)
+
+    def save(name: str, summary: dict[str, Any]) -> dict[str, Any]:
+        got = client.post(
+            f"/api/objects/{kind}/views",
+            json={
+                "name": name,
+                "query": {"q": "", "conditions": [], "status": None},
+                "summary": summary,
+            },
+            headers=admin.headers,
+        )
+        assert got.status_code == 201, got.text
+        return dict(got.json()["summary"])
+
+    dated = save("월별", {"group_by": "properties.made", "grain": "month"})
+    assert (dated["chart"], dated["order"]) == ("line", "key")
+    plain = save("상태별", {"group_by": "status"})
+    assert (plain["chart"], plain["order"]) == ("bar", "desc")
+    # 빈 값도 「규칙대로」 — 화면이 모양을 고르지 않고 저장할 때다.
+    blank = save("월별 빈 값", {"group_by": "properties.made", "chart": "", "order": ""})
+    assert (blank["chart"], blank["order"]) == ("line", "key")
+    # 고른 것은 그대로.
+    chosen = save(
+        "월별 막대", {"group_by": "properties.made", "chart": "bar", "order": "desc"}
+    )
+    assert (chosen["chart"], chosen["order"]) == ("bar", "desc")
+
+
+def test_그림_모양의_규칙(client: TestClient, admin: Signed) -> None:
+    part = _parts(client, admin)
+    assert _summary(client, admin, part, group_by="properties.grade")["chart_hint"] == "bar"
+    one = _summary(client, admin, part, group_by="status")
+    assert len(one["buckets"]) == 1 and one["chart_hint"] == "count"

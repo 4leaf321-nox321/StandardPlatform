@@ -150,7 +150,7 @@ SP ──HTTP──▶ [층 1  받기] ──▶ 사본 표 ──▶ [층 2  �
 
 ```json
 { "system": "standardplatform", "revision": "3-0481920033", "as_of": "2026-09-22T02:00:00.000000Z",
-  "shapes": ["core", "sp"],
+  "shapes": ["core", "sp"], "kit_version": "2026-12-06",
   "types": [
     { "slug": "part", "label": "부품", "description": "", "count": 1240,
       "updated_at": "2026-09-21T08:11:00.123456Z",
@@ -234,7 +234,9 @@ SP ──HTTP──▶ [층 1  받기] ──▶ 사본 표 ──▶ [층 2  �
 값의 표기: 참조 칸(`object_ref`)은 상대 객체의 `key`(선에 붙은 참조 칸도), 여러 값은 배열, 날짜 `2026-09-22`,
 일시 `2026-09-22T01:23:45.000000Z`. **빈 값은 칸이 아예 없다.** 별칭이 있으면 `properties.aliases` 에 배열로 온다.
 `shapes` · `extra` · `periods` 는 SP 끼리 받는 모양(`shape=sp`)의 것이다 — 이 키트는 쓰지 않는다(`extra` ·
-`periods` 는 늘 `null`).
+`periods` 는 늘 `null`). 카탈로그의 `kit_version` 은 공개 측이 나눠 주는 연동 키트의 판(날짜)이다 — 우리가 받은
+판보다 새것이면 담당자에게 「새 연동 키트를 받아 UPGRADE.md 의 그 판 절대로」 를 알린다. 받기는 막지 않는다(그
+칸이 없는 옛 공개 측도 있다).
 
 ### 5.3 한 흐름 받기
 

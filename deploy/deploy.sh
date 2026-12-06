@@ -1368,6 +1368,28 @@ render_mcp_service_unit() {
     systemctl daemon-reload
 }
 
+# MCP 서버를 돌릴 파이썬 — 번들의 휠이 맞는 판(`mcp_python`)이어야 한다(ADR 0113). 맞는 것이 없으면 빈 값.
+# 옛 번들(그 값이 없음)은 예전처럼 python3.
+mcp_python_bin() {
+    local want; want="$(bundle mcp_python)"
+    [[ -n "$want" ]] || { command -v python3 || true; return 0; }
+    local one got
+    for one in "python$want" python3; do
+        command -v "$one" >/dev/null 2>&1 || continue
+        got="$("$one" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || true)"
+        [[ "$got" == "$want" ]] && { command -v "$one"; return 0; }
+    done
+    return 0
+}
+
+# 맞는 파이썬이 없을 때의 말 — prepare(미리) · setup_mcp(설치 때)가 같은 말을 한다.
+mcp_python_hint() {
+    local want; want="$(bundle mcp_python)"
+    local have; have="$(python3 -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null || echo 없음)"
+    echo "MCP 서버의 휠은 파이썬 $want 용인데 이 서버의 python3 는 $have 입니다 — MCP 만 빠집니다(앱 영향 없음)." \
+         "python$want · python$want-venv 를 깔고 update 를 다시 돌린다(번들은 우분투 24.04 를 기준으로 만든다)."
+}
+
 setup_mcp() {
     [[ "$MCP_ENABLED" == "1" ]] || { info "MCP 비활성(MCP_ENABLED=0) — 건너뜀"; return 0; }
     [[ -d "$HERE/mcp_server" ]] || { warn "번들에 mcp_server/ 없음 — MCP 건너뜀"; return 0; }
@@ -1386,14 +1408,30 @@ setup_mcp() {
         as_op cp -r "$HERE/mcp_server/guide/." "$md/guide/"
     fi
     install -o "$OPERATOR" -g "$OPERATOR" -m 644 "$HERE/mcp_server/requirements.txt" "$md/requirements.txt"
-    [[ -f "$HERE/mcp_server/README.md" ]] \
-        && install -o "$OPERATOR" -g "$OPERATOR" -m 644 "$HERE/mcp_server/README.md" "$md/README.md" || true
+    local f
+    for f in README.md requirements.lock VERSION; do
+        [[ -f "$HERE/mcp_server/$f" ]] && install -o "$OPERATOR" -g "$OPERATOR" -m 644 "$HERE/mcp_server/$f" "$md/$f" || true
+    done
+    # **잠금으로 깐다**(ADR 0113) — 판 · 해시까지 CI 가 시험한 그대로. 옛 번들(잠금 없음)은 범위로.
+    local reqs=(-r "$md/requirements.txt")
+    [[ -f "$HERE/mcp_server/requirements.lock" ]] && reqs=(--require-hashes -r "$md/requirements.lock")
 
-    # 2) venv 없으면 생성
+    # 2) venv — 휠이 맞는 판의 파이썬으로. 있던 venv 의 판이 다르면(OS 를 올렸다 · 번들의 판이 바뀌었다)
+    #    다시 만든다 — 그대로 두면 판이 안 맞는 휠을 깔다 실패한다.
+    local py; py="$(mcp_python_bin)"
+    if [[ -z "$py" ]]; then
+        warn "$(mcp_python_hint)"; return 0
+    fi
+    local want; want="$("$py" -c 'import sys; print("%d.%d" % sys.version_info[:2])')"
+    if [[ -x "$md/venv/bin/python" ]] \
+        && [[ "$("$md/venv/bin/python" -c 'import sys; print("%d.%d" % sys.version_info[:2])' 2>/dev/null)" != "$want" ]]; then
+        info "MCP venv 의 파이썬 판이 $want 가 아니라 다시 만든다"
+        as_op rm -rf "$md/venv"
+    fi
     if [[ ! -x "$md/venv/bin/python" ]]; then
-        info "MCP venv 생성: $md/venv"
-        if ! as_op python3 -m venv "$md/venv"; then
-            warn "python3 -m venv 실패('python3-venv' 설치 필요?) — MCP 미설치(백엔드 영향 없음)"; return 0
+        info "MCP venv 생성: $md/venv (파이썬 $want)"
+        if ! as_op "$py" -m venv "$md/venv"; then
+            warn "$py -m venv 실패('python$want-venv' 설치 필요?) — MCP 미설치(백엔드 영향 없음)"; return 0
         fi
     fi
 
@@ -1403,12 +1441,12 @@ setup_mcp() {
         as_op rm -rf "$md/wheels"
         as_op cp -r "$HERE/mcp_server/wheels" "$md/wheels"   # 재실행 안전(중첩 방지)
         info "MCP 의존성 설치 (오프라인 휠)"
-        if ! as_op "$pip" install -q --no-index --find-links "$md/wheels" -r "$md/requirements.txt"; then
-            warn "오프라인 휠 설치 실패 — MCP 미설치. 수동: cd $md && ./venv/bin/pip install --no-index --find-links wheels -r requirements.txt"; return 0
+        if ! as_op "$pip" install -q --no-index --find-links "$md/wheels" "${reqs[@]}"; then
+            warn "오프라인 휠 설치 실패 — MCP 미설치. 수동: cd $md && ./venv/bin/pip install --no-index --find-links wheels ${reqs[*]}"; return 0
         fi
     else
         info "MCP 의존성 설치 (온라인 pip — 휠 미동봉)"
-        if ! as_op "$pip" install -q -r "$md/requirements.txt"; then
+        if ! as_op "$pip" install -q "${reqs[@]}"; then
             warn "pip 설치 실패(폐쇄망?). 백엔드 배포는 정상. 수동 설치 후 'systemctl restart $MCP_SERVICE_NAME'"; return 0
         fi
     fi
@@ -1727,6 +1765,11 @@ cmd_prepare() {
     apt-get install -y --no-install-recommends \
         "postgresql-$PG_VERSION" "postgresql-client-$PG_VERSION" postgresql-contrib \
         ca-certificates curl python3 python3-venv rsync ${ha_pkgs[@]+"${ha_pkgs[@]}"}
+
+    # MCP 서버의 휠이 맞는 파이썬이 있나 — 없으면 install 때 MCP 만 빠진다. 여기서 미리 말한다(ADR 0113).
+    if [[ "$MCP_ENABLED" == "1" && -d "$HERE/mcp_server" && -z "$(mcp_python_bin)" ]]; then
+        warn "$(mcp_python_hint)"
+    fi
 
     info "postgresql 기동"
     systemctl enable postgresql

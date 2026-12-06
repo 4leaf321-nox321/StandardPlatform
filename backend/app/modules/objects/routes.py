@@ -931,9 +931,12 @@ def summary(
         default=None, description="세부 기준 — 같은 규칙. 주면 계열이 여럿이 된다"
     ),
     metric: str = Query(default="count", description="count·sum·avg·min·max"),
-    order: str = Query(
-        default="desc",
-        description="desc(큰 값부터)·asc(작은 값부터)·key(키 순 — 날짜는 시간순)",
+    order: str | None = Query(
+        default=None,
+        description=(
+            "desc(큰 값부터)·asc(작은 값부터)·key(키 순 — 날짜는 시간순, "
+            "최근 기간부터 자른다). 안 주면 날짜 축은 key, 나머지는 desc"
+        ),
     ),
     metric_field: str | None = Query(default=None, description="합·평균을 낼 숫자 칸"),
     grain: str | None = Query(
@@ -947,7 +950,14 @@ def summary(
         le=summary_service.MAX_BUCKET_PAGE,
         description="막대를 몇 개까지(쪽) — 기본 30, 쪽으로 넘길 때 500 까지",
     ),
-    offset: int = Query(default=0, ge=0, description="몇 번째 막대부터(0 부터)"),
+    offset: int = Query(
+        default=0,
+        ge=0,
+        description=(
+            "몇 번째 막대부터(0 부터) — 날짜 축 시간순은 최근에서 몇 기간 앞부터. "
+            "다음 쪽은 응답의 `next_offset`"
+        ),
+    ),
     split_limit: int = Query(
         default=summary_service.MAX_SPLITS,
         ge=1,
@@ -1083,6 +1093,9 @@ def summary(
         ],
         other_groups=found.other_groups,
         other_count=found.other_count,
+        recent=found.recent,
+        next_offset=found.next_offset,
+        chart_hint=found.chart_hint,
         offset=found.offset,
         groups=found.groups,
         below_groups=found.below_groups,
@@ -1432,7 +1445,7 @@ def summary_export(
     group_by: str = Query(default="status"),
     split_by: str | None = Query(default=None),
     metric: str = Query(default="count"),
-    order: str = Query(default="desc"),
+    order: str | None = Query(default=None),
     metric_field: str | None = Query(default=None),
     grain: str | None = Query(default=None),
     min_value: float | None = Query(default=None, description=summary_service.MIN_VALUE),
@@ -1954,6 +1967,19 @@ def _checked_summary(
     grain = asked.grain or None
     summary_service.check_grain(grain)
     summary_service.check_group(defs, asked.group_by, resolver, grain)
+    # 안 준 것과 빈 값은 「규칙대로」(ADR 0113) — 날짜 기준을 막대 · 건수 순으로 담으면 홈에
+    # 올린 「월별 추이」 가 건수 순 막대로 선다. 화면이 모양을 고르지 않고 저장하면 빈 값이다.
+    unset = {
+        name
+        for name in ("chart", "order")
+        if name not in asked.model_fields_set or not getattr(asked, name)
+    }
+    if unset:
+        dated = summary_service.dated_axis(db, object_type, asked.group_by)
+        if "chart" in unset:
+            asked.chart = "line" if dated else "bar"
+        if "order" in unset:
+            asked.order = "key" if dated else "desc"
     if asked.order not in summary_service.ORDERS:
         raise Conflict(
             code("OBJECTS", 52),

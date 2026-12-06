@@ -359,8 +359,12 @@ DB 를 지우고 다시 만들며 첨부도 지운다. `.env`·DB 역할·system
 동봉된 휠로) **오프라인 pip 설치** + `<slug>-mcp` systemd 서비스 기동까지. 사용자는
 Claude Code 에서 온톨로지를 읽고 채울 수 있다.
 
+- **파이썬 판**: 번들의 휠은 **파이썬 3.12 · linux x86_64** 용이다(번들 `BUILD_INFO` 의 `mcp_python`). 우분투
+  24.04 의 `python3` 가 그 판이다. 다른 OS 면 `python3.12` · `python3.12-venv` 를 깔아 둔다 — 없으면 `prepare` 가
+  미리 경고하고 `install`/`update` 는 MCP 만 건너뛴다(앱 영향 없음). 깔리는 판은 잠금(`requirements.lock`, 판 ·
+  해시 고정)이라 CI 가 시험한 것과 같다. 있던 venv 의 파이썬 판이 다르면(OS 를 올렸다 등) 다시 만든다.
 - **상태**: `sudo systemctl status <slug>-mcp` / 로그 `journalctl -u <slug>-mcp -f`
-  (`sudo ./deploy.sh status` 도 함께 보여 준다)
+  (`sudo ./deploy.sh status` 도 함께 보여 준다). 접속 때 MCP 가 알리는 판(`serverInfo.version`)이 이 번들의 판이다.
 - **끄기**: `sudo MCP_ENABLED=0 ./deploy.sh update` (유닛은 별도 `systemctl disable --now <slug>-mcp`)
 - **주소**: `http://<서버>:<앱포트+2>/mcp` — **`<slug>` 접두어가 붙지 않는다.** 접두어가 붙는
   형태(`https://<도메인>/<slug>/mcp`)는 **메인 서버 nginx 뒤에서만** 성립한다(조각이 그 길을

@@ -62,8 +62,11 @@ def error_code(module: str, number: int) -> str:
 class World:
     """SP 한 벌 — 객체 · 선 · 끊긴 선의 기록(무덤)과 시계."""
 
-    def __init__(self, page_cap: int = PAGE_CAP) -> None:
+    def __init__(self, page_cap: int = PAGE_CAP, kit_version: str = "2026-12-06") -> None:
         self.page_cap = page_cap
+        #: 공개 측이 나눠 주는 연동 키트의 판 — 카탈로그의 `kit_version`. 받는 쪽 키트보다 새 판으로 두면
+        #: `sp_core_pull.py` 가 「새 키트가 있다」 를 알리는지 볼 수 있다(받기는 그대로 한다).
+        self.kit_version = kit_version
         self.tick = 0
         self.step = 0
         self.info: dict[str, Any] = {"step": 0, "title": "시작 전 — POST /_step 으로 1단계를 여세요"}
@@ -438,6 +441,7 @@ class World:
             "as_of": stamp(self.tick),
             "types": types,
             "shapes": ["core", "sp"],
+            "kit_version": self.kit_version,
         }
 
     def kind_entry(self, kind: str) -> dict[str, Any]:

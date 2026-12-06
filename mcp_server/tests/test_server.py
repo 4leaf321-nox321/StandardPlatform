@@ -203,6 +203,22 @@ def test_도구가_그대로_선다() -> None:
     assert {one.name for one in listed} == TOOLS
 
 
+def test_README_의_도구_수와_표가_서버와_같다() -> None:
+    """문서의 도구 수는 낡는다 — 「도구 백셋」 이라 적힌 채 실제는 123개였고 22개가 표에 없었다
+    (ADR 0113, AO 의 「연산 87개」(실제 119개)와 같은 일). 그래서 수를 숫자로 적고 여기서
+    대조한다."""
+    here = Path(__file__).resolve().parents[1]
+    readme = (here / "README.md").read_text(encoding="utf-8")
+    heading = re.search(r"^## 도구 (\d+)개$", readme, re.MULTILINE)
+    assert heading is not None, "mcp_server/README.md 에 「## 도구 N개」 절이 있어야 한다"
+    assert int(heading.group(1)) == len(TOOLS)
+    section = readme[heading.end() :].split("\n## ", 1)[0]
+    missing = sorted(TOOLS - set(re.findall(r"`([a-z_]+)`", section)))
+    assert not missing, f"README 의 도구 표에 없는 도구: {missing}"
+    root = (here.parent / "README.md").read_text(encoding="utf-8")
+    assert f"도구 {len(TOOLS)}개" in root
+
+
 def test_토큰을_그대로_건넨다() -> None:
     """**만능 토큰이 없다.** 들어온 Authorization 을 그대로 백엔드에 넘기므로 같은
     서버를 여러 사람이 각자 권한으로 쓴다."""

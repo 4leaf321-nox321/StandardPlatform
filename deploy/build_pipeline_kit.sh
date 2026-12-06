@@ -7,7 +7,7 @@
 # 산출물: release/sp-pipeline-<버전>.zip (+ .sha256)
 #   sp_*.py · install.cmd · check.cmd · AGENTS.md · README.md · requirements.txt · templates/
 #   · core/ · guide/GUIDE.md(모델링 규약) · python/(Windows 파이썬 — 부품을 깐 채로)
-#   · wheels/(macOS · 리눅스가 인터넷 없이 까는 휠) · VERSION
+#   · wheels/(macOS · 리눅스가 인터넷 없이 까는 휠) · VERSION · KIT_DIGEST(내용 지문)
 #
 # **Windows 는 파이썬을 넣어 보낸다**(`python/`). python.org 의 내장용(embeddable) 판에 부품을
 # 미리 깐다 — PC 에 파이썬이 없어도, 어느 판이 있어도 돈다. 설치는 venv 도 pip 도 안 돈다.
@@ -60,6 +60,12 @@ cp LICENSE THIRD_PARTY_NOTICES.md "$STAGE/"
 # sp_mcp 의 pipeline_guide("modeling") 가 이것을 읽는다.
 cp mcp_server/guide/GUIDE.md "$STAGE/guide/"
 echo "$VERSION" > "$STAGE/VERSION"
+# **내용 지문**(ADR 0113) — 판은 릴리스마다 오르지만 키트 내용은 그대로일 때가 많다. 서버가 같은
+# 지문을 알려 주고(`/api/server/pipeline-kit/info`), 키트는 다를 때만 「새 키트를 내 정보에서」 를
+# 띄운다. 지문의 범위는 `sp_pipeline.KIT_FILES` 한 곳에서 정한다.
+python3 -I -c 'import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); import sp_pipeline; print(sp_pipeline.kit_digest(Path(sys.argv[2])))' \
+    "$REPO_ROOT/pipeline" "$STAGE" > "$STAGE/KIT_DIGEST"
+echo "    내용 지문 $(cat "$STAGE/KIT_DIGEST")"
 if [[ -n "${KIT_PRIVATE_DIR:-}" ]]; then
     [[ -d "$KIT_PRIVATE_DIR" ]] || { echo "오류: KIT_PRIVATE_DIR 가 없습니다: $KIT_PRIVATE_DIR"; exit 1; }
     mkdir -p "$STAGE/사내"

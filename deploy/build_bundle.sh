@@ -250,23 +250,74 @@ fi
 # ── 3b. MCP 서버 (별도 venv 로 운영 서버에서 돌아감) ──────────────────────────
 # 백엔드 SIF 와 의존성이 충돌해 컨테이너에 못 넣는다. 소스 + 오프라인 설치용 휠을
 # 동봉 → deploy.sh 가 운영 호스트에서 venv 만들고 `pip install --no-index` 로 설치.
-echo "==> [3b/4] MCP 서버 + 오프라인 휠 동봉"
+#
+# **하나의 배포물로 묶는다(ADR 0113).** 예전에는 범위(`requirements.txt`)로 빌드 머신의 파이썬에 맞는
+# 휠을 받고, 못 받아도 경고만 하고 지나갔다 — 그날 받은 판이 CI 가 시험한 판과 달랐고, 빌드 머신과
+# 운영 서버의 파이썬이 다르면 휠이 안 맞아 MCP 만 조용히 빠졌다. 이제 잠금(`requirements.lock`, 판 ·
+# 해시 고정)을 **운영 서버의 모양**(`MCP_PYTHON` · linux x86_64)으로 받고, 못 받으면 빌드를 멈춘다.
+# 받은 휠만으로 깨끗한 venv 에 깔아 서버를 읽고 도구 목록이 소스와 같은지까지 본다.
+MCP_PYTHON="${MCP_PYTHON:-3.12}"
+echo "==> [3b/4] MCP 서버 + 오프라인 휠 동봉 (파이썬 $MCP_PYTHON · linux x86_64)"
 mkdir -p "$STAGE/mcp_server"
-cp mcp_server/server.py        "$STAGE/mcp_server/"
-cp mcp_server/requirements.txt "$STAGE/mcp_server/"
+cp mcp_server/server.py         "$STAGE/mcp_server/"
+cp mcp_server/requirements.txt  "$STAGE/mcp_server/"
+cp mcp_server/requirements.lock "$STAGE/mcp_server/"
+# 서버가 MCP 접속에 알리는 판(serverInfo.version) — 「이 MCP 는 어느 판인가」 를 AI 쪽에서도 본다.
+echo "$VERSION" > "$STAGE/mcp_server/VERSION"
 [[ -f mcp_server/README.md ]] && cp mcp_server/README.md "$STAGE/mcp_server/" || true
 # 스킬 스텁(사용자가 ~/.claude/skills 로 설치) — 번들에 동봉
 [[ -d mcp_server/skill ]] && cp -r mcp_server/skill "$STAGE/mcp_server/skill" || true
 # 사용 가이드(get_guide 가 읽는 본문) — **서버가 쥔다.** 빠지면 get_guide 가
 # 빈 응답을 주고 AI 는 도구 설명만으로 헤맨다.
 [[ -d mcp_server/guide ]] && cp -r mcp_server/guide "$STAGE/mcp_server/guide" || true
-# 빌드 머신(인터넷 O)에서 휠을 받아 둔다. 운영 호스트가 폐쇄망이어도 설치되게.
-# 빌드/운영 아키텍처가 같다고 가정(둘 다 linux x86_64). 다르면 --platform 지정 필요.
-if python3 -m pip download --only-binary=:all: \
-        -r mcp_server/requirements.txt -d "$STAGE/mcp_server/wheels" >/dev/null 2>&1; then
-    echo "    휠 $(ls "$STAGE/mcp_server/wheels" | wc -l)개 동봉"
+# 빌드 머신(인터넷 O)에서 휠을 받아 둔다. 운영 호스트가 폐쇄망이어도 설치되게. 우분투 24.04(glibc 2.39)에
+# 깔리는 휠은 manylinux 2.17~2.39 모두다 — pip 은 `--platform` 하나를 낮은 판으로 펼치지 않아(pip 24 실측:
+# 2_39 만 주면 2014 휠뿐인 cffi 를 못 찾는다) 판을 다 적는다.
+mcp_wheels="$STAGE/mcp_server/wheels"
+mcp_platforms=(--platform manylinux2014_x86_64)
+for glibc in $(seq 17 39); do mcp_platforms+=(--platform "manylinux_2_${glibc}_x86_64"); done
+if python3 -m pip download --quiet --require-hashes --only-binary=:all: \
+        --python-version "$MCP_PYTHON" --implementation cp "${mcp_platforms[@]}" \
+        -r mcp_server/requirements.lock -d "$mcp_wheels"; then
+    echo "    휠 $(ls "$mcp_wheels" | wc -l)개 동봉"
+elif [[ "${ALLOW_NO_MCP_WHEELS:-}" == "1" ]]; then
+    rm -rf "$mcp_wheels"
+    echo "    ⚠ 휠을 받지 못했습니다(ALLOW_NO_MCP_WHEELS=1 이라 계속) — 운영 호스트에 인터넷/사내 PyPI 가 있어야 MCP 가 깔립니다."
 else
-    echo "    ⚠ pip download 실패 — 휠 미동봉. 운영 호스트에 인터넷/사내 PyPI 있어야 MCP 설치됨."
+    echo "오류: MCP 서버의 휠을 받지 못했습니다 — 이대로면 폐쇄망 서버에서 MCP 만 빠집니다."
+    echo "      잠금을 고쳤다면 ./mcp_server/lock.sh 로 다시 만들고, 휠 없이 묶으려면 ALLOW_NO_MCP_WHEELS=1."
+    exit 1
+fi
+# **받은 휠만으로 서는가.** 깨끗한 venv 에 인터넷 없이(--no-index) 깔고, 서버를 읽어 등록된 도구가 소스의
+# `@tool()` 과 같은지 본다 — 빠진 휠 · 안 맞는 판이 운영 서버가 아니라 여기서 드러난다. 운영과 같은 판의
+# 파이썬이 빌드 머신에 없으면 이 확인만 건너뛴다(릴리스 러너는 3.12 다).
+mcp_py="$(command -v "python$MCP_PYTHON" || true)"
+if [[ -d "$mcp_wheels" && -n "$mcp_py" ]]; then
+    mcp_check="$(mktemp -d)"
+    "$mcp_py" -m venv "$mcp_check/venv"
+    "$mcp_check/venv/bin/pip" install --quiet --no-index --find-links "$mcp_wheels" \
+        --require-hashes -r mcp_server/requirements.lock
+    "$mcp_check/venv/bin/python" - "$STAGE/mcp_server/server.py" <<'CHECK'
+import ast, asyncio, importlib.util, sys
+path = sys.argv[1]
+tree = ast.parse(open(path, encoding="utf-8").read())
+want = sorted(
+    node.name
+    for node in ast.walk(tree)
+    if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+    and any(ast.unparse(one) == "tool()" for one in node.decorator_list)
+)
+spec = importlib.util.spec_from_file_location("bundled_mcp_server", path)
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+have = sorted(one.name for one in asyncio.run(module.mcp.list_tools()))
+if not want or have != want:
+    sys.exit(f"MCP 도구 목록이 소스와 다릅니다 — 빠짐 {sorted(set(want) - set(have))} · 더함 {sorted(set(have) - set(want))}")
+print(f"    받은 휠만으로 깔고 서버를 읽음 — 도구 {len(have)}개 · 판 {module.mcp._mcp_server.version}")
+CHECK
+    rm -rf "$mcp_check"
+elif [[ -d "$mcp_wheels" ]]; then
+    echo "    ⚠ python$MCP_PYTHON 이 빌드 머신에 없어 휠로 깔아 보는 확인을 건너뜁니다."
 fi
 
 # **번들의 기본값.** deploy.sh 는 APP_SLUG 를 안 줬을 때만 여기 이름을 쓴다 — 배포
@@ -279,6 +330,7 @@ mcp_port=$MCP_PORT
 version=$VERSION
 variant=$VARIANT
 python=3.12
+mcp_python=$MCP_PYTHON
 built_at=$(date -Is)
 INFO
 

@@ -142,6 +142,11 @@ interface Props {
   homeWorkspace?: string | null
   /** 지금 실제로 쓰는 기간 단위(날짜 축일 때만) — 화면의 「뷰로 저장」 이 같은 것을 담게. */
   onGrain?: (grain: string | null) => void
+  /**
+   * 지금 실제로 그린 모양 · 차례 — 고르지 않았으면 서버의 규칙으로 정해진 것. 화면의 「뷰로
+   * 저장」 이 보던 그대로 담게(ADR 0113).
+   */
+  onShape?: (shape: { chart: string; order: string }) => void
 }
 
 /**
@@ -207,12 +212,24 @@ export function SummaryPanel({
   pinnable = true,
   homeWorkspace = null,
   onGrain,
+  onShape,
 }: Props) {
-  const { groupBy, metric, metricField, chart: kind } = settings
+  const { groupBy, metric, metricField } = settings
   const patch = (next: Partial<SummarySettings>) => onSettings({ ...settings, ...next })
   const [data, setData] = useState<Summary | null>(null)
   const [points, setPoints] = useState<Points | null>(null)
   const raw = RAW_KINDS.has(settings.chart)
+  /**
+   * 그림 모양과 차례 — 고르지 않았으면 **서버의 규칙**(ADR 0113): 날짜 축은 꺾은선 · 시간순(최근
+   * 기간부터), 세부 기준 값이 많으면 히트맵. 수 하나(`count`)는 이 패널에 없는 모양이라 막대로.
+   */
+  const hinted: Exclude<SummarySettings['chart'], ''> =
+    data?.chart_hint === 'line' ? 'line' : 'bar'
+  const kind = settings.chart || hinted
+  const order = settings.order || data?.order || 'desc'
+  useEffect(() => {
+    onShape?.({ chart: kind, order })
+  }, [kind, order, onShape])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<Error | null>(null)
   const [pinning, setPinning] = useState(false)
@@ -564,15 +581,15 @@ export function SummaryPanel({
           <Button
             variant="outline"
             size="sm"
-            title={ORDER_LABELS[settings.order] ?? ORDER_LABELS.desc}
+            title={ORDER_LABELS[order] ?? ORDER_LABELS.desc}
             aria-label="순서 변경"
             onClick={() => {
-              const at = orders.indexOf(settings.order)
+              const at = orders.indexOf(order)
               patch({ order: orders[(at + 1) % orders.length] })
             }}
           >
             <ArrowUpDown className="mr-1 size-4" />
-            {ORDER_LABELS[settings.order] ?? ORDER_LABELS.desc}
+            {ORDER_LABELS[order] ?? ORDER_LABELS.desc}
           </Button>
         )}
 
@@ -650,9 +667,9 @@ export function SummaryPanel({
                   split_by: settings.splitBy,
                   metric: settings.metric,
                   metric_field: settings.metricField,
-                  chart: settings.chart,
+                  chart: kind,
                   stacked: settings.stacked,
-                  order: settings.order,
+                  order,
                   grain: grain ?? undefined,
                 }
               : null
@@ -748,12 +765,20 @@ export function SummaryPanel({
                 조건으로 좁히면 전부 보입니다
               </>
             )}
-            {data.other_groups > 0 && (
-              <>
-                {' · '}
-                <strong>그 밖에</strong> {data.other_groups}종류 {data.other_count}건은 접혔습니다
-              </>
-            )}
+            {data.other_groups > 0 &&
+              (data.recent && data.offset === 0 ? (
+                // 날짜 축의 시간순은 최근 기간부터 남긴다 — 접힌 것은 모두 그보다 앞 기간이다.
+                <>
+                  {' · '}
+                  <strong>그 밖에(이전 기간)</strong> {data.other_groups}개{' '}
+                  {data.other_count.toLocaleString()}건은 접혔습니다 — 기간 조건을 걸면 보입니다
+                </>
+              ) : (
+                <>
+                  {' · '}
+                  <strong>그 밖에</strong> {data.other_groups}종류 {data.other_count}건은 접혔습니다
+                </>
+              ))}
             {/* **합이 안 맞는 이유를 적는다.** 여러 값 칸은 한 행이 여러 막대에 들어가
                 막대의 합이 전체보다 크다 — 안 적으면 사람은 그것을 오류로 읽는다. */}
             {!raw && data.overlap && (

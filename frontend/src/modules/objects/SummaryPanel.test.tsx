@@ -41,23 +41,27 @@ vi.mock('@/shared/auth/AuthContext', () => ({ useAuth: () => auth }))
 const charts = vi.hoisted(() => ({
   rows: [] as Record<string, unknown>[],
   series: [] as { key: string; label?: string }[],
+  kind: '' as string,
 }))
 vi.mock('@/shared/charts', () => ({
   colorFor: () => '#2563eb',
   LazyPlot: ({ title }: { title?: string }) => <div data-testid="plot">{title}</div>,
   Chart: ({
+    kind,
     data,
     x,
     series,
     onPick,
     title,
   }: {
+    kind: string
     data: Record<string, unknown>[]
     x: string
     series: { key: string; label?: string }[]
     onPick?: (row: Record<string, unknown>) => void
     title?: string
   }) => {
+    charts.kind = kind
     charts.rows = data
     charts.series = series
     return (
@@ -142,7 +146,8 @@ describe('통계', () => {
         splitBy: null,
         metric: 'count',
         metricField: null,
-        order: 'desc',
+        // 차례를 고르지 않았으면 비워 보낸다 — 서버가 정한다(날짜 축은 시간순, ADR 0113).
+        order: '',
         grain: null,
       },
     )
@@ -400,7 +405,7 @@ describe('개별 순위', () => {
           splitBy: null,
           metric: 'count',
           metricField: null,
-          order: 'desc',
+          order: '',
           grain: null,
         },
         'xlsx',
@@ -496,9 +501,27 @@ describe('기간 단위', () => {
       { gte: '2026-01-01', lt: '2026-02-01' },
       null,
     )
-    // 차례 단추는 큰 값부터 → 작은 값부터 → 시간순으로 돈다 — 날짜가 아닌 기준에는 없는 자리다.
+    // 차례를 안 골랐으면 서버가 정한 시간순이 서 있다. 단추는 큰 값부터 → 작은 값부터 → 시간순으로
+    // 돈다 — 날짜가 아닌 기준에는 없는 자리다.
+    expect(screen.getByRole('button', { name: '순서 변경' })).toHaveTextContent('시간순')
     await userEvent.click(screen.getByRole('button', { name: '순서 변경' }))
-    expect(onSettings).toHaveBeenLastCalledWith(expect.objectContaining({ order: 'asc' }))
+    expect(onSettings).toHaveBeenLastCalledWith(expect.objectContaining({ order: 'desc' }))
+  })
+
+  it('그림 모양을 안 골랐으면 서버의 규칙대로 — 날짜 축은 꺾은선, 접힌 것은 이전 기간', async () => {
+    await panel(
+      { ...DATED, recent: true, offset: 0, chart_hint: 'line', other_groups: 6, other_count: 9 },
+      { groupBy: 'properties.made' },
+    )
+    expect(charts.kind).toBe('line')
+    expect(screen.getByRole('button', { name: '꺾은선형' })).toHaveAttribute('aria-pressed', 'true')
+    expect(screen.getByText('그 밖에(이전 기간)')).toBeInTheDocument()
+    expect(screen.getByText(/기간 조건을 걸면 보입니다/)).toBeInTheDocument()
+  })
+
+  it('고른 그림 모양이 규칙보다 앞선다', async () => {
+    await panel({ ...DATED, chart_hint: 'line' }, { groupBy: 'properties.made', chart: 'area' })
+    expect(charts.kind).toBe('area')
   })
 
   it('날짜가 아닌 기준에는 기간 단위 고르개가 없다', async () => {
