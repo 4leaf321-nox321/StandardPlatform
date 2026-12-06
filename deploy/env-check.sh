@@ -39,7 +39,8 @@ check() {  # $1=.env  $2=설치 기록의 slug(직접 준 파일이면 빈 값)
     [[ -z "$want" || "$slug" == "$want" ]] || say 오류 "APP_SLUG=$slug 인데 설치 기록은 $want — slug 는 설치 뒤 못 바꾼다"
     v="$(get "$f" JWT_SECRET)"
     [[ "$v" == dev-only-insecure-secret-change-me ]] && say 오류 "JWT_SECRET 이 기본값 — 앱이 기동을 거부한다"
-    (( ${#v} >= 32 )) || say 오류 "JWT_SECRET 이 ${#v}자 — 32자 미만이면 앱이 기동을 거부한다(install 은 64자 남짓을 만든다)"
+    [[ "${v^^}" == REPLACE_* ]] && say 오류 "JWT_SECRET 이 예시의 자리표 — 앱이 기동을 거부한다"
+    (( ${#v} >= 32 )) || say 경고 "JWT_SECRET 이 ${#v}자 — 앱은 뜨지만 32자 이상을 권한다(install 은 64자 남짓을 만든다, 바꾸면 전원이 다시 로그인)"
     v="$(get "$f" DATABASE_URL)"
     if [[ "$v" =~ ://([^:]+):([^@]*)@([^:/]+):([0-9]+)/(.+)$ ]]; then   # backup.sh 의 정규식 그대로
         [[ "${BASH_REMATCH[5]}" == "$slug" ]] || say 경고 "DB 이름 '${BASH_REMATCH[5]}' 가 slug 와 다르다 — 남의 DB 가 아닌지"
@@ -100,7 +101,8 @@ check() {  # $1=.env  $2=설치 기록의 slug(직접 준 파일이면 빈 값)
         fi
     fi
     v="$(get "$f" HEAX_SSO_SECRET)"
-    [[ -z "$v" || ${#v} -ge 32 ]] || say 오류 "HEAX_SSO_SECRET 이 ${#v}자 — 적었으면 32자 이상이어야 앱이 뜬다(openssl rand -hex 32, 위임을 안 쓰면 비운다)"
+    [[ "${v^^}" == REPLACE_* ]] && say 오류 "HEAX_SSO_SECRET 이 예시의 자리표 — 앱이 기동을 거부한다(openssl rand -hex 32 로 만들어 포털 담당에게 전하거나, 위임을 안 쓰면 비운다)"
+    [[ -z "$v" || ${#v} -ge 32 ]] || say 경고 "HEAX_SSO_SECRET 이 ${#v}자 — 앱은 뜨지만 32자 이상을 권한다(openssl rand -hex 32, 포털 담당과 함께 바꾼다)"
     if [[ -n "$prefix" && -z "$(get "$f" PORTAL_JWKS_URL)" ]] && ! on "$(get "$f" TRUST_PROXY)"; then
         say 경고 "PUBLIC_PATH 가 있는데 TRUST_PROXY 가 꺼졌다 — 프록시 뒤가 아니면 접두어를 비운다"
     fi

@@ -701,3 +701,54 @@ def test_요청서는_포털_호스트를_MCP_가_받을_Host_로_적는_명령�
         bundle, tmp_path, "jajuverify", port=8050, **{**ha, "MCP_HOST": "127.0.0.1"}
     )
     assert f"MCP_HOST=0.0.0.0 {want}" in shown
+
+
+def _check_secrets(env_file: Path) -> subprocess.CompletedProcess[str]:
+    """`update_check_secrets` 만 떼어 돌린다 — update 는 root 와 SIF 가 있어야 해서. 떼어 내는
+    것은 그 함수와 그것이 부르는 `env_file_get`(한 줄)."""
+    script = (DEPLOY / "deploy.sh").read_text(encoding="utf-8").splitlines()
+    pieces = [next(line for line in script if line.startswith("env_file_get() {"))]
+    start = script.index("update_check_secrets() {")
+    pieces.extend(script[start : script.index("}", start) + 1])
+    program = "\n".join(
+        [
+            "set -euo pipefail",
+            'err()  { echo "오류: $*" >&2; exit 1; }',
+            'warn() { echo "경고: $*" >&2; }',
+            *pieces,
+            "update_check_secrets",
+        ]
+    )
+    return subprocess.run(
+        ["bash", "-c", program],
+        env={"PATH": os.environ["PATH"], "ENV_FILE": str(env_file)},
+        capture_output=True,
+        text=True,
+    )
+
+
+def test_update_는_뜨지_않을_비밀이면_내리기_전에_멈추고_짧은_비밀은_경고만(
+    tmp_path: Path,
+) -> None:
+    """누구나 아는 비밀(기본값 · 예시의 자리표)은 앱이 기동을 거부한다 — update 가 서비스를
+    내리고 마이그레이션한 **뒤에** 알면 그동안 서비스가 내려가 있다. 짧은 값은 앱이 뜨므로
+    경고만 한다(v0.4.112 는 짧은 값도 막았다 — 2026-12-06 되돌림)."""
+    env_file = tmp_path / ".env"
+    shutil.copy(DEPLOY / ".env.production.example", env_file)
+    got = _check_secrets(env_file)
+    assert got.returncode == 1
+    assert "JWT_SECRET" in got.stderr and "서비스는 그대로 돌고 있습니다" in got.stderr
+
+    good = "x" * 64
+    env_file.write_text(f"JWT_SECRET={good}\nHEAX_SSO_SECRET=REPLACE_ME\n", encoding="utf-8")
+    got = _check_secrets(env_file)
+    assert got.returncode == 1 and "HEAX_SSO_SECRET" in got.stderr
+
+    env_file.write_text("JWT_SECRET=secret\nHEAX_SSO_SECRET=short-gateway\n", encoding="utf-8")
+    got = _check_secrets(env_file)
+    assert got.returncode == 0
+    assert "JWT_SECRET 이 6자" in got.stderr and "HEAX_SSO_SECRET 이 13자" in got.stderr
+
+    env_file.write_text(f"JWT_SECRET={good}\r\nHEAX_SSO_SECRET=\n", encoding="utf-8")
+    got = _check_secrets(env_file)
+    assert got.returncode == 0 and got.stderr == ""

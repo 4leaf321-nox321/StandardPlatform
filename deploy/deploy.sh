@@ -680,6 +680,25 @@ is_downgrade() {
     [[ "$(printf '%s\n%s\n' "$1" "$2" | sort -V | tail -n1)" == "$1" ]]
 }
 
+# 새 판이 **뜨지 않을** 비밀이면 내리기 전에 멈춘다 — 서비스는 그대로 돈다. 앱의 기동 검사
+# (`main.py _guard_production_secrets`)와 같은 규칙: 기본값 · 예시의 자리표(`REPLACE_…`)는 공개 저장소에
+# 있어 누구나 아는 값이라 막고, 짧은 값(32자 미만)은 경고만 한다. 예전에는 내리고 마이그레이션한 **뒤에**
+# 앱이 뜨지 않아서야 알았다(되돌리기는 되지만 그동안 서비스가 내려가 있다). 이미지가 APP_ENV 를
+# production 으로 덮으므로 .env 의 APP_ENV 는 안 본다.
+update_check_secrets() {
+    local jwt sso
+    jwt="$(env_file_get JWT_SECRET | tr -d '\r')"
+    sso="$(env_file_get HEAX_SSO_SECRET | tr -d '\r')"
+    if [[ "$jwt" == dev-only-insecure-secret-change-me || "${jwt^^}" == REPLACE_* ]]; then
+        err "JWT_SECRET 이 기본값 · 예시의 자리표입니다 — 이 값으로는 앱이 뜨지 않습니다. 서비스는 그대로 돌고 있습니다. $ENV_FILE 에 난수(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')를 넣고 다시 update 하세요(바꾸면 전원이 다시 로그인합니다)."
+    fi
+    if [[ "${sso^^}" == REPLACE_* ]]; then
+        err "HEAX_SSO_SECRET 이 예시의 자리표입니다 — 이 값으로는 앱이 뜨지 않습니다. 서비스는 그대로 돌고 있습니다. openssl rand -hex 32 로 만들어 포털 담당에게 전하거나, 게이트웨이 위임을 안 쓰면 그 줄을 비우고 다시 update 하세요."
+    fi
+    (( ${#jwt} >= 32 )) || warn "JWT_SECRET 이 ${#jwt}자 — 앱은 뜨지만 32자 이상을 권합니다(바꾸면 전원이 다시 로그인합니다)."
+    [[ -z "$sso" || ${#sso} -ge 32 ]] || warn "HEAX_SSO_SECRET 이 ${#sso}자 — 앱은 뜨지만 32자 이상을 권합니다(openssl rand -hex 32, 포털 담당과 함께 바꿉니다)."
+}
+
 update_preflight() {
     UPDATE_FROM="$(installed_version)"
     if is_downgrade "$UPDATE_FROM" "$VERSION"; then
@@ -1819,6 +1838,8 @@ cmd_update() {
     # **내리기 전에** — 패키지를 받는 동안(처음 한 번) 서비스가 서 있다. 못 갖추면 여기서 멈춘다(옛 판이
     # 그대로 돈다) — 뜻으로 찾기의 표(ADR 0052)가 확장을 쓴다.
     require_vector
+    # **내리기 전에** — 새 판이 뜨지 않을 비밀(기본값 · 자리표)이면 여기서 멈춘다(서비스는 그대로).
+    update_check_secrets
     # **내리기 전에** — 판이 내려가지 않나 · 새 SIF 를 옆에 놓고 · 그 이미지가 지금 DB 를 아나. 여기서
     # 멈추면 서비스는 그대로 돈다(위의 「update 의 안전장치」).
     update_preflight

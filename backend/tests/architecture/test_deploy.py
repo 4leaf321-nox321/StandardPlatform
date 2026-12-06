@@ -1755,6 +1755,7 @@ _UPDATE_NOOPS = (
     "sync_env_rdfstore",
     "ensure_rdfstore_dir",
     "require_vector",
+    "update_check_secrets",
     "grant_temp_limit",
     "render_service_unit",
     "setup_worker",

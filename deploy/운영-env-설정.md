@@ -216,7 +216,7 @@ sudo APP_SLUG=<slug> ./deploy.sh restart
 | 키 | 기본 | 뜻 · 언제 바꾸나 | 틀리면 | 근거 |
 | --- | --- | --- | --- | --- |
 | `DATABASE_URL` | 빈 값(→ `…@localhost:5432/<slug>`) | install 이 통째로 적는다: `postgresql+psycopg://<slug>:<난수>@<호스트>:5432/<slug>`. 바꾸는 때는 **호스트뿐**(DB VIP 를 받았을 때 · 승격 뒤 VIP 없이) | DB 이름이 남의 것이면 **오류 없이 남의 계정 표를 읽고 마이그레이션한다.** `backup.sh` 가 못 쪼개는 꼴이면 백업이 멈춘다(3.16) | `config.py database_url` · `backup.sh` 의 `DSN` |
-| `JWT_SECRET` | 개발용 고정값 | install 이 난수(64자 남짓)로 만든다. **설치마다 따로.** 바꾸면 전원이 다시 로그인한다 | 기본값이면 운영에서 **앱이 기동을 거부한다**. 두 설치가 같은 값이면 서로의 토큰 서명을 받아 준다(3.8) | `main.py _guard_production_secrets` · `auth/security.py` |
+| `JWT_SECRET` | 개발용 고정값 | install 이 난수(64자 남짓)로 만든다. **설치마다 따로.** 바꾸면 전원이 다시 로그인한다 | 기본값 · 예시의 자리표(`REPLACE_…`)면 운영에서 **앱이 기동을 거부한다**(`update` 는 서비스를 내리기 전에 멈춘다). 32자 미만은 뜨되 경고한다. 두 설치가 같은 값이면 서로의 토큰 서명을 받아 준다(3.8) | `main.py _guard_production_secrets` · `auth/security.py` |
 | `REFRESH_COOKIE_SECURE` | `false` | `false` 면 요청이 https 일 때만 Secure 를 붙인다(프록시 뒤는 `TRUST_PROXY` 가 판정). **보통 `false`** | `true` 인데 http 로 들어오면 새로고침마다 로그인 화면 | `config.py refresh_cookie_secure` |
 
 ### 2.4 주소와 접두어
@@ -280,7 +280,7 @@ Claude 에서 목록 하나를 물어 답의 `url` 이 그 값으로 시작하�
 
 | 키 | 기본 | 뜻 · 언제 바꾸나 | 틀리면 | 근거 |
 | --- | --- | --- | --- | --- |
-| `HEAX_SSO_SECRET` | 빈 값 | 게이트웨이와 이 설치만 아는 비밀. **설치마다 따로**, `hwax-request` 가 만든다(64자). **이미 포털에 전한 값은 바꾸지 않는다** — 바꿀 때는 포털 담당과 같이 | 비면 위임이 꺼진다(`/api/auth/sso` 404 JSON — 포털의 Claude 가 이 설치를 못 부른다). 다르면 401. 32자 아래면 서버 화면이 경고 | `delegation.py` · `SECRET_MIN_CHARS = 32` |
+| `HEAX_SSO_SECRET` | 빈 값 | 게이트웨이와 이 설치만 아는 비밀. **설치마다 따로**, `hwax-request` 가 만든다(64자). **이미 포털에 전한 값은 바꾸지 않는다** — 바꿀 때는 포털 담당과 같이 | 비면 위임이 꺼진다(`/api/auth/sso` 404 JSON — 포털의 Claude 가 이 설치를 못 부른다). 다르면 401. 32자 아래면 뜨되 서버 화면 · 기동 로그 · `env-check.sh` 가 경고, 예시의 자리표(`REPLACE_…`)면 기동을 거부 | `delegation.py` · `SECRET_MIN_CHARS = 32` |
 | `HEAX_SSO_ALLOWED_IPS` | 빈 값(주소 안 봄) | 위임 발급을 받아 줄 원격 주소, 쉼표 · CIDR(`<포털 박스 주소>`). **TCP 원격 주소로만** 본다. 이중화면 게이트웨이가 부르는 쪽 주소 | **못 읽는 값이 하나라도 있으면 전부 거절**(오타로 제한이 풀리지 않게). 목록이 있으면 `X-Forwarded-For` 가 붙은 요청은 받지 않는다 | `delegation.py _check_origin` |
 
 비밀은 `deploy.sh` 에 env 로 주지 않는다 — `info` 가 화면에 찍고 셸 기록에 남는다. 포털 담당에게는 요청서와 **따로**, 메신저 평문
@@ -640,7 +640,8 @@ check() {  # $1=.env  $2=설치 기록의 slug(직접 준 파일이면 빈 값)
     [[ -z "$want" || "$slug" == "$want" ]] || say 오류 "APP_SLUG=$slug 인데 설치 기록은 $want — slug 는 설치 뒤 못 바꾼다"
     v="$(get "$f" JWT_SECRET)"
     [[ "$v" == dev-only-insecure-secret-change-me ]] && say 오류 "JWT_SECRET 이 기본값 — 앱이 기동을 거부한다"
-    (( ${#v} >= 32 )) || say 오류 "JWT_SECRET 이 ${#v}자 — 32자 미만이면 앱이 기동을 거부한다(install 은 64자 남짓을 만든다)"
+    [[ "${v^^}" == REPLACE_* ]] && say 오류 "JWT_SECRET 이 예시의 자리표 — 앱이 기동을 거부한다"
+    (( ${#v} >= 32 )) || say 경고 "JWT_SECRET 이 ${#v}자 — 앱은 뜨지만 32자 이상을 권한다(install 은 64자 남짓을 만든다, 바꾸면 전원이 다시 로그인)"
     v="$(get "$f" DATABASE_URL)"
     if [[ "$v" =~ ://([^:]+):([^@]*)@([^:/]+):([0-9]+)/(.+)$ ]]; then   # backup.sh 의 정규식 그대로
         [[ "${BASH_REMATCH[5]}" == "$slug" ]] || say 경고 "DB 이름 '${BASH_REMATCH[5]}' 가 slug 와 다르다 — 남의 DB 가 아닌지"
@@ -701,7 +702,8 @@ check() {  # $1=.env  $2=설치 기록의 slug(직접 준 파일이면 빈 값)
         fi
     fi
     v="$(get "$f" HEAX_SSO_SECRET)"
-    [[ -z "$v" || ${#v} -ge 32 ]] || say 오류 "HEAX_SSO_SECRET 이 ${#v}자 — 적었으면 32자 이상이어야 앱이 뜬다(openssl rand -hex 32, 위임을 안 쓰면 비운다)"
+    [[ "${v^^}" == REPLACE_* ]] && say 오류 "HEAX_SSO_SECRET 이 예시의 자리표 — 앱이 기동을 거부한다(openssl rand -hex 32 로 만들어 포털 담당에게 전하거나, 위임을 안 쓰면 비운다)"
+    [[ -z "$v" || ${#v} -ge 32 ]] || say 경고 "HEAX_SSO_SECRET 이 ${#v}자 — 앱은 뜨지만 32자 이상을 권한다(openssl rand -hex 32, 포털 담당과 함께 바꾼다)"
     if [[ -n "$prefix" && -z "$(get "$f" PORTAL_JWKS_URL)" ]] && ! on "$(get "$f" TRUST_PROXY)"; then
         say 경고 "PUBLIC_PATH 가 있는데 TRUST_PROXY 가 꺼졌다 — 프록시 뒤가 아니면 접두어를 비운다"
     fi
