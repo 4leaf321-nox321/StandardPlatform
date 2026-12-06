@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import uuid
 from datetime import datetime
+from typing import Any
 
 from pydantic import BaseModel
 
@@ -49,6 +50,30 @@ class SearchPostOut(BaseModel):
     comment_count: int
     snippet: str
     """본문에서 그 말이 든 자리 앞뒤 — 왜 걸렸나."""
+
+
+class SearchDefinitionOut(BaseModel):
+    """정의 · 지표 · 저장한 뷰 하나(ADR 0114) — 말로 찾은 「무엇을 부르는 이름인가」.
+
+    객체가 아니라 정의라 따로 싣는다. 현업 말이 정의 이름과 다르면 설명 첫 줄의
+    「다른 이름: A · B」 로 걸린다(`matched` = alias)."""
+
+    kind: str
+    """type(타입) · property(칸) · relation(관계 종류) · metric(지표) · view(저장한 뷰)."""
+    slug: str
+    """타입 · 관계 종류 · 지표의 slug, 칸의 키, 뷰의 id."""
+    label: str
+    type_slug: str = ""
+    """칸 · 뷰가 속한 타입, 지표의 원천 타입(타입이면 자기). 관계 종류는 빈 글자."""
+    type_label: str = ""
+    matched: str
+    """어디서 걸렸나 — label(이름) · slug · alias(다른 이름) · description(설명에만)."""
+    alias: str = ""
+    """다른 이름으로 걸렸으면 그 이름."""
+    description: str = ""
+    """설명의 첫 줄(다른 이름 줄 다음) — 무엇인지 한 줄."""
+    view_query: dict[str, Any] | None = None
+    """저장한 뷰면 그 조건(`q` · `conditions` · `status`) — 그 조건으로 목록을 연다."""
 
 
 class SearchMeaningOut(BaseModel):
@@ -107,6 +132,11 @@ class SearchOut(BaseModel):
     """제목 · 본문에 그 말이 든 게시판 글, 새 글부터 다섯 — **좁히지 않은 첫 쪽에만.**"""
     posts_total: int = 0
     """그 말이 든 글 전부의 수 — 다섯보다 많으면 「게시판에서 모두 보기」."""
+    definitions: list[SearchDefinitionOut] = []
+    """그 말이 이름 · slug · 키 · 다른 이름 · 설명에 든 정의 · 지표 · 저장한 뷰, 꼭 맞는 것부터
+    열 — **좁히지 않은 첫 쪽에만**(ADR 0114). 현업 말로 「무엇을 부르는가」 를 찾는 길이다."""
+    definitions_total: int = 0
+    """그 말이 든 정의 · 지표 · 뷰 전부의 수."""
     excluded: list[SearchExcludedOut] = []
     """뺀 타입 · 묶음(`exclude_types` · `exclude_groups`) — 수 · 줄 · 부서 · 계정 · 뜻이
     가까운 것에서 함께 빠졌다. 안 뺐으면 빈 목록."""

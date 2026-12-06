@@ -13,10 +13,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass, field
-from datetime import date, datetime
+from datetime import datetime
 from typing import Any
 
 from app.modules.objects.bulk import MULTI_SEP, NULL_MARK
+from app.modules.ontology.conversion import PLAUSIBLE_YEARS, date_notation
 from app.modules.ontology.services import KEY_RE
 
 #: 열의 역할 — 고정 칸이거나 속성이거나 무시.
@@ -131,12 +132,17 @@ def _is_number(text: str) -> bool:
     return bool(_NUMBER_RE.match(text.replace(",", "")))
 
 
-def _is_date(text: str) -> bool:
-    try:
-        date.fromisoformat(text)
-        return True
-    except ValueError:
-        return False
+def _notation(text: str) -> str | None:
+    """날짜면 표기 이름 — 값 변환과 같은 모양(2024.3.5 · 20240305 · 2024년 3월 5일 · 연월)을
+    알아본다. 변환이 받는 값을 추론이 글자로 두면 사람이 다시 종류를 바꿔야 한다."""
+    found = date_notation(text)
+    return found[1] if found else None
+
+
+def _is_plausible_compact(text: str) -> bool:
+    """8자리가 그럴듯한 날짜인가 — 해가 1900~2099 이고 있는 날."""
+    found = date_notation(text)
+    return bool(found and found[1] == "YYYYMMDD" and int(found[0][:4]) in PLAUSIBLE_YEARS)
 
 
 def _is_datetime(text: str) -> bool:
@@ -173,13 +179,25 @@ def guess_type(values: list[str], total_rows: int) -> tuple[str, dict[str, Any],
     lowered = [one.lower() for one in values]
     if all(one in _TRUE | _FALSE for one in lowered):
         return "bool", {}, "예/아니오·true/false 만 있습니다"
+    # 8자리가 모두 그럴듯한 날짜면 숫자보다 날짜를 먼저 — 「20240305」 를 숫자로 정의하면
+    # 지표의 기간 축 · 날짜 조건이 안 된다. 품번 · 코드일 수 있어 까닭에 되돌리는 길을 적는다.
+    if all(_is_plausible_compact(one) for one in values):
+        return (
+            "date",
+            {},
+            "전부 8자리 날짜(YYYYMMDD)로 읽힙니다 — 날짜로 저장합니다. "
+            "숫자 · 코드면 종류를 숫자 · 글자로 바꾸세요",
+        )
     if all(_is_number(one) for one in values):
         decimals = max(
             (len(one.replace(",", "").split(".")[1]) if "." in one else 0) for one in values
         )
         return "number", ({"decimals": decimals} if decimals else {}), "전부 숫자입니다"
-    if all(_is_date(one) for one in values):
-        return "date", {}, "전부 날짜(YYYY-MM-DD)입니다"
+    notations = [_notation(one) for one in values]
+    if all(notations):
+        names = " · ".join(sorted({one for one in notations if one}))
+        month = " 연월은 그 달 1일로 저장합니다." if "(연월)" in names else ""
+        return "date", {}, f"전부 날짜입니다({names}) — ISO 날짜로 저장합니다.{month}"
     if all(_is_datetime(one) for one in values):
         return "datetime", {}, "전부 날짜·시각입니다"
     if all(_URL_RE.match(one) for one in values):

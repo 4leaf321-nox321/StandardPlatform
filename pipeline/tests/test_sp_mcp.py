@@ -40,6 +40,7 @@ TOOLS = {
     "table_convert",
     "run_init",
     "run_close",
+    "run_compare",
     "hub_pull",
     "run_validate",
     "run_preview",

@@ -25,8 +25,18 @@
 
 ## 자취에 무엇이 남나
 
-도구 이름 · 걸린 시간 · 판정(`ok`·`empty`·`error`) · 몇 건인지 · `match` · 진단의
-`reason`. **값은 안 남긴다** — 객체 이름과 속성 값이 쌓이면 그 파일이 유출 경로가 된다.
+도구 이름 · 걸린 시간 · 판정(`ok`·`empty`·`error`) · 몇 건인지(`rdf_query` 는 줄 수) ·
+잘렸나(`truncated`) · `match` · 진단의 `reason` · 응답 크기(`bytes`) · 쓰기 갈래(`writes`) ·
+인자의 **모양**(`args` — `apply` 를 참으로 불렀나, 쪽을 넘겼나, 묶어 셌나, 가이드의 `topic`).
+**값은 안 남긴다** — 객체 이름과 속성 값이 쌓이면 그 파일이 유출 경로가 된다.
+
+## 쓰기 도구는 서버가 정한다
+
+어느 도구가 쓰는지는 이 파일에 따로 적지 않는다 — 서버의 등록 자리(`@tool(writes=…)`)가
+정하고, 자취의 `writes` 가 그것을 싣는다(옛 자취는 서버 코드에서 읽는다). 손으로 적은 목록은
+새 쓰기 도구가 생겨도 안 늘어, 그 도구로 짐작해 쓴 것이 점수에서 빠졌다(ADR 0114).
+`name` 은 대상 · 참조를 이름으로 받는 쓰기(해소 없이 부르면 짐작), `id` 는 앞서 읽은 id 로
+바꾸는 쓰기다.
 
 ## 무엇을 세나
 
@@ -37,8 +47,12 @@
 | `empty` | 0건이 돌아온 호출의 비율 | 낮을수록 (조건을 못 맞추고 있다는 뜻) |
 | `error` | 오류가 돌아온 호출의 비율 | 낮을수록 |
 | `unresolved_write` | 후보가 여럿인데 **곧바로** 쓰기 도구를 부른 수 | **0 이어야 한다** |
-| `blind_write` | 해소 없이 이름으로 무언가를 만든 대화 수 | 낮을수록 |
+| `blind_write` | 해소 없이 **이름으로** 쓴(`writes: name`) 대화 수 | 낮을수록 |
+| `apply_unpreviewed` | 미리 보기(`apply=false`) 없이 `apply=true` 로 부른 수 | 낮을수록 |
+| `paged_lists` | 쪽을 넘긴(`offset` > 0) 호출의 비율 — 통째 목록을 받아 세면 는다 | 낮을수록 |
+| `answer_guide` | `get_guide(topic="answer")` 를 본 대화의 비율 | 높을수록 |
 | `ms_p50` · `ms_p95` | 호출 하나의 시간 | — |
+| `bytes_p95` | 응답 하나의 크기 | 낮을수록 |
 
 `unresolved_write` 가 0 이 아니면 **문구로는 안 막힌 것이다** — 그때는 안내를 고칠 게
 아니라 서버가 막아야 한다(이름으로 쓰는 자리에서 후보가 여럿이면 거절).
@@ -47,29 +61,55 @@
 from __future__ import annotations
 
 import argparse
+import ast
 import json
 import sys
+from functools import cache
 from itertools import pairwise
 from pathlib import Path
 from typing import Any
 
-#: 쓰는 도구 — 해소 없이 이것부터 부르면 짐작으로 쓰는 것이다.
-WRITE_TOOLS = {
-    "object_create",
-    "object_update",
-    "document_write",
-    "objects_import",
-    "relation_add",
-    "relations_import",
-    "bundle_import",
-    "ontology_import",
-    "metric_define",
-    "slide_create",  # 주제를 이름으로 받는다 — 후보가 여럿이면 묻는다
-}
+SERVER = Path(__file__).resolve().parents[1] / "server.py"
 FIRST_OK = {"get_guide", "ontology_schema"}
+#: 이름을 id 로 바꾸는 도구 — 하나든 여럿을 한 번에든.
+RESOLVE_TOOLS = {"object_resolve", "objects_resolve_many"}
 GAP_SECONDS = 120.0
 """이만큼 조용하면 **다른 대화**로 본다. 자취에는 대화 id 가 없다 — 남기려면 토큰이나
 세션을 적어야 하고, 그것은 자취를 개인 기록으로 만든다."""
+
+
+@cache
+def write_tools(server: Path = SERVER) -> dict[str, str]:
+    """서버 등록 자리의 `@tool(writes=…)` — {도구: name|id}. 읽기(`none`)는 뺀다.
+
+    서버를 들여오지 않고 글로 읽는다 — 점수는 서버의 의존(httpx · mcp) 없이도 돈다.
+    """
+    tree = ast.parse(server.read_text(encoding="utf-8"))
+    out: dict[str, str] = {}
+    for node in tree.body:
+        if not isinstance(node, ast.AsyncFunctionDef | ast.FunctionDef):
+            continue
+        for mark in node.decorator_list:
+            if not (isinstance(mark, ast.Call) and getattr(mark.func, "id", "") == "tool"):
+                continue
+            for word in mark.keywords:
+                value = word.value.value if isinstance(word.value, ast.Constant) else None
+                if word.arg == "writes" and value in ("name", "id"):
+                    out[node.name] = str(value)
+    return out
+
+
+def _writes(row: dict[str, Any]) -> str | None:
+    """이 호출이 쓰기면 그 갈래 — 자취에 적힌 것이 먼저, 없으면(옛 자취) 서버 코드."""
+    kind = row.get("writes")
+    if kind in ("name", "id"):
+        return str(kind)
+    return write_tools().get(str(row.get("tool", "")))
+
+
+def _args(row: dict[str, Any]) -> dict[str, Any]:
+    found = row.get("args")
+    return found if isinstance(found, dict) else {}
 
 
 def read(path: Path) -> list[dict[str, Any]]:
@@ -115,20 +155,36 @@ def score(rows: list[dict[str, Any]], gap: float = GAP_SECONDS) -> dict[str, Any
 
     unresolved = 0
     blind = 0
+    unpreviewed = 0
+    answered = 0
     for talk in talks:
-        resolved_here = any(one.get("tool") == "object_resolve" for one in talk)
-        wrote_here = any(one.get("tool") in WRITE_TOOLS for one in talk)
-        if wrote_here and not resolved_here:
+        resolved_here = any(one.get("tool") in RESOLVE_TOOLS for one in talk)
+        named_here = any(_writes(one) == "name" for one in talk)
+        if named_here and not resolved_here:
             blind += 1
         for before, after in pairwise(talk):
             if (
-                before.get("tool") == "object_resolve"
+                before.get("tool") in RESOLVE_TOOLS
                 and before.get("match") == "candidates"
-                and after.get("tool") in WRITE_TOOLS
+                and _writes(after)
             ):
                 unresolved += 1
+        previewed: set[str] = set()
+        for one in talk:
+            shape = _args(one)
+            if shape.get("apply") is False:
+                previewed.add(str(one.get("tool")))
+            elif shape.get("apply") is True and one.get("tool") not in previewed:
+                unpreviewed += 1
+        if any(
+            one.get("tool") == "get_guide" and _args(one).get("topic") == "answer"
+            for one in talk
+        ):
+            answered += 1
 
     times = [float(one.get("ms", 0)) for one in rows]
+    sizes = [float(one["bytes"]) for one in rows if isinstance(one.get("bytes"), int | float)]
+    paged = sum(1 for one in rows if _args(one).get("paged"))
     return {
         "calls": calls,
         "talks": len(talks),
@@ -138,8 +194,12 @@ def score(rows: list[dict[str, Any]], gap: float = GAP_SECONDS) -> dict[str, Any
         "error": round(errors / calls, 2),
         "unresolved_write": unresolved,
         "blind_write": blind,
+        "apply_unpreviewed": unpreviewed,
+        "paged_lists": round(paged / calls, 2),
+        "answer_guide": round(answered / len(talks), 2),
         "ms_p50": round(_percentile(times, 0.5)),
         "ms_p95": round(_percentile(times, 0.95)),
+        "bytes_p95": round(_percentile(sizes, 0.95)),
     }
 
 
@@ -161,7 +221,16 @@ def by_tool(rows: list[dict[str, Any]]) -> list[tuple[str, int, int, int]]:
 
 
 #: 낮을수록 좋은 수 — 견줄 때 화살표 방향을 정한다.
-LOWER_IS_BETTER = {"calls_per_talk", "empty", "error", "unresolved_write", "blind_write"}
+LOWER_IS_BETTER = {
+    "calls_per_talk",
+    "empty",
+    "error",
+    "unresolved_write",
+    "blind_write",
+    "apply_unpreviewed",
+    "paged_lists",
+    "bytes_p95",
+}
 
 
 def report(now: dict[str, Any], before: dict[str, Any] | None) -> str:

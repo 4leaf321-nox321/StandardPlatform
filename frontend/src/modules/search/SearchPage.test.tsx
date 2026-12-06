@@ -223,6 +223,81 @@ describe('검색', () => {
     expect(screen.getByText('맞는 객체가 없습니다')).toBeInTheDocument()
   })
 
+  it('정의 · 지표 · 저장된 뷰는 따로 서고, 다른 이름으로 걸렸으면 그 이름을 적는다', async () => {
+    searchApi.find.mockResolvedValue({
+      ...RESULT,
+      total: 0,
+      types: [],
+      items: [],
+      definitions: [
+        {
+          kind: 'type',
+          slug: 'cs_case',
+          label: '시장 서비스 건',
+          type_slug: 'cs_case',
+          type_label: '시장 서비스 건',
+          matched: 'alias',
+          alias: 'CS 건',
+          description: '고객이 맡긴 수리 한 건',
+        },
+        {
+          kind: 'metric',
+          slug: 'cs_monthly',
+          label: '월별 접수',
+          type_slug: 'cs_case',
+          type_label: '시장 서비스 건',
+          matched: 'label',
+          alias: '',
+          description: '',
+        },
+        {
+          kind: 'view',
+          slug: 'v1',
+          label: 'CS 건 이번 달',
+          type_slug: 'cs_case',
+          type_label: '시장 서비스 건',
+          matched: 'label',
+          alias: '',
+          description: '',
+          view_query: {
+            q: '',
+            conditions: [{ field: 'symptom', op: 'eq', value: '소음' }],
+            status: null,
+          },
+        },
+        {
+          kind: 'relation',
+          slug: 'serviced_by',
+          label: 'CS 처리 센터',
+          type_slug: '',
+          type_label: '',
+          matched: 'label',
+          alias: '',
+          description: '',
+        },
+      ],
+      definitions_total: 4,
+    })
+    await open('/search?q=CS 건')
+    const section = await screen.findByRole('region', { name: '정의 · 지표 · 저장된 뷰' })
+    expect(section).toHaveTextContent('정의 · 지표 · 저장된 뷰 4건')
+    expect(
+      screen.getByRole('link', { name: /시장 서비스 건.*다른 이름 「CS 건」/ }),
+    ).toHaveAttribute('href', '/o/cs_case')
+    expect(screen.getByRole('link', { name: /월별 접수/ })).toHaveAttribute(
+      'href',
+      '/metrics/cs_monthly',
+    )
+    // 저장된 뷰는 그 조건으로 연 목록 — 연도를 걸지 않는다.
+    expect(screen.getByRole('link', { name: /CS 건 이번 달/ })).toHaveAttribute(
+      'href',
+      '/o/cs_case?f.symptom.eq=%EC%86%8C%EC%9D%8C&year=all&view=v1',
+    )
+    // 관계 종류는 열 화면이 관리 화면뿐이라 줄만 선다.
+    expect(screen.getByText('CS 처리 센터').closest('a')).toBeNull()
+    expect(screen.getByText('맞는 객체가 없습니다')).toBeInTheDocument()
+  })
+
   it('뜻이 가까운 것은 글자로 찾은 줄과 따로 서고 그 객체로 간다', async () => {
     searchApi.find.mockResolvedValue({
       ...RESULT,

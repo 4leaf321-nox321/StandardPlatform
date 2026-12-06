@@ -20,6 +20,7 @@ mcp__standardplatform__get_guide()
 - 인자 없이 부르면 **"하려는 일 → 어떤 도구" 표 + 기본 습관**이 온다. 대개 이걸로 충분하다.
 - 세부가 필요하면 그때 주제를 지정한다 — `find` · `schema` · `objects` · `bulk` ·
   `relations` · `sparql` · `extensions` · `metrics` · `modeling`.
+- 여러 도구를 거쳐 수 · 목록 · 결론을 말하는 답이면 `answer` — 답하기 전 점검 차례와 닫는 말.
 - 한 번에 다 받지 마라. 필요한 주제만 받는 게 싸다.
 
 ## 이 파일에 내용을 더 적지 마라
@@ -38,6 +39,8 @@ mcp__standardplatform__get_guide()
   경고를 사람에게 보여 주고 판단을 받은 뒤 `apply=true`.
 - **일괄 입력도 같다** — `objects_import`·`relations_import` 는 기본이 계획이다.
 - **관계에는 근거를 적는다** — `evidence_note`.
+- **확인하지 못한 것은 「모른다 · 확인하지 못했다」 로 닫는다** — 잘린 결과로 전부를 말하지 않고,
+  slug 를 사람에게 묻지 않는다(업무 말로 하나씩).
 - **이름은 해소하고 쓴다** — `object_resolve`(여러 개면 `objects_resolve_many`).
   `candidates` 가 오면 고르지 말고 사람에게 묻는다. 목록의 첫 줄을 집으면 틀린 줄도
   첫 줄이면 집힌다.

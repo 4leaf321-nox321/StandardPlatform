@@ -171,9 +171,16 @@ def _signal(got: Any) -> dict[str, Any]:
         out["outcome"] = "error"
         out["code"] = head[1 : head.find("]")] if head.startswith("[") else "?"
         return out
-    if "total" in got:
-        out["total"] = got["total"]
-        out["outcome"] = "empty" if got["total"] == 0 else "ok"
+    if got.get("truncated"):
+        out["truncated"] = True
+    # 줄만 주는 응답(`rdf_query` 의 `rows`)도 0건을 가린다 — `total` 로만 보던 때는 SPARQL 의
+    # 0건이 `ok` 로 남아 점수의 `empty` 에서 빠졌다(ADR 0114).
+    total = got.get("total")
+    if total is None and isinstance(got.get("rows"), list):
+        total = len(got["rows"])
+    if total is not None:
+        out["total"] = total
+        out["outcome"] = "empty" if total == 0 else "ok"
         found = got.get("diagnosis")
         if isinstance(found, dict):
             out["reason"] = found.get("reason")
@@ -191,18 +198,61 @@ def _traced(fn: Any) -> Any:
     if not _TRACE_PATH:
         return fn
 
+    signature = inspect.signature(fn)
+
     @functools.wraps(fn)
     async def inner(ctx: Any, *args: Any, **kwargs: Any) -> Any:
         started = time.monotonic()
+        shape = _arg_shape(signature, ctx, args, kwargs)
         try:
             got = await fn(ctx, *args, **kwargs)
         except Exception as caught:
-            _write_trace(fn, started, {"outcome": "raised", "code": type(caught).__name__})
+            _write_trace(
+                fn, started, {"outcome": "raised", "code": type(caught).__name__, **shape}
+            )
             raise
-        _write_trace(fn, started, _signal(got))
+        _write_trace(fn, started, {**_signal(got), **shape, "bytes": _size(got)})
         return got
 
     return inner
+
+
+#: 자취에 남기는 인자 — **값이 아니라 모양**(ADR 0114). `apply` 를 미리 보기 없이 참으로
+#: 불렀나 · 쪽을 넘겼나(`offset`) · 묶어 셌나(`group_by`)로 「목록을 받아 세기」 · 「미리 보기
+#: 없이 적용」 을 센다. 정해진 낱말인 것(`recipe` · 가이드의 `topic` · 지표의 `shape`)만
+#: 글자로 남긴다.
+_SHAPE_FLAGS = ("apply", "meaning", "check")
+_SHAPE_WORDS = ("recipe", "topic", "shape", "action", "mode")
+
+
+def _arg_shape(
+    signature: inspect.Signature, ctx: Any, args: Any, kwargs: Any
+) -> dict[str, Any]:
+    try:
+        bound = signature.bind_partial(ctx, *args, **kwargs).arguments
+    except TypeError:
+        return {}
+    shape: dict[str, Any] = {}
+    for name in _SHAPE_FLAGS:
+        if name in bound and bound[name] is not None:
+            shape[name] = bool(bound[name])
+    if isinstance(bound.get("offset"), int) and bound["offset"] > 0:
+        shape["paged"] = True
+    if bound.get("group_by"):
+        shape["grouped"] = True
+    for name in _SHAPE_WORDS:
+        value = bound.get(name)
+        if isinstance(value, str) and value and re.fullmatch(r"[a-z_]{1,32}", value):
+            shape[name] = value
+    return {"args": shape} if shape else {}
+
+
+def _size(got: Any) -> int:
+    """응답의 크기(UTF-8 바이트) — 큰 답을 받아 헤매는지(통째 목록) 본다."""
+    try:
+        return len(json.dumps(got, ensure_ascii=False, default=str).encode("utf-8"))
+    except (TypeError, ValueError):
+        return 0
 
 
 def _write_trace(fn: Any, started: float, signal: dict[str, Any]) -> None:
@@ -212,6 +262,9 @@ def _write_trace(fn: Any, started: float, signal: dict[str, Any]) -> None:
         "ms": round((time.monotonic() - started) * 1000),
         **signal,
     }
+    kind = TOOL_WRITES.get(fn.__name__)
+    if kind in ("name", "id"):
+        line["writes"] = kind
     with (
         contextlib.suppress(OSError),
         open(str(_TRACE_PATH), "a", encoding="utf-8") as f,
@@ -247,7 +300,18 @@ def _named(fn: Any) -> Any:
     return inner
 
 
-def tool() -> Any:
+#: 쓰는 도구의 갈래(ADR 0114) — 등록 자리(`@tool(writes=…)`)가 정한다. `name` 은 대상 ·
+#: 참조를 **이름으로** 받아 해소 없이 부르면 짐작으로 쓰는 것(`object_create` ·
+#: `objects_import` …), `id` 는 앞서 읽은 id · slug 로 바꾸는 것, `none` 은 POST 로 묻지만
+#: 읽기만 하는 것(`rdf_query` · `objects_resolve_many`). 표시가 없으면 읽기다 — 쓰기
+#: 요청(`_post` · `_put` · `_patch` · `_delete`)에 닿는 도구는 표시를 빠뜨리면 시험이
+#: 떨어진다(HTTP 동사로 가르면 POST 읽기를 쓰기로 틀리게 센다). 자취 · `eval/score.py` 가
+#: 이 표시를 읽는다.
+WRITE_KINDS = ("name", "id", "none")
+TOOL_WRITES: dict[str, str] = {}
+
+
+def tool(writes: str | None = None) -> Any:
     """`@tool()` 과 같되 자취를 남긴다 — 등록과 측정을 한 자리에서 정한다.
 
     도구마다 따로 감싸면 새 도구를 넣은 사람이 그 한 줄을 잊고, 그러면 **그 도구만
@@ -256,9 +320,14 @@ def tool() -> Any:
     **화면 주소**(`_with_screen_urls`)도 — 새 도구의 답에 `link` 가 있으면 저절로 `url` 이
     붙는다. **도구 이름**(`_named`)도 — 새 도구가 백엔드를 부르면 저절로 그 이름이 실린다(ADR
     0078). **경로 지키기**(`_paths_guarded`)도 — 인자로 다른 엔드포인트를 부르려던 도구는
-    요청을 보내기 전에 보통 오류로 끝난다."""
+    요청을 보내기 전에 보통 오류로 끝난다. **쓰기 갈래**(`writes`)도 — 위 `TOOL_WRITES`."""
+
+    if writes is not None and writes not in WRITE_KINDS:
+        raise ValueError(f"writes 는 {WRITE_KINDS} 중 하나입니다: {writes!r}")
 
     def wrap(fn: Any) -> Any:
+        if writes is not None:
+            TOOL_WRITES[fn.__name__] = writes
         return mcp.tool()(_named(_traced(_with_screen_urls(_admin_only(_paths_guarded(fn))))))
 
     return wrap
@@ -980,6 +1049,7 @@ def _job_view(job: Any) -> Any:
 _GUIDE_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "guide", "GUIDE.md")
 _GUIDE_TOPICS = (
     "overview",
+    "answer",
     "modeling",
     "schema",
     "find",
@@ -1026,6 +1096,7 @@ async def get_guide(ctx: Context, topic: str | None = None) -> dict[str, Any]:
 
     `topic` 없이 부르면 **overview** — "하려는 일 → 어떤 도구" 표와 기본 습관.
     대개 이것만으로 충분하고, 세부가 필요하면 그때 주제를 지정한다:
+      - `answer` 답하기 — 수 · 목록 · 결론을 말하기 전 점검 차례 · 증거 상태 · 닫는 말 · 되묻기
       - `modeling` 무엇을 타입·속성·관계로 만드나 — 원천을 정제하기 전에
       - `schema` 정의 읽기·바꾸기(미리 보기 → 적용)
       - `find` 찾기·거르기·이력·참조·품질
@@ -1120,7 +1191,7 @@ async def platform_profile(ctx: Context) -> Any:
     return await _get(ctx, PROFILE_LIVE_PATH)
 
 
-@tool()
+@tool(writes="id")
 async def platform_profile_update(
     ctx: Context,
     summary: str | None = None,
@@ -1222,6 +1293,13 @@ async def search(
     `posts_total` 로 따로 온다 — 좁히지 않은 첫 쪽에만. 사람이 쓴 글이라 기록의 값처럼 옮기지
     않는다. 본문 · 댓글은 `board(post_id=)`, 나머지는 `board(q=)`.
 
+    **정의 · 지표 · 저장한 뷰**는 `definitions`(kind · slug · 그 타입 · 어디서 걸렸나
+    `matched` · 다른 이름 `alias` · 설명 한 줄, 꼭 맞는 것부터 열)와 `definitions_total` 로
+    따로 온다 — 좁히지 않은 첫 쪽에만. 「CS 건」 처럼 **현업 말이 정의 이름과 다를 때** 그
+    말이 무엇을 부르는지 여기서 본다(설명 첫 줄의 「다른 이름: …」 으로 걸린다) — 스키마
+    전부를 읽고 짐작하지 않는다. 지표면 `metric_values`, 타입 · 칸이면 그 이름으로
+    `objects_list` · `objects_summary`.
+
     **어디를 빼고 찾기** — 「스마트폰 군만 빼고」: `exclude_types` 에 타입 · 인터페이스(구현
     타입 전부) slug, `exclude_groups` 에 메뉴 묶음 slug(`ontology_schema` 의 `groups`). 수 ·
     줄 · 부서 · 계정 · 뜻이 가까운 것에서 함께 빠지고, 답의 `excluded` 가 무엇을 뺐는지 말한다.
@@ -1250,11 +1328,13 @@ async def ontology_schema(ctx: Context) -> Any:
     부르기 전에 이것부터 읽는다.** 인터페이스는 여러 타입이 따르는 공통 모양이다 —
     타입의 `interface_slugs` 가 구현이고, 속성의 `interface_slug` 가 붙어 있으면 공통
     속성이다. 관계 종류의 `lineage_source`(`src` · `dst` 면 **계보 관계** — 그 끝이 원천)와
-    타입의 `revision_key`(개정 칸)가 `object_lineage` 를 부를 자리인지 말한다(ADR 0041)."""
+    타입의 `revision_key`(개정 칸)가 `object_lineage` 를 부를 자리인지 말한다(ADR 0041).
+    설명(칸은 `help`)의 **첫 줄이 「다른 이름: A · B」** 면 그 정의를 부르는 현업 말 · 약어다 —
+    사람이 그 말로 물으면 이 정의다(`search` 의 `definitions` 가 그 줄로도 찾는다)."""
     return await _get(ctx, "/api/ontology/schema")
 
 
-@tool()
+@tool(writes="id")
 async def ontology_import(
     ctx: Context,
     schema: dict[str, Any],
@@ -1337,7 +1417,7 @@ async def ontology_import(
     return got
 
 
-@tool()
+@tool(writes="id")
 async def ontology_propose(
     ctx: Context,
     schema: dict[str, Any],
@@ -1388,7 +1468,7 @@ async def ontology_proposals(
     )
 
 
-@tool()
+@tool(writes="none")
 async def table_infer(ctx: Context, rows: list[dict[str, Any]]) -> Any:
     """**표(행 목록)에서 기록 타입의 정의를 제안받는다** — 열마다 역할 · 종류, 그리고 **어느
     있는 타입을 가리키나**(참조 후보). 아무것도 안 바꾼다. 시스템 관리자만 된다.
@@ -1415,7 +1495,7 @@ async def table_infer(ctx: Context, rows: list[dict[str, Any]]) -> Any:
     return got
 
 
-@tool()
+@tool(writes="none")
 async def table_build(
     ctx: Context,
     slug: str,
@@ -1464,7 +1544,7 @@ _DELETE_PATHS = {
 }
 
 
-@tool()
+@tool(writes="id")
 async def ontology_delete(
     ctx: Context,
     kind: str,
@@ -1549,7 +1629,7 @@ def _property_owner(owner: str) -> str | None:
     return {"type": "types", "interface": "interfaces"}.get(owner)
 
 
-@tool()
+@tool(writes="id")
 async def ontology_retype(
     ctx: Context,
     slug: str,
@@ -1621,7 +1701,7 @@ async def ontology_retype(
     return got
 
 
-@tool()
+@tool(writes="id")
 async def ontology_rename(
     ctx: Context,
     kind: str,
@@ -1683,7 +1763,7 @@ async def ontology_rename(
     return got
 
 
-@tool()
+@tool(writes="id")
 async def ontology_move(
     ctx: Context,
     slug: str,
@@ -1728,7 +1808,7 @@ async def ontology_move(
     return got
 
 
-@tool()
+@tool(writes="id")
 async def ontology_rename_option(
     ctx: Context,
     slug: str,
@@ -1752,7 +1832,7 @@ async def ontology_rename_option(
     )
 
 
-@tool()
+@tool(writes="id")
 async def ontology_promote(
     ctx: Context,
     slug: str,
@@ -1782,7 +1862,7 @@ async def ontology_promote(
     )
 
 
-@tool()
+@tool(writes="id")
 async def ontology_restore(
     ctx: Context,
     snapshot_id: str | None = None,
@@ -2059,7 +2139,7 @@ async def object_resolve(ctx: Context, type_slug: str, name: str) -> Any:
     return await _get(ctx, f"/api/objects/{_seg(type_slug)}/resolve", params=[("name", name)])
 
 
-@tool()
+@tool(writes="none")
 async def objects_resolve_many(
     ctx: Context, type_slug: str, names: list[str], near: bool = False
 ) -> Any:
@@ -2100,7 +2180,7 @@ async def aliases_pending(ctx: Context, type_slug: str, limit: int = 100) -> Any
     )
 
 
-@tool()
+@tool(writes="id")
 async def aliases_review(
     ctx: Context, type_slug: str, alias_ids: list[str], action: str = "approve"
 ) -> Any:
@@ -2142,7 +2222,7 @@ async def alias_candidates(
     return await _get(ctx, "/api/objects/alias-candidates", params=params)
 
 
-@tool()
+@tool(writes="id")
 async def alias_candidate_apply(
     ctx: Context,
     candidate_id: str,
@@ -2265,7 +2345,7 @@ async def review_list(
     return await _get(ctx, "/api/review/items", params=params)
 
 
-@tool()
+@tool(writes="id")
 async def review_decide(
     ctx: Context,
     decisions: list[dict[str, Any]] | None = None,
@@ -2460,7 +2540,7 @@ async def objects_summary(
     return await _get(ctx, f"/api/objects/{_seg(type_slug)}/summary", params=params)
 
 
-@tool()
+@tool(writes="none")
 async def objects_census(
     ctx: Context,
     type_slug: str,
@@ -2584,7 +2664,7 @@ async def object_fields(ctx: Context, type_slug: str) -> Any:
     return await _get(ctx, f"/api/objects/{_seg(type_slug)}/fields")
 
 
-@tool()
+@tool(writes="none")
 async def objects_similar(
     ctx: Context,
     type_slug: str,
@@ -2807,7 +2887,7 @@ async def object_lineage(
     return _trim_lineage(found, limit)
 
 
-@tool()
+@tool(writes="id")
 async def lineage_repin(
     ctx: Context,
     type_slug: str,
@@ -3117,7 +3197,7 @@ async def graph_metrics(
     return {"error": f"모르는 action: {action} — status · top · object · clusters · cluster"}
 
 
-@tool()
+@tool(writes="none")
 async def graph_query(
     ctx: Context,
     action: str = "status",
@@ -3159,7 +3239,7 @@ async def graph_query(
     return {"error": f"모르는 action: {action} — status · schema · query"}
 
 
-@tool()
+@tool(writes="id")
 async def bulk_edit(
     ctx: Context,
     type_slug: str,
@@ -3182,7 +3262,7 @@ async def bulk_edit(
     )
 
 
-@tool()
+@tool(writes="id")
 async def bulk_edit_undo(
     ctx: Context, type_slug: str, batch_id: str, apply: bool = False
 ) -> Any:
@@ -3271,7 +3351,7 @@ async def notifications(ctx: Context, unread_only: bool = True) -> Any:
     return await _get(ctx, "/api/notifications", params=params)
 
 
-@tool()
+@tool(writes="name")
 async def object_create(
     ctx: Context,
     type_slug: str,
@@ -3309,7 +3389,7 @@ async def object_create(
     )
 
 
-@tool()
+@tool(writes="id")
 async def object_update(
     ctx: Context,
     type_slug: str,
@@ -3392,7 +3472,7 @@ async def document_read(
     return await _get(ctx, base, {"body": "false"} if not body else None)
 
 
-@tool()
+@tool(writes="id")
 async def document_write(
     ctx: Context,
     type_slug: str,
@@ -3439,7 +3519,7 @@ async def document_revisions(ctx: Context, type_slug: str, object_id: str, key: 
     )
 
 
-@tool()
+@tool(writes="id")
 async def objects_delete(
     ctx: Context,
     type_slug: str,
@@ -3477,7 +3557,7 @@ async def objects_delete(
     return got
 
 
-@tool()
+@tool(writes="id")
 async def object_restore(ctx: Context, type_slug: str, object_id: str, entry_id: str) -> Any:
     """객체를 **이력의 그 시점 값으로 되돌린다**(`entry_id` 는 `object_history` 의 값 기록).
 
@@ -3491,7 +3571,7 @@ async def object_restore(ctx: Context, type_slug: str, object_id: str, entry_id:
     )
 
 
-@tool()
+@tool(writes="id")
 async def object_merge(
     ctx: Context, type_slug: str, object_id: str, into: str, apply: bool = False
 ) -> Any:
@@ -3645,7 +3725,7 @@ def _object_url(base: str, row: Any, type_slug: str | None = None) -> None:
         row["url"] = f"{base}/o/{quote(str(slug), safe='')}/{quote(str(object_id), safe='')}"
 
 
-@tool()
+@tool(writes="id")
 async def attachment_upload_prepare(
     ctx: Context,
     type_slug: str,
@@ -3770,7 +3850,7 @@ async def attachment_upload_prepare(
     }
 
 
-@tool()
+@tool(writes="id")
 async def attachment_remove(ctx: Context, attachment_id: str) -> Any:
     """붙은 첨부를 뗀다 — id 는 `object_get` 의 `attachments[].id`(자주검증은 칸의 사진 id).
 
@@ -3797,7 +3877,7 @@ def _brief(detail: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-@tool()
+@tool(writes="name")
 async def objects_import(
     ctx: Context,
     type_slug: str,
@@ -3851,7 +3931,7 @@ async def objects_import(
     return await _wait_job(ctx, job, JOB_WAIT_MAX)
 
 
-@tool()
+@tool(writes="name")
 async def bundle_import(ctx: Context, bundle: dict[str, Any]) -> Any:
     """**정의 · 객체 · 관계를 한 묶음으로** — 정제 도구(`pipeline/`)가 만든 결과물.
 
@@ -3906,7 +3986,7 @@ async def bundle_runs(ctx: Context, limit: int = 20) -> Any:
     return await _get(ctx, "/api/bundles/runs", {"limit": limit})
 
 
-@tool()
+@tool(writes="id")
 async def bundle_undo(ctx: Context, run_id: str, apply: bool = False) -> Any:
     """넣은 판 하나를 **통째로 되돌린다** — 백필이 틀렸을 때의 길.
 
@@ -3927,7 +4007,7 @@ async def bundle_undo(ctx: Context, run_id: str, apply: bool = False) -> Any:
     return await _wait_job(ctx, job, JOB_WAIT_MAX)
 
 
-@tool()
+@tool(writes="id")
 async def relation_add(
     ctx: Context,
     type_slug: str,
@@ -3977,7 +4057,7 @@ async def relation_add(
     )
 
 
-@tool()
+@tool(writes="name")
 async def relation_propose(
     ctx: Context,
     rows: list[dict[str, Any]],
@@ -4073,7 +4153,7 @@ async def relation_proposals(
     return await _get(ctx, "/api/objects/relation-proposals", params)
 
 
-@tool()
+@tool(writes="id")
 async def relation_proposal_decide(
     ctx: Context,
     proposal_id: str,
@@ -4108,7 +4188,7 @@ async def relation_proposal_decide(
     )
 
 
-@tool()
+@tool(writes="id")
 async def relation_update(
     ctx: Context,
     type_slug: str,
@@ -4143,7 +4223,7 @@ async def relation_update(
     )
 
 
-@tool()
+@tool(writes="id")
 async def relation_remove(
     ctx: Context, type_slug: str, object_id: str, relation_id: str
 ) -> Any:
@@ -4156,7 +4236,7 @@ async def relation_remove(
     )
 
 
-@tool()
+@tool(writes="name")
 async def relations_import(
     ctx: Context,
     type_slug: str,
@@ -4221,7 +4301,7 @@ async def job_status(
     return await _wait_job(ctx, job, float(wait_seconds), wanted)
 
 
-@tool()
+@tool(writes="id")
 async def job_apply(
     ctx: Context,
     job_id: str | None = None,
@@ -4275,7 +4355,7 @@ async def jobs_list(
     return listed
 
 
-@tool()
+@tool(writes="id")
 async def job_cancel(
     ctx: Context, job_id: str | None = None, job_ids: list[str] | None = None
 ) -> Any:
@@ -4291,7 +4371,7 @@ async def job_cancel(
     return _job_view(job)
 
 
-@tool()
+@tool(writes="id")
 async def filestore_gc(ctx: Context, wait_seconds: int = 20) -> Any:
     """첨부 저장소의 **고아 파일**(아무 첨부도 안 가리키는 파일 · 끊긴 업로드의 찌꺼기)을 센다
     — **계획만**: 지울 파일 수 · 크기 · 예시. 사람이 보고 판단한 뒤 `job_apply(job_id)` 로
@@ -4304,7 +4384,7 @@ async def filestore_gc(ctx: Context, wait_seconds: int = 20) -> Any:
 # --------------------------------------------------------------------------- #
 # 데이터 소스 — 바깥 시스템(OData)에서 읽어 채우기. 정의는 화면에서, 돌리는 것은 여기서도.
 # --------------------------------------------------------------------------- #
-@tool()
+@tool(writes="none")
 async def datasources_list(
     ctx: Context, slug: str | None = None, suggest: bool = False, boards: bool = False
 ) -> Any:
@@ -4349,7 +4429,7 @@ async def datasource_runs(ctx: Context, slug: str) -> Any:
     return await _get(ctx, f"/api/datasources/{_seg(slug)}/runs")
 
 
-@tool()
+@tool(writes="none")
 async def datasource_preview(ctx: Context, slug: str, limit: int = 5) -> Any:
     """바깥 표의 **앞 몇 행을 그대로 + 칸 대응한 뒤로** — 대응이 맞는지 볼 때. 아무것도 안
     바꾼다. `mapping_error` 가 있으면 대응이 틀린 것이다 — 고치는 것은 화면에서. 시스템
@@ -4362,7 +4442,7 @@ async def datasource_preview(ctx: Context, slug: str, limit: int = 5) -> Any:
     )
 
 
-@tool()
+@tool(writes="id")
 async def datasource_sync(ctx: Context, slug: str, apply: bool = False) -> Any:
     """데이터 소스를 **동기화**한다 — 바깥 표를 읽어 그 타입의 객체로.
 
@@ -4418,7 +4498,7 @@ async def rdf_schema(ctx: Context) -> str:
         return response.text
 
 
-@tool()
+@tool(writes="none")
 async def rdf_query(
     ctx: Context,
     query: str,
@@ -4504,7 +4584,7 @@ async def extensions_schema(ctx: Context) -> Any:
     return await _get(ctx, "/api/server/extension-api")
 
 
-@tool()
+@tool(writes="id")
 async def extension_call(
     ctx: Context,
     extension: str,
@@ -4975,7 +5055,7 @@ async def insights(
 _INSIGHT_ACTIONS = ("dismiss", "restore", "scan", "mute", "unmute", "watch", "unwatch")
 
 
-@tool()
+@tool(writes="id")
 async def insight_manage(
     ctx: Context,
     action: str,
@@ -5036,7 +5116,7 @@ async def call_examples(ctx: Context, question: str = "", limit: int = 3) -> Any
     return await _get(ctx, "/api/call-examples", params=params)
 
 
-@tool()
+@tool(writes="id")
 async def call_example_save(
     ctx: Context,
     question: str,
@@ -5077,7 +5157,7 @@ async def call_example_save(
     )
 
 
-@tool()
+@tool(writes="none")
 async def metric_alerts(
     ctx: Context,
     slug: str | None = None,
@@ -5138,7 +5218,7 @@ async def metric_alerts(
     return {"alerts": alerts, "events": events}
 
 
-@tool()
+@tool(writes="id")
 async def metric_define(
     ctx: Context,
     slug: str,
@@ -5243,7 +5323,7 @@ async def metric_define(
     return {"metric": saved["metric"], "job": job, "updated": exists}
 
 
-@tool()
+@tool(writes="id")
 async def metric_recompute(ctx: Context, slug: str, wait_seconds: float = 20.0) -> Any:
     """지표를 **지금 전부 다시** 센다 — 화면의 「다시 세기」 와 같다. **시스템 관리자만.**
 
@@ -5266,7 +5346,7 @@ async def metric_runs(ctx: Context, slug: str) -> Any:
     return await _get(ctx, f"/api/metrics/{_seg(slug)}/runs")
 
 
-@tool()
+@tool(writes="id")
 async def metric_home(
     ctx: Context,
     slug: str,
@@ -5358,7 +5438,7 @@ def _pick(rows: Any, key: str, value: str) -> Any:
     }
 
 
-@tool()
+@tool(writes="id")
 async def metric_alert_save(
     ctx: Context,
     slug: str,
@@ -5441,7 +5521,7 @@ _CONFIG_ARGS = {
 }
 
 
-@tool()
+@tool(writes="id")
 async def config_delete(
     ctx: Context,
     kind: str,
@@ -5509,7 +5589,7 @@ async def config_delete(
     )
 
 
-@tool()
+@tool(writes="id")
 async def datasource_save(
     ctx: Context,
     slug: str | None = None,
@@ -5625,7 +5705,7 @@ async def views(ctx: Context, type_slug: str) -> Any:
     return await _get(ctx, f"/api/objects/{_seg(type_slug)}/views")
 
 
-@tool()
+@tool(writes="id")
 async def view_save(
     ctx: Context,
     type_slug: str,
@@ -5686,7 +5766,7 @@ async def view_save(
     return await _patch(ctx, f"/api/objects/{_seg(type_slug)}/views/{_seg(view_id)}", body)
 
 
-@tool()
+@tool(writes="id")
 async def object_watch(
     ctx: Context,
     type_slug: str | None = None,
@@ -5712,7 +5792,7 @@ async def object_watch(
     )
 
 
-@tool()
+@tool(writes="id")
 async def object_years(
     ctx: Context,
     type_slug: str,
@@ -5812,7 +5892,7 @@ async def review_history(
     }
 
 
-@tool()
+@tool(writes="id")
 async def review_undo(ctx: Context, batch_id: str | None = None, apply: bool = False) -> Any:
     """검토함에서 **한 번에 적용한 묶음을 되돌린다** — 종류마다 원래 기능의 되돌리기로(붙인
     별칭은 떼고, 합친 것은 …). `batch_id` 를 비우면 **되돌릴 수 있는 묶음 목록**(최근 것부터 —
@@ -5885,7 +5965,7 @@ async def server_status(
     }
 
 
-@tool()
+@tool(writes="id")
 async def jobs_purge(ctx: Context, apply: bool = False) -> Any:
     """**기한 지난 작업 파일과 끝난 작업 기록**을 지운다 — 워커도 한 시간마다 하는 정리를
     지금. 시스템 관리자만. 지운 기록은 `jobs_list` 에서 사라지고 그 파일은 내려받을 수 없다.
@@ -5909,7 +5989,7 @@ _EXPORTS = {
 }
 
 
-@tool()
+@tool(writes="none")
 async def export_start(
     ctx: Context,
     type_slug: str,
@@ -6094,7 +6174,7 @@ async def slide_templates(ctx: Context) -> Any:
     return [_template_brief(one) for one in rows]
 
 
-@tool()
+@tool(writes="id")
 async def slide_template_save(
     ctx: Context,
     template: dict[str, Any],
@@ -6221,7 +6301,7 @@ async def slide_get(ctx: Context, slide_id: str, compact: bool = True) -> Any:
     return _slide_brief(got) if compact else got
 
 
-@tool()
+@tool(writes="id")
 async def slide_create(
     ctx: Context, template_id: str, subject_id: str, title: str | None = None
 ) -> Any:
@@ -6248,7 +6328,7 @@ async def slide_candidates(ctx: Context, slide_id: str, area_key: str, q: str = 
     )
 
 
-@tool()
+@tool(writes="id")
 async def slide_update(
     ctx: Context,
     slide_id: str,

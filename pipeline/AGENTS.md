@@ -21,16 +21,20 @@
 | --- | --- | --- |
 | 0 작업 폴더 | `work_list` · `work_init` | **어느 플랫폼에 넣을지**(`work_list` 의 `platforms` 가 둘 이상이면 — 짐작하지 않는다) · 원천을 `00-원천/` 에 넣어 달라고(엑셀은 `.xlsx` 그대로 — 시트마다 CSV 로 바꾸지 않는다. 옛 `.xls` 만 `.xlsx` 로 저장) |
 | 1 조사 | `source_profile`(고를 값을 적을 땐 `show_values`, 코어에 붙나는 `match`, 엑셀의 다른 시트는 `sheet`) · `source_head` | 결과를 요약해 보인다. 애매한 것은 묻는다. **정의 초안**(`01-조사/<이름>.draft.json`)도 함께 나온다 |
-| 2 정의 초안 | **이미 있는 타입에 넣는 것이면 새 정의를 만들지 않는다** — 판단표에 「새 정의 없음 · 어느 타입에」 를 적어 보이고, 확정을 받으면 `decision_record(confirms_ontology=true)`(정의 파일 없이 = 「새 정의 없음」 확정). 새 타입이 필요하면 `pipeline_guide("modeling")` · `platform_schema(work)`(그 작업의 플랫폼 정의 — 서버 MCP 없이) · `work_write` 로 `02-정의/ontology.json` 과 `02-정의/판단표.md` — **조사의 정의 초안에서 시작한다**: 식별자 · 숫자와 단위 · 날짜 · 고를 값은 계산한 것이라 그대로 두고(근거 `_why` 를 판단표에), `col_<n>` 키 · slug · 이름은 사람과 정한다. `_bridge`(잇는 표 후보)면 타입이 아니라 관계 + 선의 칸으로 넣을지 묻는다 | **판단표를 보이고 확정받는다** → `decision_record(confirms_ontology=true)` |
+| 2 정의 초안 | **이미 있는 타입에 넣는 것이면 새 정의를 만들지 않는다** — 판단표에 「새 정의 없음 · 어느 타입에」 를 적어 보이고, 확정을 받으면 `decision_record(confirms_ontology=true)`(정의 파일 없이 = 「새 정의 없음」 확정). 새 타입이 필요하면 `pipeline_guide("modeling")` · `platform_schema(work)`(그 작업의 플랫폼 정의 — 서버 MCP 없이) · `work_write` 로 `02-정의/ontology.json` 과 `02-정의/판단표.md` — **조사의 정의 초안에서 시작한다**: 식별자 · 숫자와 단위 · 날짜 · 고를 값은 계산한 것이라 그대로 두고(근거 `_why` 를 판단표에), `col_<n>` 키 · slug · 이름은 사람과 정한다 — 현업이 부르는 다른 말 · 약어는 그 정의의 설명(칸은 `help`) 첫 줄에 `다른 이름: A · B` 로 적는다(통합 검색이 그 줄로 정의를 찾는다). `_bridge`(잇는 표 후보)면 타입이 아니라 관계 + 선의 칸으로 넣을지 묻는다 | **판단표를 보이고 확정받는다** → `decision_record(confirms_ontology=true)` |
 | 3 대응 | `pipeline_guide("table")` · `work_write` 로 `03-대응/<원천 이름>.table.json` | — |
 | 4 변환 | `table_convert` → 보고서를 읽고 대응을 고쳐 다시 | **미해결은 사람에게 묻고** `decision_record` |
 | 4′ 문서 추출 | `run_init` · `work_write` 로 `runs/<실행>/objects/…` · `relations/…` — 문서 본문(마크다운)은 `runs/<실행>/documents/*.md` 에 쓰고 행의 `_documents` 로 붙인다 | 확신 없는 것은 `unresolved.json` 으로 |
 | 5 검증 · 미리 보기 · 적용 | `run_validate` → `run_preview` → (사람이 「좋다」) `run_apply` | **어느 플랫폼에 미리 봤는지부터 요약을 보이고 묻는다. 사람이 「좋다 · 적용해」 라고 한 뒤에만 `run_apply(work, run)`** — 미리 본 그 계획을 넣는다. 화면에서 하겠다면 `apply_on_screen`(그 플랫폼 화면 「작업」 에서 「적용」), 명령 창이면 `apply_command`. 이미 적용한 실행은 다시 미리 보지 않는다(새 실행으로). 쓰지 않을 실행은 `run_close(reason=)` |
 | 허브에서 받기(쌍둥이) | `hub_pull(work, group="plm")` → `run_validate` → `run_preview` → `run_apply` | 적용은 사람이 「좋다」 한 뒤에. 받은 타입은 받는 플랫폼에서 **허브 관리**가 되어 거기서는 못 고친다 — 정의 · 값이 틀렸으면 허브 쪽 작업에서 고친다 |
+| 추출 견주기(지시문 · 모델을 바꾼 뒤) | `run_compare(work, gold, run)` — `gold` 는 사람이 줄마다 확정한 **정답 실행**(대개 그룹 작업 폴더의 `<작업>/runs/<이름>`), `run` 은 같은 원천에서 새로 뽑은 실행 | `summary` 를 그대로 보인다(빠진 · 더 생긴 행 · 틀린 칸 · 틀린 연결 · 확신도 구간별 정답률). 표본을 다시 뽑은 까닭이 지시문 · 모델을 바꾼 것이면 `record=true` 로 결정기록에 한 줄. 정답 실행은 고치지 않는다 |
 | Word → 문서 속성(본문) | `docx_extract` → 초안 다듬기 → **`document_push`**(초안 · 그림을 파일 그대로, 여러 건이면 `manifest`) → 계획을 사람에게 보이고 **「좋다」 하면 `document_apply`**(적용 + 대조) — `pipeline_guide("docx")` | **본문을 `document_write` 의 인자로 옮겨 적지 않는다** · 사람의 말 없이 `document_apply` 를 부르지 않는다 · 못 옮긴 그림(차트 · SmartArt · 바꾸지 못한 EMF)을 알린다 |
 
 - **통계를 스스로 세지 않는다.** `source_profile` 결과를 인용한다 — 수천 행을 AI 가 읽어 센 수는
   틀려도 알 길이 없다.
+- **날짜는 조사의 「7. 날짜」 를 따른다** — 표기(`YYYY.MM.DD` · `YYYYMMDD` · 연월 …)와 섞임 · 해가
+  1900~2099 밖인 행을 센 것이다. `사람에게:` 줄(8자리 · 6자리 숫자가 날짜인지, `03/05/2024` 의 일/월
+  차례, 두 자리 해)은 짐작하지 말고 묻고, 답을 `decision_record` 에 남긴다.
 - **사람이 정한 것은 전부 `decision_record` 에.** 다음 대화의 AI 가 같은 질문을 다시 하지 않게.
 - **미해결을 지우거나 실행 폴더를 손봐 넘기지 않는다.** 정의 · 대응을 고쳐 **새로 변환**한다.
 - 확정한 뒤 정의를 고쳤으면 **다시 확정받는다**(`work_status` 가 알려 준다).
@@ -355,9 +359,10 @@ python sp_pipeline.py validate runs/2026-09-13-plm-models      # 그 뒤는 여�
   `collect` · `join` 이 없으면 값이 갈리는 것은 **미해결**이다 — 어느 쪽이 맞는지 도구가
   모르기 때문이다. 갈려도 되는 칸은 그 둘로 적어 둔다.
 
-  `column` 에 붙는 것: `upper`(대문자로) · `blank`(빈 칸으로 볼 값들) · `date`(`YYYY-MM-DD` ·
-  `.` · `/` → ISO, 아니면 비우고 보고서에) · `map`(값 → 값. `<date>` 는 날짜 모양, `<blank>` 는 빈 칸.
-  대응에 없는 값은 비우고 보고서에).
+  `column` 에 붙는 것: `upper`(대문자로) · `blank`(빈 칸으로 볼 값들) · `date`(플랫폼이 받는 날짜 모양 —
+  `2024-03-05` · `2024.3.5` · `2024/03/05` · `20240305` · `2024년 3월 5일` · 연월 `2026-09`(그 달 1일) → ISO,
+  아니면 비우고 보고서에. `03/05/2024` · `24.03.05` 는 플랫폼도 받지 않는다) · `map`(값 → 값.
+  `<date>` 는 날짜 모양, `<blank>` 는 빈 칸. 대응에 없는 값은 비우고 보고서에).
 - `key` 가 빈 행은 그 타입에서 건너뛴다(보고서에 건수). `label` 을 안 적으면 `key` 와 같다.
 - **참조 대조** — 코어(허브에서 받은 PLM 기준정보)를 가리키는 칸은 `column` 에 `match` 를 붙인다:
   `{"column": "모델명", "match": {"keys": "plm_model", "prefix": true, "on_missing": "blank"}}`.
@@ -462,6 +467,7 @@ python sp_pipeline.py validate runs/2026-09-13-plm-models      # 그 뒤는 여�
 | `_source` | `{"file", "sheet", "row"}` | `{"file", "page" \| "slide", "quote"}` — quote 는 원문 한두 문장 |
 | `_confidence` | 대개 1 | 원문 그대로 0.9+ · 표 · 그림 0.7~0.9 · **0.7 미만은 넣지 않고 unresolved** |
 | 옮기는 것 | 대응표에 있는 열 | 여러 문서에 걸쳐 묻는 것(과제번호 · 설비 · 기관 · 기술 분야)만. 나머지는 문서 description 에 요약 |
+| 잘 뽑았나 | 규칙이 옮기므로 대응을 고친다 | **정답 실행과 견준다**(`run_compare` · `sp_pipeline.py compare`, ADR 0114) — 표본 문서 3~5편을 사람이 줄마다 확정해 정답 실행으로 두고, 지시문 · 모델을 바꿀 때마다 같은 표본을 다시 뽑아 견준다. 확신도 구간별 정답률이 규약의 구간(0.9+ · 0.7~0.9)과 어긋나면 그 구간을 믿지 않는다 |
 
 <!--@ docx -->
 ## Word 문서를 문서 속성으로 — `docx_extract`

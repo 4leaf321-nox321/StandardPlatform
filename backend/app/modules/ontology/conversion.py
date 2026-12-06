@@ -76,6 +76,10 @@ _MONTH_KO = re.compile(r"^(\d{4})\s*년\s*(\d{1,2})\s*월$")
 _MONTH_COMPACT = re.compile(r"^(\d{4})(\d{2})$")
 #: 여섯 자리를 「연월」 로 읽을 해의 범위 — 연월일 여섯 자리(`240305`)를 2403년으로 읽지 않게.
 _MONTH_YEARS = range(1900, 2200)
+#: 날짜를 **알아볼** 때(표 추론 · 정제 키트의 조사) 그럴듯한 해 — 변환은 이 밖의 해도 받는다.
+#: 8자리 코드(`12340501`)를 1234년으로 알아보지 않게. 같은 값을 키트 `sp_table.PLAUSIBLE_YEARS`
+#: 가 쓴다.
+PLAUSIBLE_YEARS = range(1900, 2100)
 _TIME = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$")
 
 
@@ -195,6 +199,40 @@ def parse_date(text: str) -> tuple[str, bool]:
         raise Unconvertible("날짜가 아닙니다")
     dropped = (moment.hour, moment.minute, moment.second, moment.microsecond) != (0, 0, 0, 0)
     return moment.date().isoformat(), dropped
+
+
+def date_notation(text: str) -> tuple[str, str] | None:
+    """날짜 **하나만** 적힌 값 → (ISO 날짜, 표기 이름). 시각이 붙었거나 날짜가 아니면 None.
+
+    표기 이름은 사람이 읽는 것이다 — 「YYYY.MM.DD」 · 「YYYYMMDD」 · 「YYYY년 M월 D일」 ·
+    「YYYY-MM(연월)」. 정제 키트(`pipeline/sp_table.py` 의 같은 이름)가 **같은 규칙**을
+    따로 갖고(키트는 플랫폼 코드를 못 가져간다), 값 → ISO · 표기 표
+    (`pipeline/tests/date_cases.json`)를 양쪽 시험이 함께 읽는다 — 한쪽만 고치면 키트가
+    「날짜 아님」 이라 보고한 값을 플랫폼이 받는다.
+    """
+    value = text.strip()
+    found = _DATE_SEP.match(value)
+    if found:
+        name = f"YYYY{found.group(2)}MM{found.group(2)}DD"
+    elif _DATE_KO.match(value):
+        name = "YYYY년 M월 D일"
+    elif _DATE_COMPACT.match(value):
+        name = "YYYYMMDD"
+    else:
+        month = _MONTH_SEP.match(value)
+        if month:
+            name = f"YYYY{month.group(2)}MM(연월)"
+        elif _MONTH_KO.match(value):
+            name = "YYYY년 M월(연월)"
+        elif _MONTH_COMPACT.match(value):
+            name = "YYYYMM(연월)"
+        else:
+            return None
+    try:
+        day = _date_of(value)
+    except Unconvertible:
+        return None
+    return (day.isoformat(), name) if day is not None else None
 
 
 def _moment_of(text: str) -> datetime | None:

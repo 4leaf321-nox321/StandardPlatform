@@ -1,5 +1,6 @@
 /** 전역 검색 API — 한 경로뿐이다. 좁히는 것도 같은 경로가 한다. */
 
+import type { SavedViewQuery } from '@/modules/objects/api'
 import { api } from '@/shared/api/client'
 
 export interface SearchTypeCount {
@@ -60,6 +61,28 @@ export interface SearchPost {
   snippet: string
 }
 
+/**
+ * 정의 · 지표 · 저장한 뷰 하나(ADR 0114) — 현업 말로 「무엇을 부르는 이름인가」 를 찾는다. 설명 첫
+ * 줄의 「다른 이름: A · B」 로도 걸린다.
+ */
+export interface SearchDefinition {
+  kind: 'type' | 'property' | 'relation' | 'metric' | 'view'
+  /** 타입 · 관계 종류 · 지표의 slug, 칸의 키, 뷰의 id. */
+  slug: string
+  label: string
+  /** 칸 · 뷰가 속한 타입, 지표의 원천 타입(타입이면 자기). 관계 종류는 빈 글자. */
+  type_slug: string
+  type_label: string
+  /** 어디서 걸렸나 — 이름 · slug · 다른 이름 · 설명에만. */
+  matched: 'label' | 'slug' | 'alias' | 'description'
+  /** 다른 이름으로 걸렸으면 그 이름. */
+  alias: string
+  /** 설명의 첫 줄 — 무엇인지 한 줄. */
+  description: string
+  /** 저장한 뷰면 그 조건 — 그 조건으로 목록을 연다. */
+  view_query?: SavedViewQuery | null
+}
+
 export interface SearchExcluded {
   slug: string
   label: string
@@ -88,6 +111,10 @@ export interface SearchResult {
   posts?: SearchPost[]
   /** 그 말이 든 글 전부의 수 — 다섯보다 많으면 「게시판에서 모두 보기」. */
   posts_total?: number
+  /** 그 말이 든 정의 · 지표 · 저장한 뷰, 꼭 맞는 것부터 열 — 좁히지 않은 첫 쪽에만. */
+  definitions?: SearchDefinition[]
+  /** 그 말이 든 정의 · 지표 · 뷰 전부의 수. */
+  definitions_total?: number
   /** 뺀 타입 · 묶음 — 수 · 줄 · 부서 · 계정 · 뜻이 가까운 것에서 함께 빠졌다. */
   excluded?: SearchExcluded[]
   /** 뜻이 가까운 것 — `meaning` 으로 물은 첫 쪽에만, 글자로 찾은 줄은 뺀다. */

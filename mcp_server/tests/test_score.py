@@ -42,6 +42,54 @@ def test_후보가_여럿인데_그대로_쓰면_잡힌다() -> None:
     assert scoring.score(blind)["blind_write"] == 1
 
 
+def test_쓰기_갈래는_서버의_표시를_따른다() -> None:
+    """손으로 적은 목록에 없던 쓰기(`relation_propose`)도 잡고, id 로 바꾸는 쓰기
+    (`object_update`)는 「짐작으로 쓴 것」 으로 세지 않는다(ADR 0114)."""
+    assert scoring.write_tools()["relation_propose"] == "name"
+    assert scoring.write_tools()["object_update"] == "id"
+    assert "rdf_query" not in scoring.write_tools(), "POST 로 묻는 읽기는 쓰기가 아니다"
+
+    assert (
+        scoring.score(_rows((0.0, "relation_propose", {"outcome": "ok"})))["blind_write"] == 1
+    )
+    assert scoring.score(_rows((0.0, "object_update", {"outcome": "ok"})))["blind_write"] == 0
+    # 자취에 적힌 갈래가 먼저다 — 서버를 고친 뒤의 자취를 옛 서버 코드로 읽지 않는다.
+    marked = _rows((0.0, "새_도구", {"outcome": "ok", "writes": "name"}))
+    assert scoring.score(marked)["blind_write"] == 1
+    # 여럿을 한 번에 해소해도 해소다. 후보가 여럿인데 곧바로 id 로 써도 잡는다.
+    many = _rows(
+        (0.0, "objects_resolve_many", {"outcome": "ok"}),
+        (1.0, "objects_import", {"outcome": "ok"}),
+    )
+    assert scoring.score(many)["blind_write"] == 0
+    rushed = _rows(
+        (0.0, "object_resolve", {"outcome": "ok", "match": "candidates"}),
+        (1.0, "object_update", {"outcome": "ok"}),
+    )
+    assert scoring.score(rushed)["unresolved_write"] == 1
+
+
+def test_미리_보기_없는_적용과_쪽_넘기기와_답하기_안내를_센다() -> None:
+    rows = _rows(
+        (0.0, "get_guide", {"outcome": "ok", "args": {"topic": "answer"}}),
+        (1.0, "bulk_edit", {"outcome": "ok", "args": {"apply": False}}),
+        (2.0, "bulk_edit", {"outcome": "ok", "args": {"apply": True}}),
+        (3.0, "ontology_import", {"outcome": "ok", "args": {"apply": True}}),
+        (
+            4.0,
+            "objects_list",
+            {"outcome": "ok", "total": 9, "args": {"paged": True}, "bytes": 900},
+        ),
+        (900.0, "objects_list", {"outcome": "ok", "total": 9, "bytes": 100}),
+    )
+    got = scoring.score(rows)
+    assert got["apply_unpreviewed"] == 1, "bulk_edit 는 미리 봤고 ontology_import 는 안 봤다"
+    assert got["paged_lists"] == round(1 / 6, 2)
+    assert got["answer_guide"] == 0.5
+    assert got["bytes_p95"] == 900
+    assert {"apply_unpreviewed", "paged_lists", "bytes_p95"} <= scoring.LOWER_IS_BETTER
+
+
 def test_빈_결과와_오류의_비율을_센다() -> None:
     rows = _rows(
         (0.0, "objects_list", {"outcome": "empty", "total": 0, "reason": "filters"}),

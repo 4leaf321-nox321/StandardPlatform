@@ -15,8 +15,9 @@ from app.database import get_db
 from app.modules.accounts.models import User
 from app.modules.board import services as board
 from app.modules.objects import display, misses
-from app.modules.search import services
+from app.modules.search import definitions, services
 from app.modules.search.schemas import (
+    SearchDefinitionOut,
     SearchExcludedOut,
     SearchHitOut,
     SearchMeaningOut,
@@ -59,6 +60,8 @@ def search(
 
     **볼 수 있는 것만 나온다**(`visible_owner_clause`). 남의 부서 것이 수에만 잡혀도
     그것은 샌 것이다. 뺄 타입 · 묶음은 어디서나 빠진다 — 모르는 이름은 422(SEARCH-0001).
+    좁히지 않은 첫 쪽에는 그 말이 든 정의 · 지표 · 저장한 뷰도 따로 싣는다(`definitions`,
+    ADR 0114 — 설명 첫 줄의 「다른 이름: A · B」 로도 걸린다).
     """
     capped = clamp_limit(limit)
     dropped = services.excluded(db, exclude_types, exclude_groups)
@@ -66,12 +69,20 @@ def search(
     found = services.search(
         db, user, q, type_slug=type_slug, limit=capped, offset=offset, exclude=skip
     )
+    # 정의 · 지표 · 저장한 뷰(ADR 0114) — 좁히지 않은 첫 쪽에만, 게시판 글처럼 따로.
+    defined: list[definitions.DefinitionHit] = []
+    defined_total = 0
+    if type_slug is None and offset == 0 and len(q.strip()) >= services.MIN_QUERY:
+        defined, defined_total = definitions.search(db, user, q, exclude=skip)
     if (
         found.total == 0
         and found.records == 0
         and found.projected == 0
         and offset == 0
         and not dropped
+        # 정의의 이름 · 다른 이름으로 걸렸으면 그 말은 객체가 아니라 정의를 불렀다 — 별칭
+        # 후보로 남기면 검토함에 객체에 붙일 수 없는 말이 쌓인다.
+        and not any(one.rank <= 2 for one in defined)
     ):
         # 뺀 것이 있으면 남기지 않는다 — 뺀 곳에 있었을 수 있다(「없는 말」 이 아니다).
         # **못 찾은 말은 별칭 후보로 남는다** — 응답 뒤에, 실패해도 이 답과 무관하게. 타입을
@@ -146,6 +157,21 @@ def search(
             for post, comments in posts
         ],
         posts_total=posts_total,
+        definitions=[
+            SearchDefinitionOut(
+                kind=one.kind,
+                slug=one.slug,
+                label=one.label,
+                type_slug=one.type_slug,
+                type_label=one.type_label,
+                matched=one.matched,
+                alias=one.alias,
+                description=one.description,
+                view_query=one.view_query,
+            )
+            for one in defined
+        ],
+        definitions_total=defined_total,
         excluded=[
             SearchExcludedOut(
                 slug=one.slug, label=one.label, kind=one.kind, types=len(one.type_ids)

@@ -44,7 +44,20 @@ FORMAT = "sp-table/1"
 REPORT = "table-report.txt"
 ENCODINGS = ("utf-8-sig", "cp949")
 """엑셀이 저장한 CSV 는 대개 둘 중 하나다 — BOM 붙은 UTF-8, 또는 한글 윈도의 CP949."""
-DATE_RE = re.compile(r"^(\d{4})[-./](\d{1,2})[-./](\d{1,2})$")
+# 날짜 — 플랫폼의 값 변환(`backend/app/modules/ontology/conversion.py`)과 **같은 모양**만
+# 받는다. 갈리면 키트가 「날짜 아님」 이라 보고한 값을 플랫폼은 받고(그 보고를 믿은 AI 가
+# 칸을 숫자 · 글로 정의한다), 거꾸로도 된다. 키트는 플랫폼 코드를 못 가져가므로 따로 두고,
+# 값 → ISO · 표기 표(`tests/date_cases.json`)를 양쪽 시험이 함께 읽는다.
+_DATE_SEP = re.compile(r"^(\d{4})([-./])\s*(\d{1,2})\2\s*(\d{1,2})\.?$")
+_DATE_KO = re.compile(r"^(\d{4})\s*년\s*(\d{1,2})\s*월\s*(\d{1,2})\s*일$")
+_DATE_COMPACT = re.compile(r"^(\d{4})(\d{2})(\d{2})$")
+#: 연월만 — 그 달 1일(월 집계 표의 「2026-09」 · 「202609」 · 「2026년 9월」).
+_MONTH_SEP = re.compile(r"^(\d{4})([-./])\s*(\d{1,2})\.?$")
+_MONTH_KO = re.compile(r"^(\d{4})\s*년\s*(\d{1,2})\s*월$")
+_MONTH_COMPACT = re.compile(r"^(\d{4})(\d{2})$")
+_MONTH_YEARS = range(1900, 2200)
+PLAUSIBLE_YEARS = range(1900, 2100)
+"""날짜로 **알아볼** 해(조사 · 정의 초안) — 옮길 때(`date`)는 이 밖도 받는다(플랫폼과 같다)."""
 BLANK = "<blank>"
 DATE = "<date>"
 TOP = 10
@@ -869,14 +882,37 @@ class Mapping:
         stats.problems.setdefault(what, Counter())[mask(text)] += 1
 
 
-def _as_date(text: str) -> str | None:
-    found = DATE_RE.match(text)
-    if not found:
+def date_notation(text: str) -> tuple[str, str] | None:
+    """날짜 하나만 적힌 값 → (ISO 날짜, 표기 이름) — 플랫폼 `conversion.date_notation` 과 같다.
+    시각이 붙었거나 없는 날(2024-02-30)이면 None."""
+    value = text.strip()
+    parts: tuple[str, ...]
+    found = _DATE_SEP.match(value)
+    if found:
+        name, parts = f"YYYY{found.group(2)}MM{found.group(2)}DD", found.group(1, 3, 4)
+    elif found := _DATE_KO.match(value):
+        name, parts = "YYYY년 M월 D일", found.group(1, 2, 3)
+    elif found := _DATE_COMPACT.match(value):
+        name, parts = "YYYYMMDD", found.group(1, 2, 3)
+    elif found := _MONTH_SEP.match(value):
+        name, parts = f"YYYY{found.group(2)}MM(연월)", (found.group(1), found.group(3), "1")
+    elif found := _MONTH_KO.match(value):
+        name, parts = "YYYY년 M월(연월)", (found.group(1), found.group(2), "1")
+    elif found := _MONTH_COMPACT.match(value):
+        if int(found.group(1)) not in _MONTH_YEARS:  # 연월일 여섯 자리(240305)를 2403년으로
+            return None
+        name, parts = "YYYYMM(연월)", (found.group(1), found.group(2), "1")
+    else:
         return None
     try:
-        return date(*(int(part) for part in found.groups())).isoformat()
+        return date(*(int(part) for part in parts)).isoformat(), name
     except ValueError:
         return None
+
+
+def _as_date(text: str) -> str | None:
+    found = date_notation(text)
+    return found[0] if found else None
 
 
 # --------------------------------------------------------------------------

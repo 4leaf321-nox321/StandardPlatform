@@ -24,11 +24,12 @@
 
 import { useEffect, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
-import { Loader2, MessagesSquare, Minus, Search, Sparkles, X } from 'lucide-react'
+import { BookOpen, Loader2, MessagesSquare, Minus, Search, Sparkles, X } from 'lucide-react'
 
 import { ontologyApi } from '@/modules/ontology/api'
 import { searchApi } from '@/modules/search/api'
-import type { SearchResult } from '@/modules/search/api'
+import type { SearchDefinition, SearchResult } from '@/modules/search/api'
+import { conditionKey } from '@/modules/objects/urlConditions'
 import { EmptyState } from '@/shared/components/EmptyState'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { PageHeader } from '@/shared/components/PageHeader'
@@ -185,6 +186,7 @@ export default function SearchPage() {
 
   const tooShort = Boolean(q) && data !== null && q.length < data.min_query
   const posts = data && !type ? (data.posts ?? []) : []
+  const definitions = data && !type ? (data.definitions ?? []) : []
   const meaning = data?.meaning ?? []
 
   return (
@@ -343,7 +345,11 @@ export default function SearchPage() {
           />
         ) : (
           <EmptyState
-            title={posts.length > 0 ? '맞는 객체가 없습니다' : '맞는 것이 없습니다'}
+            title={
+              posts.length > 0 || definitions.length > 0
+                ? '맞는 객체가 없습니다'
+                : '맞는 것이 없습니다'
+            }
             hint={
               // **관련도로도 없다**(ADR 0072) — 리랭커가 질문과 함께 읽고 관련 있는 것이 없다고
               // 했다. 「회의실 예약」 을 기술 문서에 물은 꼴이다 — 엉뚱한 것을 늘어놓지 않는다.
@@ -490,6 +496,57 @@ export default function SearchPage() {
         </p>
       )}
 
+      {/* **정의 · 지표 · 저장된 뷰도 따로 선다**(ADR 0114) — 「CS 건」 처럼 현업 말이 정의 이름과
+          다를 때 그 말이 무엇을 부르는지 보인다. 설명 첫 줄의 「다른 이름」 으로 걸렸으면 그 이름을
+          함께 적는다. */}
+      {definitions.length > 0 && (
+        <section aria-label="정의 · 지표 · 저장된 뷰" className="mt-6">
+          <h2 className="mb-2 flex items-center gap-2 text-sm font-medium">
+            <BookOpen className="size-4" />
+            정의 · 지표 · 저장된 뷰{' '}
+            {(data?.definitions_total ?? definitions.length).toLocaleString()}건
+          </h2>
+          <ul className="divide-y rounded-md border">
+            {definitions.map((one) => {
+              const to = definitionHref(one)
+              const body = (
+                <>
+                  <span className="flex items-center gap-2">
+                    <span className="text-muted-foreground shrink-0 rounded border px-1.5 text-xs">
+                      {DEFINITION_KIND[one.kind]}
+                    </span>
+                    <span className="truncate">{one.label}</span>
+                    {one.type_label && one.kind !== 'type' && (
+                      <span className="text-muted-foreground shrink-0 text-xs">
+                        {one.kind === 'metric' ? `원천 ${one.type_label}` : one.type_label}
+                      </span>
+                    )}
+                  </span>
+                  {(one.alias || one.description) && (
+                    <span className="text-muted-foreground mt-0.5 block truncate text-xs">
+                      {one.alias && `다른 이름 「${one.alias}」`}
+                      {one.alias && one.description && ' · '}
+                      {one.description}
+                    </span>
+                  )}
+                </>
+              )
+              return (
+                <li key={`${one.kind}:${one.type_slug}:${one.slug}`}>
+                  {to ? (
+                    <Link to={to} className="hover:bg-muted/50 block px-3 py-2">
+                      {body}
+                    </Link>
+                  ) : (
+                    <div className="px-3 py-2">{body}</div>
+                  )}
+                </li>
+              )
+            })}
+          </ul>
+        </section>
+      )}
+
       {/* **게시판 글은 따로 선다** — 객체가 아니라 사람이 쓴 글이다(ADR 0033). 맞은 자리 앞뒤를
           보여 왜 걸렸는지 말하고, 나머지는 그 말로 거른 게시판으로 이어 준다. */}
       {posts.length > 0 && (
@@ -528,4 +585,35 @@ export default function SearchPage() {
       )}
     </div>
   )
+}
+
+const DEFINITION_KIND: Record<SearchDefinition['kind'], string> = {
+  type: '타입',
+  property: '속성',
+  relation: '관계 종류',
+  metric: '지표',
+  view: '저장된 뷰',
+}
+
+/**
+ * 정의 줄이 여는 화면 — 타입 · 속성은 그 타입의 목록, 지표는 지표 화면, 저장된 뷰는 그 조건으로 연
+ * 목록(홈 위젯과 같이 연도를 걸지 않는다). 관계 종류는 열 화면이 관리 화면뿐이라 잇지 않는다.
+ */
+function definitionHref(one: SearchDefinition): string | null {
+  if (one.kind === 'type') return `/o/${one.slug}`
+  if (one.kind === 'property') return `/o/${one.type_slug}`
+  if (one.kind === 'metric') return `/metrics/${one.slug}`
+  if (one.kind === 'view') {
+    const params = new URLSearchParams()
+    const query = one.view_query
+    if (query?.q) params.set('q', query.q)
+    for (const condition of query?.conditions ?? []) {
+      params.append(conditionKey(condition), condition.value)
+    }
+    if (query?.status) params.set('status', query.status)
+    params.set('year', 'all')
+    params.set('view', one.slug)
+    return `/o/${one.type_slug}?${params.toString()}`
+  }
+  return null
 }

@@ -70,8 +70,58 @@ def _column(name: str, values: list[str]) -> Column:
         values=values,
         counts=counts,
         blank=sum(1 for value in values if not value),
-        dates=sum(count for value, count in counts.items() if sp_table._as_date(value)),
+        dates=sum(count for value, count in counts.items() if date_kind(value)[0] == "date"),
     )
+
+
+# 플랫폼이 받지 않지만 날짜로 보이는 모양 — 조사가 따로 알린다(옮기기는 「날짜 아님」).
+_DAY_FIRST = re.compile(r"^(\d{1,2})([-./])(\d{1,2})\2(\d{4})$")
+_SHORT_YEAR = re.compile(r"^(\d{2})([-./])(\d{1,2})\2(\d{1,2})\.?$")
+
+
+def date_kind(value: str) -> tuple[str, str]:
+    """(갈래, 표기) — 갈래는 `date`(날짜, 해가 1900~2099) · `out`(날짜 모양인데 해가 그 밖 —
+    8자리 코드일 수 있다) · `unaccepted`(날짜로 보이나 플랫폼이 받지 않는 모양) · ``(아님)."""
+    found = sp_table.date_notation(value)
+    if found:
+        year = int(found[0][:4])
+        return ("date" if year in sp_table.PLAUSIBLE_YEARS else "out"), found[1]
+    if shape := _DAY_FIRST.match(value):
+        first, sep, second = int(shape.group(1)), shape.group(2), int(shape.group(3))
+        if 1 <= first <= 31 and 1 <= second <= 31 and min(first, second) <= 12:
+            return "unaccepted", f"DD{sep}MM{sep}YYYY 또는 MM{sep}DD{sep}YYYY"
+    if shape := _SHORT_YEAR.match(value):
+        sep, month, day = shape.group(2), int(shape.group(3)), int(shape.group(4))
+        if 1 <= month <= 12 and 1 <= day <= 31:
+            return "unaccepted", f"YY{sep}MM{sep}DD"
+    return "", ""
+
+
+def _date_questions(notations: Counter[str], unaccepted: Counter[str]) -> list[str]:
+    """사람에게 물을 것 — 계산으로는 정할 수 없는 날짜 표기."""
+    ask: list[str] = []
+    if notations.get("YYYYMMDD"):
+        ask.append(
+            f"8자리 숫자(YYYYMMDD) {notations['YYYYMMDD']}행을 날짜로 읽었다"
+            " — 숫자 · 코드일 수도 있으니 날짜인지 사람에게 확인한다"
+        )
+    if notations.get("YYYYMM(연월)"):
+        ask.append(
+            f"6자리(YYYYMM) {notations['YYYYMM(연월)']}행을 연월(그 달 1일)로 읽었다"
+            " — YYMMDD(연월일)일 수도 있으니 사람에게 확인한다"
+        )
+    for name, count in unaccepted.most_common():
+        if name.startswith("DD"):
+            ask.append(
+                f"{name} {count}행 — 일/월 차례를 모르고 플랫폼이 받지 않는다. 차례를 사람에게"
+                " 묻고 원천에서 YYYY-MM-DD 로 고친다(키트는 옮기지 않고 보고서에 남긴다)"
+            )
+        else:
+            ask.append(
+                f"{name}(두 자리 해) {count}행 — 플랫폼이 받지 않는다. 몇 년대인지 사람에게"
+                " 묻고 원천에서 네 자리 해로 고친다"
+            )
+    return ask
 
 
 def _ratio(part: int, whole: int) -> float:
@@ -287,22 +337,41 @@ def profile(
     ]
 
     # ── 7. 날짜 ────────────────────────────────────────────────────────────
+    # 표기 이름 · 섞임 · 해 범위(1900~2099 밖은 날짜로 안 센다) · 플랫폼이 안 받는 날짜
+    # 모양을 **모든 값**에 대어 센다. 일/월 차례 · 6자리처럼 계산으로 못 정하는 것은 `ask` 로
+    # 사람에게.
     dates = []
     for one in columns:
-        if one.filled == 0 or one.dates < DATE_SHARE * one.filled:
+        if one.filled == 0:
             continue
         formats: Counter[str] = Counter()
+        notations: Counter[str] = Counter()
+        unaccepted: Counter[str] = Counter()
         other: Counter[str] = Counter()
+        out_of_range = 0
         for value, count in one.counts.items():
-            if sp_table._as_date(value):
+            kind, name = date_kind(value)
+            if kind == "date":
                 formats[sp_table.mask(value)] += count
-            else:
-                other[value] += count
+                notations[name] += count
+                continue
+            other[value] += count
+            if kind == "out":
+                out_of_range += count
+            elif kind == "unaccepted":
+                unaccepted[name] += count
+        if one.dates + sum(unaccepted.values()) < DATE_SHARE * one.filled:
+            continue
         dates.append(
             {
                 "column": one.name,
                 "dates": one.dates,
+                "notations": [[name, count] for name, count in notations.most_common()],
+                "mixed": len(notations) > 1,
                 "formats": [[shape, count] for shape, count in formats.most_common(TOP)],
+                "out_of_range": out_of_range,
+                "unaccepted": [[name, count] for name, count in unaccepted.most_common()],
+                "ask": _date_questions(notations, unaccepted),
                 "not_dates": shown(other, TOP),
                 "not_date_rows": sum(other.values()),
             }
@@ -422,12 +491,17 @@ def _guess(
         out["_why"] = "값이 하나도 없음 — 글로 두었다"
         return out
     count = len(filled)
-    dates = sum(1 for one in filled if sp_table._as_date(one))
+    kinds = Counter(date_kind(one) for one in filled)
+    dates = sum(n for (kind, _), n in kinds.items() if kind == "date")
     numbers = [one for one in (_number(v) for v in filled) if one]
     distinct = sorted(set(filled))
     if dates >= DATE_DRAFT_SHARE * count:
         out["data_type"] = "date"
         out["_why"] = f"값 {count}개 중 {dates}개가 날짜"
+        if kinds[("date", "YYYYMMDD")] * 2 >= dates:
+            out["_why"] += " · 8자리 숫자(YYYYMMDD) — 숫자 · 코드면 바꾼다"
+        if kinds[("date", "YYYYMM(연월)")] * 2 >= dates:
+            out["_why"] += " · 6자리 연월(YYYYMM) — YYMMDD(연월일)면 바꾼다"
     elif sum(one.startswith(("http://", "https://")) for one in filled) >= 0.9 * count:
         out["data_type"] = "url"
         out["_why"] = "값이 주소(http)"
@@ -616,8 +690,10 @@ def brief(result: dict[str, Any]) -> str:
     if enums:
         lines.append("고를 값 후보: " + ", ".join(enums))
     for one in result["dates"]:
+        ask = len(one.get("ask") or [])
         lines.append(
             f"날짜 {one['column']}: 날짜 {one['dates']} · 아님 {one['not_date_rows']}"
+            + (f" · 사람에게 물을 것 {ask}" if ask else "")
         )
     for one in result["core"]:
         rows = one["rows"] or 1
@@ -706,16 +782,24 @@ def render(result: dict[str, Any]) -> str:
 
     lines += ["", "## 7. 날짜"]
     for one in result["dates"]:
-        formats = " · ".join(f"{v} {c}" for v, c in one["formats"])
+        notations = " · ".join(f"{v} {c}" for v, c in one.get("notations") or one["formats"])
         other = " · ".join(f"{v} {c}" for v, c in one["not_dates"])
         lines.append(
-            f"- {one['column']}: 날짜 {one['dates']}행({formats})"
+            f"- {one['column']}: 날짜 {one['dates']}행({notations}"
+            + (", 표기가 섞임 — 키트의 date 가 모두 ISO 로 옮긴다" if one.get("mixed") else "")
+            + ")"
             + (
                 f" · 날짜 아님 {one['not_date_rows']}행 — {other}"
                 if one["not_date_rows"]
                 else ""
             )
+            + (
+                f" · 해가 1900~2099 밖 {one['out_of_range']}행(날짜로 안 셈)"
+                if one.get("out_of_range")
+                else ""
+            )
         )
+        lines += [f"  - 사람에게: {note}" for note in one.get("ask") or []]
     if not result["dates"]:
         lines.append("- 없음")
 

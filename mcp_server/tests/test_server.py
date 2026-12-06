@@ -841,6 +841,23 @@ def test_묶음은_미리_보기가_기본이다() -> None:
     assert json.loads(seen[0].content)["apply"] is False
 
 
+def test_답하기_주제는_점검_차례_증거_상태_마감_되묻기를_한곳에_둔다() -> None:
+    """여러 도구를 거친 최종 답의 규칙이 도구 설명 · 주제마다 흩어져 있었다(ADR 0114)."""
+    overview = asyncio.run(server.get_guide(_ctx(None)))
+    assert overview["more_topics"][0] == "answer", "개요 다음 첫 주제"
+    assert 'get_guide(topic="answer")' in overview["content"]
+    answer = asyncio.run(server.get_guide(_ctx(None), topic="answer"))["content"]
+    for heading in ("점검 차례", "증거 상태", "마감", "되묻기"):
+        assert heading in answer, heading
+    for state in ("기록값", "세어 둔 값", "어림", "후보", "제안", "AI 초안"):
+        assert f"| {state} |" in answer, state
+    assert "slug" in answer and "한 번에 하나" in answer
+    skill = (
+        Path(server.__file__).parent / "skill" / "standardplatform" / "SKILL.md"
+    ).read_text(encoding="utf-8")
+    assert "`answer`" in skill
+
+
 def test_가이드는_서버가_쥔다() -> None:
     """로컬 스킬에 본문을 두면 사람마다 복사 시점이 달라 낡는다."""
     overview = asyncio.run(server.get_guide(_ctx(None)))
@@ -944,6 +961,89 @@ def test_자취는_값을_안_남기고_모양만_남긴다() -> None:
         "outcome": "error",
         "code": "APP-OBJ-0007",
     }
+    # SPARQL 은 `total` 없이 줄만 준다 — 0줄도 0건이다(ADR 0114). 잘렸으면 그것도 남긴다.
+    assert server._signal({"kind": "select", "rows": [], "truncated": False}) == {
+        "total": 0,
+        "outcome": "empty",
+    }
+    assert server._signal({"rows": [["a"], ["b"]], "truncated": True}) == {
+        "truncated": True,
+        "total": 2,
+        "outcome": "ok",
+    }
+
+
+#: 서버에 쓰는 길 — 이것에 닿는 도구는 쓰기 갈래를 밝혀야 한다.
+_WRITE_HELPERS = {"_post", "_put", "_patch", "_delete", "_post_form", "_patch_with_params"}
+
+
+def _reaches_write() -> dict[str, bool]:
+    """도구마다 쓰기 요청(POST · PUT · PATCH · DELETE)에 닿는가 — 서버 코드를 글로 읽는다."""
+    import ast
+
+    tree = ast.parse(Path(server.__file__).read_text(encoding="utf-8"))
+    funcs = {
+        node.name: node
+        for node in tree.body
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)
+    }
+    memo: dict[str, bool] = {}
+
+    def reach(name: str, seen: frozenset[str]) -> bool:
+        if name in memo:
+            return memo[name]
+        # `_get` 은 긴 읽기를 POST 몸통에 실어 보낼 뿐 읽기다(`X-HTTP-Method-Override: GET`).
+        if name in seen or name not in funcs or name == "_get":
+            return False
+        found = False
+        for node in ast.walk(funcs[name]):
+            if not isinstance(node, ast.Call):
+                continue
+            callee = node.func
+            if isinstance(callee, ast.Name):
+                if callee.id in _WRITE_HELPERS or reach(callee.id, seen | {name}):
+                    found = True
+            elif (
+                isinstance(callee, ast.Attribute)
+                and isinstance(callee.value, ast.Name)
+                and callee.value.id == "client"
+                and callee.attr in {"post", "put", "patch", "delete", "request"}
+            ):
+                found = True
+        memo[name] = found
+        return found
+
+    return {name: reach(name, frozenset()) for name in TOOLS if name in funcs}
+
+
+def test_쓰기_요청에_닿는_도구는_쓰기_갈래를_밝힌다() -> None:
+    """손으로 적은 쓰기 목록은 새 도구가 생겨도 안 는다 — 그 도구로 짐작해 쓴 것이 점수에서
+    빠진다(ADR 0114). HTTP 동사로만 가르면 POST 로 묻는 읽기(`rdf_query`)를 쓰기로 센다 —
+    그래서 등록 자리에서 사람이 정하고, 빠뜨리면 여기서 떨어진다."""
+    reaches = _reaches_write()
+    assert len(reaches) == len(TOOLS)
+    missing = sorted(
+        name for name, hit in reaches.items() if hit and name not in server.TOOL_WRITES
+    )
+    assert not missing, f"@tool(writes=…) 를 정하세요: {missing}"
+    # 쓰기 요청에 안 닿는 도구가 쓰기라고 적혀 있으면 표시가 낡은 것이다.
+    stale = sorted(
+        name
+        for name, kind in server.TOOL_WRITES.items()
+        if kind != "none" and not reaches.get(name)
+    )
+    assert not stale, stale
+    assert server.TOOL_WRITES["object_create"] == "name"
+    assert server.TOOL_WRITES["object_update"] == "id"
+    assert server.TOOL_WRITES["rdf_query"] == "none"
+    # 점수는 서버를 안 들여오고 글로 읽는다 — 둘이 같은 표를 보아야 한다.
+    from eval import score as scoring
+
+    assert scoring.write_tools() == {
+        name: kind for name, kind in server.TOOL_WRITES.items() if kind != "none"
+    }
+    with pytest.raises(ValueError):
+        server.tool(writes="maybe")
 
 
 def test_자취를_켜도_도구는_그대로_선다(tmp_path: Any) -> None:
@@ -973,6 +1073,25 @@ def test_자취를_켜도_도구는_그대로_선다(tmp_path: Any) -> None:
     line = json.loads(path.read_text(encoding="utf-8").splitlines()[0])
     assert line["tool"] == "object_resolve" and line["match"] == "none"
     assert "없는회사" not in path.read_text(encoding="utf-8")
+    assert line["bytes"] > 0 and "writes" not in line
+
+    # 쓰기는 갈래를, 인자는 **모양만** 남긴다(ADR 0114) — 값(이름 · 조건)은 안 남는다.
+    traced._TRANSPORT = httpx.MockTransport(
+        lambda _r: httpx.Response(200, json={"total": 0, "items": []})
+    )
+    asyncio.run(traced.objects_list(_ctx("Bearer t"), "vendor", q="비밀거래처", offset=50))
+    asyncio.run(traced.get_guide(_ctx("Bearer t"), topic="answer"))
+    traced._TRANSPORT = httpx.MockTransport(
+        lambda _r: httpx.Response(201, json={"id": "x", "label": "새회사"})
+    )
+    asyncio.run(traced.object_create(_ctx("Bearer t"), "vendor", "새회사"))
+    lines = [json.loads(one) for one in path.read_text(encoding="utf-8").splitlines()]
+    listed_line, guide_line, created = lines[1], lines[2], lines[3]
+    assert listed_line["args"] == {"paged": True} and listed_line["outcome"] == "empty"
+    assert guide_line["args"] == {"topic": "answer"}
+    assert created["writes"] == "name"
+    text = path.read_text(encoding="utf-8")
+    assert "비밀거래처" not in text and "새회사" not in text
 
 
 def test_확장_호출은_그_확장_뿌리로만_간다() -> None:

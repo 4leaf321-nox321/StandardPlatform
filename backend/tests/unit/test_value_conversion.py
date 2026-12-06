@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -12,6 +14,9 @@ import pytest
 from app.modules.ontology import conversion
 from app.modules.ontology.conversion import Unconvertible
 from app.modules.ontology.models import PropertyDef
+
+#: 값 → [ISO, 표기] 표 — 정제 키트(`pipeline/sp_table.py`)의 시험도 같은 표를 읽는다.
+DATE_CASES = Path(__file__).resolve().parents[3] / "pipeline" / "tests" / "date_cases.json"
 
 
 def _def(data_type: str, **kw: Any) -> PropertyDef:
@@ -68,6 +73,17 @@ def test_날짜는_여러_표기를_ISO_로_시각은_버리면_손실로_센다
     moment = conversion.convert_stored(day, "2024-03-05T13:05")
     assert moment.value == "2024-03-05" and moment.lossy == ["time"]
     assert conversion.convert_stored(day, "2024-03-05T00:00").lossy == []
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"), json.loads(DATE_CASES.read_text(encoding="utf-8"))["cases"]
+)
+def test_날짜_표기는_정제_키트와_한_표로_맞춘다(text: str, expected: list[str] | None) -> None:
+    found = conversion.date_notation(text)
+    assert (list(found) if found else None) == expected
+    if expected is not None:
+        # 표기를 알아본 값은 변환도 같은 날짜로 — 알아보기와 옮기기가 갈리지 않는다.
+        assert conversion.parse_date(text) == (expected[0], False)
 
 
 def test_시각은_시간대_없이_적고_시간대가_붙으면_변환하지_않는다() -> None:

@@ -11,6 +11,7 @@
     python sp_pipeline.py preview  runs/2026-09-13-parts
     python sp_pipeline.py apply    runs/2026-09-13-parts
     python sp_pipeline.py docx     00-원천/설계서.docx      # Word → 글 초안 + 그림(sp_docx)
+    python sp_pipeline.py compare  runs/정답-표본 runs/2026-12-07-표본   # 견주기(sp_compare)
 
 서버 주소와 토큰은 `SP_SERVER` · `SP_TOKEN` 환경 변수(또는 `--server`
 · `--token`). 토큰은 플랫폼 「내 정보」 에서 발급한 개인 토큰이다.
@@ -2795,6 +2796,14 @@ def main(argv: list[str] | None = None) -> int:
         "(작업 폴더 밖이면 원천 옆 <이름>-초안)",
     )
 
+    compare = sub.add_parser(
+        "compare",
+        help="사람이 확정한 정답 실행과 새 실행을 견준다(플랫폼에 안 묻는다)",
+    )
+    compare.add_argument("gold", type=Path, help="정답 실행 폴더(사람이 줄마다 확정한 것)")
+    compare.add_argument("run", type=Path, help="새로 뽑은 실행 폴더")
+    compare.add_argument("--json", action="store_true", help="글 대신 JSON")
+
     for name, what in (
         ("preview", "아무것도 저장하지 않고 미리 본다"),
         ("apply", "미리 본 것을 넣는다"),
@@ -2861,6 +2870,21 @@ def main(argv: list[str] | None = None) -> int:
             except sp_docx.Stop as stop:
                 print(str(stop), file=sys.stderr)
                 return 2
+            return 0
+        if args.command == "compare":
+            # sp_docx 와 같다 — 명령으로 돌면 이 파일은 `__main__` 이라 sp_compare 가 던지는
+            # Stop 은 다른 클래스다.
+            import sp_compare
+
+            try:
+                result = sp_compare.compare(args.gold, args.run)
+            except sp_compare.pipeline.Stop as stop:
+                print(str(stop), file=sys.stderr)
+                return 2
+            if args.json:
+                print(json.dumps(result, ensure_ascii=False, indent=2))
+            else:
+                print(sp_compare.summary(result))
             return 0
         if args.command == "runs":
             chosen = _chosen(args, "")

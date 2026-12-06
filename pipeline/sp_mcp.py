@@ -34,6 +34,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+import sp_compare
 import sp_docpush
 import sp_docx
 import sp_pipeline as pipeline
@@ -735,6 +736,44 @@ def run_apply(work: str, run: str) -> dict[str, Any]:
     out = pipeline.cmd_apply_plan(path, server=chosen.server, token=chosen.token)
     out.pop("result", None)
     return {"platform": chosen.shown, **out}
+
+
+@mcp.tool()
+def run_compare(work: str, gold: str, run: str, record: bool = False) -> dict[str, Any]:
+    """**사람이 확정한 정답 실행**과 새 실행을 견준다 — 지시문 · 규약 · 모델을 바꾼 뒤 추출이
+    나아졌나(ADR 0114). 플랫폼에 묻지 않는다(두 폴더만 읽는다).
+
+    `gold` 는 이 작업의 `runs/<이름>`, 또는 다른 작업(그룹 작업 폴더)의 `<작업>/runs/<이름>` —
+    정답 판은 대개 그룹 작업 폴더에 둔다. `run` 은 새로 뽑은 이 작업의 실행.
+
+    줄은 플랫폼 계획과 같은 규칙(id → 식별자 → 옛 식별자, 식별자 없는 행만 이름)으로 맞추고,
+    타입마다 맞춘 · **빠진** · 더 생긴 행, 칸 일치율(틀린 칸 · 빠진 칸), 틀린 참조, 관계의 틀린
+    연결, 미해결, **확신도 구간별 정답률**, 정의(타입 · 속성 · 관계 종류)를 낸다. 날짜는 표기가
+    달라도 같은 날이면 같다.
+
+    `summary` 를 사람에게 그대로 보인다. `record=true` 면 결정기록에 `record_line` 한 줄을
+    남긴다 — 지시문 · 모델을 바꿔 표본을 다시 뽑았을 때(같은 모양으로 쌓여 추세가 보인다).
+    정답 실행은 고치지 않는다."""
+    folder = _work(work)
+    head, _slash, rest = gold.strip().strip("/").partition("/")
+    if rest and head != sp_work.RUNS:
+        gold_path = sp_work.find_run(_work(head), rest)
+    else:
+        gold_path = _run(folder, gold)
+    path = _run(folder, run)
+    if gold_path.resolve() == path.resolve():
+        raise Stop("정답 실행과 새 실행이 같은 폴더입니다")
+    result = sp_compare.compare(gold_path, path)
+    recorded = ""
+    if record:
+        recorded = sp_work.record(
+            folder,
+            topic=f"추출 견주기 — {path.name}",
+            decision=result["record_line"],
+            reason=f"정답 판: {gold_path.relative_to(_root()).as_posix()}",
+            decided_by="(측정 — run_compare)",
+        )
+    return {"summary": sp_compare.summary(result), "recorded": recorded or None, **result}
 
 
 @mcp.tool()

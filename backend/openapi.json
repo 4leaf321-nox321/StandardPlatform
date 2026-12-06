@@ -22109,7 +22109,7 @@
           "search"
         ],
         "summary": "Search",
-        "description": "이름·식별자·별칭으로 타입을 가리지 않고 찾는다.\n\n**볼 수 있는 것만 나온다**(`visible_owner_clause`). 남의 부서 것이 수에만 잡혀도\n그것은 샌 것이다. 뺄 타입 · 묶음은 어디서나 빠진다 — 모르는 이름은 422(SEARCH-0001).",
+        "description": "이름·식별자·별칭으로 타입을 가리지 않고 찾는다.\n\n**볼 수 있는 것만 나온다**(`visible_owner_clause`). 남의 부서 것이 수에만 잡혀도\n그것은 샌 것이다. 뺄 타입 · 묶음은 어디서나 빠진다 — 모르는 이름은 422(SEARCH-0001).\n좁히지 않은 첫 쪽에는 그 말이 든 정의 · 지표 · 저장한 뷰도 따로 싣는다(`definitions`,\nADR 0114 — 설명 첫 줄의 「다른 이름: A · B」 로도 걸린다).",
         "operationId": "search_api_search_get",
         "parameters": [
           {
@@ -60289,6 +60289,67 @@
         "title": "ScheduleItem",
         "description": "일정의 한 단계 — 날짜와 짧은 이름(「설계 변경」 · 비워도 된다)."
       },
+      "SearchDefinitionOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "type_slug": {
+            "type": "string",
+            "title": "Type Slug",
+            "default": ""
+          },
+          "type_label": {
+            "type": "string",
+            "title": "Type Label",
+            "default": ""
+          },
+          "matched": {
+            "type": "string",
+            "title": "Matched"
+          },
+          "alias": {
+            "type": "string",
+            "title": "Alias",
+            "default": ""
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "view_query": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "View Query"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "slug",
+          "label",
+          "matched"
+        ],
+        "title": "SearchDefinitionOut",
+        "description": "정의 · 지표 · 저장한 뷰 하나(ADR 0114) — 말로 찾은 「무엇을 부르는 이름인가」.\n\n객체가 아니라 정의라 따로 싣는다. 현업 말이 정의 이름과 다르면 설명 첫 줄의\n「다른 이름: A · B」 로 걸린다(`matched` = alias)."
+      },
       "SearchExcludedOut": {
         "properties": {
           "slug": {
@@ -60458,6 +60519,19 @@
           "posts_total": {
             "type": "integer",
             "title": "Posts Total",
+            "default": 0
+          },
+          "definitions": {
+            "items": {
+              "$ref": "#/components/schemas/SearchDefinitionOut"
+            },
+            "type": "array",
+            "title": "Definitions",
+            "default": []
+          },
+          "definitions_total": {
+            "type": "integer",
+            "title": "Definitions Total",
             "default": 0
           },
           "excluded": {

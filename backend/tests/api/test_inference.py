@@ -148,3 +148,29 @@ def test_이름_열이_없으면_말한다(client: TestClient, admin: Signed) ->
         headers=admin.headers,
     )
     assert denied.status_code == 409 and "이름" in denied.json()["error"]["message"]
+
+
+def test_날짜는_값_변환과_같은_모양을_알아보고_8자리는_숫자보다_먼저다(
+    client: TestClient, admin: Signed
+) -> None:
+    """키트 · 값 변환이 받는 한국 날짜 모양을 추론도 날짜로 본다(ADR 0114) — 예전에는
+    「20240305」 가 숫자, 「2024.03.05」 가 글자로 제안되어 사람이 종류를 다시 바꿔야 했다."""
+    text = "\n".join(
+        [
+            "코드,이름,접수일,점검일,기준월,부품번호",
+            *(
+                f"D-{i:02d},건 {i},202403{i:02d},2024.3.{i},2026-{(i % 12) + 1:02d},"
+                f"{12340000 + i}"
+                for i in range(1, 26)
+            ),
+        ]
+    )
+    by_header = {one["header"]: one for one in _upload(client, admin, text)["columns"]}
+    assert by_header["접수일"]["data_type"] == "date"
+    assert "8자리" in by_header["접수일"]["note"] and "숫자" in by_header["접수일"]["note"]
+    assert by_header["점검일"]["data_type"] == "date"
+    assert "YYYY.MM.DD" in by_header["점검일"]["note"]
+    assert by_header["기준월"]["data_type"] == "date"
+    assert "1일" in by_header["기준월"]["note"]
+    # 해가 1234년인 8자리는 날짜로 보지 않는다 — 품번 · 코드.
+    assert by_header["부품번호"]["data_type"] == "number"
