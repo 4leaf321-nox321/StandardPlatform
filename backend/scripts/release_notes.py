@@ -34,6 +34,10 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[2]
 VERSIONS = "backend/migrations/versions"
 ENV_EXAMPLE = "deploy/.env.production.example"
+#: 판마다 사람이 쓰는 안내(`<판>.md`, 예: `v0.4.117.md`) — 있으면 「갱신 전에 볼 것」 바로
+#: 뒤에 그대로 싣는다. 커밋 제목 · 마이그레이션만으로는 「몇 판을 건너뛰어 올리는 설치가 할
+#: 일」 같은 묶은 안내가 안 나온다.
+GUIDES = "deploy/판-안내"
 
 #: 원문 SQL 에서 데이터를 지우는 말.
 _SQL_DROPS = re.compile(
@@ -172,6 +176,17 @@ def _env_keys(revision: str) -> set[str]:
         return set()
 
 
+def _guide(revision: str, version: str) -> list[str]:
+    """그 판의 사람이 쓴 안내(`deploy/판-안내/<판>.md`) — 없으면 빈 목록."""
+    if not re.fullmatch(r"v?\d+\.\d+\.\d+", version):
+        return []
+    try:
+        text = _git("show", f"{revision}:{GUIDES}/{version}.md").strip()
+    except subprocess.CalledProcessError:
+        return []
+    return ["", text] if text else []
+
+
 def _rollback(found: list[Migration]) -> list[str]:
     drops = [one for one in found if one.drops]
     if not found:
@@ -246,6 +261,7 @@ def notes(since: str, revision: str, version: str) -> str:
         out.append("- 없어진 `.env` 값: " + " · ".join(f"`{key}`" for key in gone_keys))
     if not new_keys and not gone_keys:
         out.append("- `.env` 의 키는 그대로다.")
+    out += _guide(revision, version)
     if found:
         out += ["", "## DB 마이그레이션", "", "| 리비전 | 내용 | 지우기 · 이름 바꾸기 |"]
         out.append("| --- | --- | --- |")

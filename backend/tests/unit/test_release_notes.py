@@ -163,6 +163,34 @@ def test_판_기록은_앞_릴리스_이후의_변경_마이그레이션_새_env
     assert "버전 0.1.1" not in text.split("## 바뀐 것")[1]
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="git 이 없다")
+def test_그_판의_안내_파일이_있으면_갱신_전에_볼_것_뒤에_싣는다(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """건너뛰어 올리는 설치의 할 일 같은 묶은 안내 — 커밋 제목으로는 안 나온다."""
+    repo = tmp_path / "repo"
+    (repo / "backend" / "migrations" / "versions").mkdir(parents=True)
+    guides = repo / "deploy" / "판-안내"
+    guides.mkdir(parents=True)
+    (repo / "deploy" / ".env.production.example").write_text("APP_NAME=1\n", "utf-8")
+    _git(repo, "init", "-q")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "버전 0.1.0 — 처음")
+    _git(repo, "tag", "v0.1.0")
+    (guides / "v0.1.1.md").write_text("## 0.1.0 에서 바로 올리는 설치\n\n1. 백업\n", "utf-8")
+    _git(repo, "add", ".")
+    _git(repo, "commit", "-qm", "버전 0.1.1 — 요약")
+    monkeypatch.setattr(notes, "ROOT", repo)
+
+    text = notes.notes("v0.1.0", "HEAD", "v0.1.1")
+    head, _, rest = text.partition("## 0.1.0 에서 바로 올리는 설치")
+    assert "## 갱신 전에 볼 것" in head and "`.env` 의 키는 그대로다." in head
+    assert rest.startswith("\n\n1. 백업") and "## 바뀐 것" in rest
+    # 다른 판 · CI 빌드 이름에는 안 붙는다.
+    assert "바로 올리는" not in notes.notes("v0.1.0", "HEAD", "v0.1.2")
+    assert "바로 올리는" not in notes.notes("v0.1.0", "HEAD", "ci-abc")
+
+
 def test_앞_릴리스를_모르면_모른다고_적는다() -> None:
     text = notes.notes("", "HEAD", "ci-abc")
     assert "앞 릴리스를 몰라" in text and "지금 DB 기준으로" in text
