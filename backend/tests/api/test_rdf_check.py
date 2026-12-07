@@ -225,7 +225,8 @@ def test_0건과_오류는_값을_가린_모양으로_끊긴_질문에_남는다
         if model in str(row.shape.get("query"))
     }
     shown = str(rows["sparql_empty"].shape["query"])
-    assert "없는 모델" not in shown and "42" not in shown
+    # 「42」 만 보면 안 된다 — 시험이 짓는 타입 이름(`part_<hex>`)에 들 수 있다.
+    assert "없는 모델" not in shown and "> 42" not in shown
     assert '"…"@ko' in shown and "> 0" in shown
     assert rows["sparql_error"].code == code("RDF", 7)
 
