@@ -34,6 +34,7 @@ from app.modules.ontology import (
     checkup,
     codebook,
     datascope,
+    edited,
     importer,
     inference,
     interfaces,
@@ -163,9 +164,13 @@ def _audit(
     row_id: uuid.UUID,
     label: str,
     reason: str | None = None,
+    changes: dict[str, Any] | None = None,
 ) -> None:
     """**메타모델 변경도 감사 대상이다.** 속성 하나가 화면의 모양을 바꾸고, 값이
-    안 보이게 만든다 — 그것이 언제 누구 손에 바뀌었는지 물을 자리가 있어야 한다."""
+    안 보이게 만든다 — 그것이 언제 누구 손에 바뀌었는지 물을 자리가 있어야 한다.
+
+    `changes` — 사람이 읽는 칸(이름 · 설명 · 도움말 · 단위 · 고를 값)의 전후(`edited`).
+    가져오기의 계획이 「사람이 고친 값을 되돌린다」 를 이것으로 안다(ADR 0115)."""
     record_audit(
         db,
         action=action,
@@ -174,6 +179,7 @@ def _audit(
         target_id=row_id,
         target_label=label,
         reason=reason,
+        changes=changes,
     )
 
 
@@ -597,6 +603,7 @@ def update_type(
     """
     row = _type(db, slug)
     managed.require_definition_editable(row)
+    before = edited.snapshot(row, "object_types")
     sent = payload.model_fields_set
     _refuse_parent(sent)
 
@@ -731,6 +738,7 @@ def update_type(
         table="object_types",
         row_id=row.id,
         label=slug,
+        changes=edited.changes(before, row, "object_types"),
     )
     if core_flip is not None:
         # **공개를 켜고 끈 일은 따로 남긴다.** 타입 수정 기록에 섞으면 「지금 무엇이 나가고
@@ -1238,6 +1246,7 @@ def update_relation_type(
     문자열로 들고 있어서, 바꾸면 그 관계들이 통째로 고아가 된다."""
     row = _relation_type(db, slug)
     managed.require_definition_editable(row)
+    before = edited.snapshot(row, "relation_types")
     sent = payload.model_fields_set
 
     if "cardinality" in sent and payload.cardinality is not None:
@@ -1288,6 +1297,7 @@ def update_relation_type(
         table="relation_types",
         row_id=row.id,
         label=slug,
+        changes=edited.changes(before, row, "relation_types"),
     )
     db.commit()
     db.refresh(row)
@@ -1515,6 +1525,7 @@ def update_interface(
     걸린다 — 모양이 안 맞는 곳이 하나라도 있으면 아무것도 안 바꾼다."""
     row = _interface(db, slug)
     managed.require_definition_editable(row)
+    before = edited.snapshot(row, "object_interfaces")
     sent = payload.model_fields_set
     for name in ("label", "icon", "description", "sort_order"):
         value = getattr(payload, name)
@@ -1546,6 +1557,7 @@ def update_interface(
         table="object_interfaces",
         row_id=row.id,
         label=slug,
+        changes=edited.changes(before, row, "object_interfaces"),
     )
     db.commit()
     db.refresh(row)
@@ -1842,6 +1854,7 @@ def update_interface_property(
     owner = _interface(db, slug)
     managed.require_definition_editable(owner)
     row = _interface_property(db, slug, key)
+    before = edited.snapshot(row, "property_defs")
     _check_interface_property(db, key, payload)
     if payload.data_type != row.data_type:
         raise Conflict(
@@ -1864,6 +1877,7 @@ def update_interface_property(
         table="property_defs",
         row_id=row.id,
         label=f"{slug}.{key}",
+        changes=edited.changes(before, row, "property_defs"),
     )
     db.commit()
     db.refresh(row)
@@ -2150,6 +2164,7 @@ def update_property(
 ) -> PropertyDef:
     row = _property(db, slug, key)
     managed.require_definition_editable(_type(db, slug))
+    before = edited.snapshot(row, "property_defs")
     require_choice(payload.data_type, DATA_TYPES, what="속성 종류")
     _check_property_shape(payload)
     _check_ref_target(db, payload.ref_type_slug)
@@ -2224,6 +2239,7 @@ def update_property(
         table="property_defs",
         row_id=row.id,
         label=f"{slug}.{key}",
+        changes=edited.changes(before, row, "property_defs"),
     )
     db.commit()
     db.refresh(row)

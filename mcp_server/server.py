@@ -496,7 +496,9 @@ def _forward_headers(ctx: Context) -> dict[str, str]:
     (`X-Heax-User-Affiliation` · 증명 `X-Heax-Aff-Proof`)은 버린다 — 이 플랫폼은 무엇을 볼 수
     있나를 부서와 권한으로 정하고 「같은 소속이면 읽기」 같은 공유를 두지 않는다. 받아 넘기면
     언젠가 누가 그 머리를 믿는 코드를 쓰고, 그 머리는 게이트웨이 밖에서 아무나 적을 수 있다."""
-    headers: dict[str, str] = {"User-Agent": USER_AGENT}
+    # `X-Client` — 감사 기록의 통로(ADR 0115). 토큰 이름만으로는 MCP 와 스크립트가 갈리지
+    # 않아 「AI 활용 현황」 이 MCP 로 들어온 것을 셀 수 없었다.
+    headers: dict[str, str] = {"User-Agent": USER_AGENT, "X-Client": "sp-mcp"}
     req = getattr(getattr(ctx, "request_context", None), "request", None)
     if req is not None:
         v = req.headers.get("authorization")
@@ -3305,9 +3307,22 @@ async def quality_report(ctx: Context, kind: str | None = None) -> Any:
 
     `kind` 로 한 종류만: `missing_required`(필수값 빈 객체) · `orphan`(관계 없는 객체) ·
     `broken_ref`(지워진 것을 가리키는 칸) · `duplicate`(이름이 같은 객체). 종류·타입마다
-    수는 전부, 목록은 앞의 몇 개(`sample_limit`)만. **볼 수 있는 것만 센다.**"""
+    수는 전부, 목록은 앞의 몇 개(`sample_limit`)만. **볼 수 있는 것만 센다.**
+
+    `kind` 없이 부른 사람이 시스템 관리자면 `ai_usage`(AI 활용 현황, ADR 0115)가 붙는다 —
+    달마다 통로(화면 · 정제 키트 · MCP · 토큰 · 작업)별로 만든 객체 · 관계 수(`made`), 기계가
+    만든 객체를 사람이 30일 안에 고친 몫(`corrected`, 하한)과 확신도 구간마다의 몫
+    (`calibration`), 최근 30일 계획의 끝(`plans`), 검토함 출처마다 추천을 따른 몫(`review`).
+    **수만** 있다 — `notes` 가 「수가 작아 아직 뜻이 없다」 를 말하면 그대로 전한다."""
     params = {"kind": kind} if kind else None
-    return await _get(ctx, "/api/objects/quality/report", params=params)
+    report = await _get(ctx, "/api/objects/quality/report", params=params)
+    if kind or not isinstance(report, dict) or "error" in report:
+        return report
+    usage = await _get(ctx, "/api/objects/quality/ai-usage")
+    if isinstance(usage, dict) and "error" not in usage:
+        # 설치 전체를 세는 표라 시스템 관리자만 받는다 — 아니면(403) 칸을 안 붙인다.
+        report["ai_usage"] = usage
+    return report
 
 
 @tool()
@@ -4527,11 +4542,22 @@ async def rdf_query(
       고를 값 · 식별자(`dcterms:identifier`)는 형 없는 글자(`"A"`), 날짜는
       `"2026-01-01"^^xsd:date`, 숫자는 `xsd:decimal` — 모르면 `rdf_schema` 의 `rdfs:range`.
     - **0건이면 답의 `notes` 를 본다** — 꼬리표 없는 글자로 견줬거나 그래프에 없는 술어 ·
-      타입을 부른 것을 짐작해 적는다. 고쳐 다시 묻는다(「없다」 로 읽기 전에).
+      타입을 부른 것을 짐작해 적는다. 고쳐 다시 묻는다(「없다」 로 읽기 전에). 꼬리표가 맞지
+      않는 자리(OPTIONAL 안의 `rdfs:label "볼트"`)는 답이 있어도 `notes` 가 적는다.
+    - **이름을 틀리면 0건이 아니라 거절이다**: `[RDF-0007]` 정의에 없는 이름(`types` 의 모르는
+      slug 도) — `details.unknown[].near` 의 가까운 이름으로 고친다. `[RDF-0008]` `types` 로
+      좁혔는데 범위 밖 타입(그 타입 · 칸 · 거기서 나가는 관계)을 부름 — `details.add_types`
+      를 `types` 에 더한다. `[RDF-0009]` 추론에서만 값이 생기는 술어를 추론 없이 부름 —
+      `….inverse` 는 `^` 로 뒤집고(`?t ^sp:plm_model.task ?m`), 공통 속성
+      `sp:<인터페이스>.<키>` 는 구현 타입의 칸으로, `details.infer_only[].instead` 대로.
+    - **객체를 셀 때는 `COUNT(DISTINCT ?x)`** — 여러 값 칸 · 여러 선을 지나면 같은 객체가
+      여러 줄이 된다.
     - **관계의 칸**(수량 · 옵션 같은 관계 속성)은 선의 구체화한 진술에 있다:
       `?st a rdf:Statement ; rdf:subject ?s ; rdf:predicate sp:rel.bom ; rdf:object ?o ;
       sp:rel.bom-qty ?qty`. 이름은 `sp:rel.<관계>-<칸 키>`.
-    - 점이 둘 이상인 이름(`sp:rel.x.inverse`)은 사본(Oxigraph)이 접두어 꼴로 못 읽는다 —
+    - 역관계 이름 `….inverse` 는 **`infer=True` 에서만** 값이 있다(추론 없이는 `^` 로
+      뒤집는다).
+      점이 둘 이상인 이름(`sp:rel.x.inverse`)은 사본(Oxigraph)이 접두어 꼴로 못 읽는다 —
       `<…/ns#rel.x.inverse>` 처럼 IRI 를 다 적는다.
     - (메모리일 때) `types` 로 **범위를 좁히면 빠르다** — 안 주면 **기록 타입을 뺀** 전부를
       올린다(빠진 것은 답의 `left_out`). 질의가 빠진 기록 타입을 부르면 `[RDF-0006]` — 그
@@ -4539,13 +4565,16 @@ async def rdf_query(
     - `infer=True` 면 OWL-RL 추론을 켠다: 상속으로 얻은 분류(「개발모델이면 제품이다」),
       역관계(적은 것의 반대 방향), 이행(A→B, B→C 면 A→C)이 답에 들어온다. 느리므로 `types` 로
       좁혀야 하고, 큰 범위는 서버가 거절한다.
-    - `truncated` 가 참이면 **잘린 것이다** — 「전부 이것뿐」 으로 읽지 않는다.
+    - `truncated` 가 참이면 **잘린 것이다** — 「전부 이것뿐」 으로 읽지 않는다(`limit` 을
+      올리거나 `COUNT` 로 센다).
+    - 0건 · 오류로 끝난 질의는 값을 가린 모양으로 「끊긴 질문」 에 남는다(관리자가 AI 가 어디서
+      헛도는지 본다) — 이름 · 식별자 · 수치는 남지 않는다.
 
     예: 과제마다 개발모델 수
     ```sparql
     PREFIX sp: <…/ns#>
     PREFIX rdfs: <http://www.w3.org/2000/01/rdf-schema#>
-    SELECT ?task (COUNT(?m) AS ?n) WHERE {
+    SELECT ?task (COUNT(DISTINCT ?m) AS ?n) WHERE {
       ?m a sp:plm_model ; sp:plm_model.task ?t . ?t rdfs:label ?task
     } GROUP BY ?task ORDER BY DESC(?n)
     ```"""

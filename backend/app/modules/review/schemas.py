@@ -248,6 +248,8 @@ class ReviewUndoOut(BaseModel):
 
 class ReviewAccuracyLineOut(BaseModel):
     kind: str
+    origin: str = ""
+    """출처(`origins` 줄에만) — 관계 제안의 `origin`, 별칭 후보의 `name` · `meaning`."""
     label: str
     decided: int
     recommended: int
@@ -259,6 +261,9 @@ class ReviewAccuracyLineOut(BaseModel):
 class ReviewAccuracyOut(BaseModel):
     kinds: list[ReviewAccuracyLineOut]
     bands: list[ReviewAccuracyLineOut]
+    origins: list[ReviewAccuracyLineOut] = []
+    """출처마다 — 사람이 하나씩 정한 결정만(ADR 0115). 「AI(MCP) 가 낸 관계 제안」 을 사람이
+    얼마나 받아들였나."""
 
 
 class ReviewKindInfoOut(BaseModel):

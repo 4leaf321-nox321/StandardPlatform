@@ -285,7 +285,8 @@ class CutQuestionOut(BaseModel):
 
     kind: str
     """`timeout`(시간 상한) · `too_big`(SPARQL 그래프 · 추론이 큼) · `records`(SPARQL 이 빠진
-    기록 타입을 부름)."""
+    기록 타입을 부름) · `sparql_empty`(SPARQL 0건) · `sparql_error`(SPARQL 오류 · 모르는 이름 ·
+    범위 밖, ADR 0115 — 둘은 질의의 값을 가린 모양)."""
     kind_label: str
     code: str
     method: str

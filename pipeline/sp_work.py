@@ -484,6 +484,7 @@ def _run_state(folder: Path, run: Path) -> dict[str, Any]:
         "apply_failed": "",
         "applying": "",
         "lock": {},
+        "unused_columns": [],
     }
     closed = pipeline._read_json(run / pipeline.CLOSED, [])
     if isinstance(closed, dict):
@@ -502,6 +503,12 @@ def _run_state(folder: Path, run: Path) -> dict[str, Any]:
     # 문서를 「뽑음」 으로 센다.
     named = [str(one.get("name")) for one in loaded.manifest.get("sources") or []]
     state["sources"] = list(dict.fromkeys([*named, *pipeline.source_lock(body)]))
+    # 변환이 대응에 안 쓴 열(ADR 0115) — 결정기록에 없는 것을 할 일로 올린다.
+    state["unused_columns"] = [
+        str(one.get("column"))
+        for one in loaded.manifest.get("unused_columns") or []
+        if isinstance(one, dict) and one.get("column")
+    ]
     state["unresolved"] = len(loaded.unresolved)
     state["objects"] = sum(len(batch.rows) for batch in loaded.objects)
     state["digest"] = pipeline.digest(body)
@@ -722,6 +729,25 @@ def status(folder: Path) -> dict[str, Any]:
                 steps.append(
                     f"{one['name']}: 추출 — run_init 뒤 objects/ · relations/ 를 쓴다"
                 )
+    # **대응에 안 쓴 열** — 원천마다 마지막 변환이 버린 열 가운데 결정기록에 이름이 없는 것.
+    # 원천에 새 열이 생기거나 쓸 열을 빠뜨리면 여기 뜬다(ADR 0115).
+    decided = (
+        (folder / DECISIONS).read_text(encoding="utf-8")
+        if (folder / DECISIONS).exists()
+        else ""
+    )
+    for one in sources:
+        latest = [run for run in runs if one["name"] in run["sources"] and not run["closed"]]
+        if not latest or one["kind"] not in {"표", "엑셀"}:
+            continue
+        named = latest[-1].get("unused_columns") or []
+        open_ = [name for name in named if name not in decided]
+        if open_:
+            shown = " · ".join(open_[:8]) + (f" 외 {len(open_) - 8}" if len(open_) > 8 else "")
+            steps.append(
+                f"{one['name']}: 대응에 안 쓴 열 {len(open_)}개(결정기록에 없음) — {shown}. "
+                "버릴지 · 대응에 넣을지 사람에게 묻고 decision_record(topic=「버린 열」)"
+            )
     for one in sources:
         seen = one.get("last")
         if seen and not seen["same"] and not seen["redo"]:

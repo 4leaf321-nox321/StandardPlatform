@@ -10,7 +10,8 @@ AI 가 Word 에서 글만 뽑아 읽으면 그림이 본문 어디에 있었는�
       draft.md        글 초안 — 그림은 `![캡션](media/image3.png?w=60)` 한 줄
       media/          쓰인 그림만, 읽는 차례대로 image1.png …(같은 그림은 한 파일)
       manifest.json   그림마다 차례 · 파일 · 원래 이름 · 형식 · 바꿨는지 · 폭 · 캡션 ·
-                      바로 앞 문단 글, 그리고 못 옮긴 것과 그 이유
+                      바로 앞 문단 글, 그리고 못 옮긴 것과 그 이유, 문서가 밝힌 약어 ·
+                      약칭 후보(`terms` — 말 · 풀이 · 초안의 줄 · 인용)
 
 그 뒤는 AI 가 한다(`AGENTS.md` 「Word 문서를 문서 속성으로」): 그림마다 플랫폼 MCP 의
 `attachment_upload_prepare` → `curl` 로 올려 첨부 id 를 받고, 그림 줄의 경로를
@@ -1705,6 +1706,7 @@ class Extracted:
     figures: list[dict[str, Any]]
     not_moved: list[dict[str, Any]]
     notes: list[str]
+    terms: list[dict[str, Any]] = field(default_factory=list)
 
 
 def folder_name(name: str) -> str:
@@ -1766,6 +1768,92 @@ def _check_out(out: Path) -> None:
         )
 
 
+# --------------------------------------------------------------------------
+# 문서가 밝힌 약어 · 약칭(ADR 0115) — 후보만. 별칭으로 넣을지는 AI 가 문서를 보고 정한다.
+
+_WORD = r"[가-힣A-Za-z0-9·]{1,20}"
+_ABBR = r"[A-Z][A-Z0-9&]{1,5}"
+_QUOTE_OPEN = "\u2018\u201c'\"「『"  # 홑 · 겹 굽은 따옴표, 곧은 따옴표, 낫표
+_QUOTE_CLOSE = "\u2019\u201d'\"」』"
+TERM_SPELLED = re.compile(
+    rf"(?<!\S)((?:{_WORD}\s){{0,3}}[가-힣A-Za-z0-9]*[가-힣])\s?\(({_ABBR})\)"
+)
+"""「시장 불량률(FFR)」 — 앞의 말이 풀이, 괄호 안의 영문 대문자 2~6자가 약어."""
+TERM_ABBR_FIRST = re.compile(rf"(?<![A-Za-z0-9])({_ABBR})\s?\(([^()\n]{{2,40}})\)")
+"""「FFR(Field Failure Rate)」 · 「FFR(시장 불량률)」 — 약어가 먼저, 괄호 안이 풀이."""
+TERM_HEREAFTER = re.compile(
+    rf"(?<!\S)((?:{_WORD}\s){{0,3}}{_WORD})\s?\(\s*(?:이하|약칭)\s*[:,]?\s*"
+    rf"[{_QUOTE_OPEN}]?([^{_QUOTE_CLOSE})\n]{{1,20}}?)[{_QUOTE_CLOSE}]?"
+    r"\s*(?:(?:이)?라\s*(?:한다|함|칭함|칭한다))?\s*\)"
+)
+"""「개선 과제(이하 「본 과제」)」 · 「품질 회의(약칭: 품회)」 — 괄호 앞 말이 풀이."""
+TERMS_MAX = 200
+QUOTE_CHARS = 120
+NOT_TERMS = frozenset({"생략", "중략", "같음", "동일", "동", "참조", "상동"})
+"""「(이하 생략)」 · 「(이하 같음)」 — 약칭이 아니라 늘 쓰는 말."""
+_LEADING_PARTICLE = re.compile(r"^\S+(?:은|는|을|를|에서|으로|에는)\s+(?=\S)")
+
+
+def _meaning(text: str) -> str:
+    """풀이 앞에 딸려 온 문장 머리(「올해는 시장 불량률」 의 「올해는」)를 떼어 낸다."""
+    text = text.strip(" ,:")
+    while (trimmed := _LEADING_PARTICLE.sub("", text, count=1)) != text:
+        text = trimmed
+    return text
+
+
+def _quote(line: str, start: int, end: int) -> str:
+    """그 줄에서 찾은 자리 둘레 — 별칭 note(200자)에 넣을 수 있게 짧게."""
+    text = line.strip()
+    if len(text) <= QUOTE_CHARS:
+        return text
+    shift = len(line) - len(line.lstrip())
+    middle = (start + end) // 2 - shift
+    begin = max(0, min(middle - QUOTE_CHARS // 2, len(text) - QUOTE_CHARS))
+    piece = text[begin : begin + QUOTE_CHARS]
+    return ("…" if begin else "") + piece + ("…" if begin + QUOTE_CHARS < len(text) else "")
+
+
+def term_candidates(draft: str) -> list[dict[str, Any]]:
+    """초안에서 **문서가 스스로 밝힌** 약어 · 약칭 — 말 · 풀이 · 초안의 줄 · 인용.
+
+    짐작한 약어는 싣지 않는다 — 문서가 「풀이(약어)」 · 「약어(풀이)」 · 「(이하 「…」)」 로
+    적은 것만. 같은 말 · 풀이는 처음 나온 줄 하나로. 그림 줄은 보지 않는다."""
+    found: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def keep(term: str, meaning: str, number: int, line: str, span: tuple[int, int]) -> None:
+        term, meaning = term.strip(), _meaning(meaning)
+        if not term or not meaning or term == meaning or term in NOT_TERMS:
+            return
+        if (term, meaning) in found:
+            return
+        found[(term, meaning)] = {
+            "term": term,
+            "meaning": meaning,
+            "line": number,
+            "quote": _quote(line, *span),
+        }
+
+    for number, line in enumerate(draft.splitlines(), start=1):
+        if len(found) >= TERMS_MAX:
+            break
+        if line.lstrip().startswith("!["):
+            continue
+        for match in TERM_HEREAFTER.finditer(line):
+            keep(match[2], match[1], number, line, match.span())
+        for match in TERM_SPELLED.finditer(line):
+            keep(match[2], match[1], number, line, match.span())
+        for match in TERM_ABBR_FIRST.finditer(line):
+            meaning = match[2]
+            # 「ABC(2024)」 · 「ABC(이하 …)」 는 풀이가 아니다.
+            if not re.search(r"[가-힣A-Za-z]{2}", meaning):
+                continue
+            if re.match(r"\s*(이하|약칭)", meaning):
+                continue
+            keep(match[1], meaning, number, line, match.span())
+    return list(found.values())[:TERMS_MAX]
+
+
 def extract(source: Path, out: Path) -> Extracted:
     """.docx 하나 → `out/` 에 `draft.md` · `media/` · `manifest.json`. 같은 자리에 다시 꺼내면
     새로 만든다(그 폴더는 이 도구가 만든 것이어야 한다)."""
@@ -1786,6 +1874,7 @@ def extract(source: Path, out: Path) -> Extracted:
     if reader.textboxes:
         remarks.append(f"글상자 {reader.textboxes}개의 글을 그 자리에 문단으로 옮겼습니다")
     figures = [_figure_entry(one) for one in reader.figures]
+    terms = term_candidates(draft)
     not_moved = [
         {key: entry[key] for key in ("order", "kind", "caption", "before", "line", "reason")}
         for entry in figures
@@ -1801,6 +1890,8 @@ def extract(source: Path, out: Path) -> Extracted:
         "figures": figures,
         "not_moved": not_moved,
         "notes": remarks,
+        # 문서가 밝힌 약어 · 약칭 후보(ADR 0115) — 별칭으로 넣을지는 AI 가 문서를 보고 정한다.
+        "terms": terms,
     }
 
     # 새 폴더에 다 쓴 뒤 바꿔 끼운다 — 중간에 멈춰도 옛 결과가 반쯤 지워진 채 남지 않게.
@@ -1824,7 +1915,7 @@ def extract(source: Path, out: Path) -> Extracted:
         ) from None
     if old.exists():
         shutil.rmtree(old, ignore_errors=True)
-    return Extracted(out, len(draft), figures, not_moved, remarks)
+    return Extracted(out, len(draft), figures, not_moved, remarks, terms)
 
 
 def _sha256(path: Path) -> str:
@@ -1847,6 +1938,13 @@ def summary(result: Extracted, shown: str) -> str:
     ]
     lines += [f"  {one['order']}. 못 옮김 — {one['reason']}" for one in result.not_moved]
     lines += [f"- {note}" for note in result.notes]
+    if result.terms:
+        lines.append(
+            f"- 문서가 밝힌 약어 · 약칭 후보 {len(result.terms)}개(manifest.json 의 terms) — "
+            "별칭으로 넣을지는 문서를 보고 정한다: "
+            + " · ".join(f"{one['term']}={one['meaning']}" for one in result.terms[:8])
+            + (" …" if len(result.terms) > 8 else "")
+        )
     lines.append(
         "플랫폼에는 아무것도 올리지 않았습니다. 다음: 그림마다 플랫폼 MCP "
         "attachment_upload_prepare → curl, 그림 줄의 경로를 photo:<첨부 id> 로, "

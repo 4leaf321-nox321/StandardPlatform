@@ -1005,6 +1005,66 @@ class QualityReportOut(BaseModel):
     안 센 것을 말하지 않으면 사람은 「걸린 것이 없다」 로 읽는다."""
 
 
+class AiUsageMadeOut(BaseModel):
+    month: str
+    """`YYYY-MM`(UTC)."""
+    channel: str
+    """`screen` · `kit` · `mcp` · `gateway` · `token` · `datasource` · `job` · `other`."""
+    label: str
+    objects: int
+    relations: int
+
+
+class AiUsageCorrectedOut(BaseModel):
+    key: str
+    """통로(`corrected`) 또는 확신도 구간(`calibration`)."""
+    label: str
+    made: int
+    corrected: int
+    """만든 뒤 30일 안에 사람이 화면에서 칸을 고친 수 — 하한."""
+
+
+class AiUsagePlanOut(BaseModel):
+    channel: str
+    label: str
+    planned: int
+    applied: int
+    cancelled: int
+    failed: int
+    waiting: int
+    abandoned: int
+    """파일 보관 기간이 지나 이제 적용할 수 없는 계획."""
+    working: int
+
+
+class AiUsageReviewOut(BaseModel):
+    kind: str
+    origin: str
+    label: str
+    decided: int
+    recommended: int
+    followed: int
+
+
+class QualityAiUsageOut(BaseModel):
+    """AI 활용 현황(ADR 0115) — 수만. 이름 · 값은 없다."""
+
+    months: list[str]
+    made: list[AiUsageMadeOut]
+    """달마다 · 통로마다 만든 객체 · 관계 수."""
+    corrected: list[AiUsageCorrectedOut]
+    """기계가 만든 객체 가운데 사람이 고친 몫 — 통로마다."""
+    calibration: list[AiUsageCorrectedOut]
+    """같은 몫을 확신도 구간마다 — 보정 곡선."""
+    plans: list[AiUsagePlanOut]
+    """최근 30일 계획의 끝 — 통로마다."""
+    review: list[AiUsageReviewOut]
+    """검토함 결정의 출처마다 추천을 따른 수 — 사람이 하나씩 정한 결정만."""
+    window: str
+    """고친 몫을 센 객체를 만든 기간."""
+    notes: list[str]
+
+
 # --- 통계 ----------------------------------------------------------------
 
 

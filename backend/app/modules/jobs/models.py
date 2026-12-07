@@ -162,6 +162,11 @@ class Job(Base):
     requested_by_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
     )
+    actor_client: Mapped[str | None] = mapped_column(String(40), nullable=True)
+    """작업을 넣은 요청의 통로(`X-Client` — `sp-pipeline` · `sp-mcp` …, ADR 0115). 워커가
+    돌릴 때 되살려 작업 안의 감사 기록에도 남는다."""
+    actor_token: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    """작업을 넣은 개인 토큰의 이름 — 화면(로그인)이 넣었으면 None."""
     workspace_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True),
         ForeignKey("workspaces.id", ondelete="SET NULL"),

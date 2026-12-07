@@ -1636,6 +1636,33 @@ def test_적재_도구가_맞춤과_검수를_보낸다() -> None:
     assert b'"action":"remove"' in seen[-1].content
 
 
+def test_품질_보고에_AI_활용_현황은_시스템_관리자만_붙는다() -> None:
+    """ADR 0115 — `kind` 없이 부르면 `ai_usage` 를 더 묻고, 403(시스템 관리자 아님)이면 칸을
+    안 붙인다(오류로 읽히지 않게). 키트와 갈리도록 MCP 는 `X-Client: sp-mcp` 를 밝힌다."""
+    allowed = {"yes": True}
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/api/objects/quality/ai-usage":
+            if not allowed["yes"]:
+                denied = {"error": {"code": "AUTH-0003", "message": "x"}}
+                return httpx.Response(403, json=denied)
+            return httpx.Response(200, json={"months": ["2026-12"], "made": [], "notes": []})
+        return httpx.Response(200, json={"kinds": []})
+
+    seen = _serve(respond)
+    got = asyncio.run(server.quality_report(_ctx("Bearer t")))
+    assert got["ai_usage"]["months"] == ["2026-12"]
+    assert seen[-1].headers["X-Client"] == "sp-mcp"
+
+    allowed["yes"] = False
+    got = asyncio.run(server.quality_report(_ctx("Bearer t")))
+    assert "ai_usage" not in got and "error" not in got
+
+    before = len(seen)
+    asyncio.run(server.quality_report(_ctx("Bearer t"), kind="orphan"))
+    assert len(seen) == before + 1, "한 종류만 볼 때는 더 묻지 않는다"
+
+
 def test_채울_곳과_별칭_후보가_그대로_건너간다() -> None:
     """「어디부터 채우나」 와 못 찾은 말 — **붙이기 · 무시는 미리 보기가 기본이다.** 별칭은 그
     뒤로 이름 풀이 · 검색 · 적재가 전부 쓰므로, 틀리게 붙인 별칭은 틀린 객체로 풀린다."""

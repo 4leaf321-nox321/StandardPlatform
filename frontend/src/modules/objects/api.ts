@@ -932,9 +932,59 @@ function importForm(
   return form
 }
 
+/** AI 활용 현황(ADR 0115) — 수만. 설치 전체라 시스템 관리자만(그 밖은 403). */
+export interface AiUsageMade {
+  month: string
+  channel: string
+  label: string
+  objects: number
+  relations: number
+}
+
+export interface AiUsageCorrected {
+  key: string
+  label: string
+  made: number
+  /** 만든 뒤 30일 안에 사람이 화면에서 칸을 고친 수 — 하한. */
+  corrected: number
+}
+
+export interface AiUsagePlan {
+  channel: string
+  label: string
+  planned: number
+  applied: number
+  cancelled: number
+  failed: number
+  waiting: number
+  abandoned: number
+  working: number
+}
+
+export interface AiUsageReview {
+  kind: string
+  origin: string
+  label: string
+  decided: number
+  recommended: number
+  followed: number
+}
+
+export interface AiUsage {
+  months: string[]
+  made: AiUsageMade[]
+  corrected: AiUsageCorrected[]
+  calibration: AiUsageCorrected[]
+  plans: AiUsagePlan[]
+  review: AiUsageReview[]
+  window: string
+  notes: string[]
+}
+
 export const qualityApi = {
   report: (kind?: string) =>
     api.get<QualityReport>(`/objects/quality/report${kind ? `?kind=${kind}` : ''}`),
+  aiUsage: () => api.get<AiUsage>('/objects/quality/ai-usage'),
 }
 
 /** 검수 대기 별칭 한 줄 — 기계가 붙였고 사람이 아직 안 본 것. */

@@ -856,6 +856,7 @@ def _record(
             type_slug=(item.type_slug if item else "")[:64],
             workspace_id=item.workspace_id if item else None,
             decided_by_id=user.id,
+            origin=(item.origin if item else "")[:20],
         )
     )
 
@@ -1699,6 +1700,7 @@ class Accuracy:
     decided: int
     recommended: int
     followed: int
+    origin: str = ""
 
 
 #: 확신도 구간 — 「0.9 이상은 믿어도 되나」 를 이것으로 잰다.
@@ -1765,6 +1767,59 @@ def accuracy(db: Session, user: User) -> tuple[list[Accuracy], list[Accuracy]]:
         for name, _low, _high in BANDS
     ]
     return by_kind, by_band
+
+
+#: 결정한 항목의 출처(`ReviewDecision.origin`)를 사람 말로 — 관계 제안의 `origin` 과 별칭
+#: 후보가 찾힌 길(ADR 0115). 관계 제안의 말은 `objects.proposals.ORIGIN_LABELS` 와 같다.
+ORIGIN_LABELS = {
+    "user": "사람",
+    "mcp": "AI(MCP)",
+    "rule": "규칙",
+    "datasource": "데이터 소스",
+    "import": "파일 가져오기",
+    "name": "이름으로 찾음",
+    "meaning": "뜻으로 찾음",
+}
+
+
+def accuracy_by_origin(db: Session, user: User) -> list[Accuracy]:
+    """출처마다 추천을 따랐나(ADR 0115) — **사람이 하나씩 정한 결정**(`AUTO_EVIDENCE_MODES`)만.
+    「추천대로 모두」 · 자동 확인은 늘 추천을 따르므로 세면 비율이 부푼다. 출처를 모르는 옛
+    결정(마이그레이션 0112 전)은 빠진다."""
+    followed = func.count().filter(
+        ReviewDecision.followed.is_(True), ReviewDecision.undone_at.is_(None)
+    )
+    out = []
+    for kind, origin, decided, recommended, kept in db.execute(
+        select(
+            ReviewDecision.kind,
+            ReviewDecision.origin,
+            func.count(),
+            func.count().filter(ReviewDecision.recommended.isnot(None)),
+            followed,
+        )
+        .where(
+            _visible_decisions(db, user),
+            ReviewDecision.status == "done",
+            ReviewDecision.origin != "",
+            ReviewDecision.mode.in_(AUTO_EVIDENCE_MODES),
+        )
+        .group_by(ReviewDecision.kind, ReviewDecision.origin)
+        .order_by(ReviewDecision.kind, ReviewDecision.origin)
+    ):
+        provider = registry.get(kind)
+        out.append(
+            Accuracy(
+                kind=kind,
+                label=f"{provider.label if provider else kind} · "
+                f"{ORIGIN_LABELS.get(origin, origin)}",
+                decided=int(decided),
+                recommended=int(recommended),
+                followed=int(kept),
+                origin=origin,
+            )
+        )
+    return out
 
 
 def maintenance_links(db: Session, user: User) -> dict[str, str]:

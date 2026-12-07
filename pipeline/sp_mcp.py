@@ -422,11 +422,13 @@ def docx_extract(work: str, source: str, name: str = "") -> dict[str, Any]:
     못 옮긴 것과 이유). `name` 을 비우면 원천 이름 — 같은 이름으로 다시 부르면 새로 꺼낸다.
 
     돌려주는 것: `files`(올릴 파일 — 같은 그림은 한 번, 셸에서 보이는 `local_path`) ·
-    `figures`(그림 자리마다 초안의 줄과 그 파일) · `not_moved`(못 옮긴 것과 이유). 그
-    뒤(`pipeline_guide("docx")`): 초안을 다듬고(`work_read` · `work_write`)
-    **`document_push`** — 키트가 초안 · 그림을 파일 그대로 올려 계획을 보이고, 사람이
-    「좋다」 하면 `document_apply`. 본문을 플랫폼 MCP `document_write` 의 인자로 옮겨 적지
-    않는다(여러 건이면 토큰이 들고 옮기다 틀린다)."""
+    `figures`(그림 자리마다 초안의 줄과 그 파일) · `not_moved`(못 옮긴 것과 이유) ·
+    `terms`(문서가 「시장 불량률(FFR)」 · 「FFR(풀이)」 · 「(이하 「본 과제」)」 로 **스스로
+    밝힌** 약어 · 약칭 후보 — 말 · 풀이 · 초안의 줄 · 인용. 별칭으로 넣을지는 AI 가 문서를 보고
+    정하고, 넣으면 인용을 별칭의 `note` 에). 그 뒤(`pipeline_guide("docx")`): 초안을
+    다듬고(`work_read` · `work_write`) **`document_push`** — 키트가 초안 · 그림을 파일
+    그대로 올려 계획을 보이고, 사람이 「좋다」 하면 `document_apply`. 본문을 플랫폼 MCP
+    `document_write` 의 인자로 옮겨 적지 않는다(여러 건이면 토큰이 들고 옮기다 틀린다)."""
     folder = _work(work)
     path = _source(folder, source)
     out = sp_work.inside(folder / sp_work.DOCS, sp_docx.folder_name(name or path.stem))
@@ -459,6 +461,7 @@ def docx_extract(work: str, source: str, name: str = "") -> dict[str, Any]:
         ],
         "not_moved": result.not_moved,
         "notes": result.notes,
+        "terms": result.terms,
         "next": [
             f'초안을 읽고 원본과 맞춰 다듬는다 — work_read(work, "{shown}/{sp_docx.DRAFT}") · '
             "고칠 곳만 work_write(그림 줄 `![캡션](media/imageN.png?w=60)` 은 그대로 둔다)",
@@ -470,7 +473,16 @@ def docx_extract(work: str, source: str, name: str = "") -> dict[str, Any]:
             "서버 본문과 sha256 으로 견준다(화면이 편하면 jobs[].link 에서 「적용」 뒤 "
             "document_check)",
             "not_moved(못 옮긴 그림)는 사람에게 알린다",
-        ],
+        ]
+        + (
+            [
+                "terms(문서가 밝힌 약어 · 약칭 후보)는 그룹 정리의 「3-1 우리끼리 쓰는 말 "
+                "· 약어」 에 옮겨 가리키는 것(객체 · 정의 · 없음/여럿)을 판단표에 적는다 — "
+                "별칭으로 넣으면 인용을 note 에, 문서가 밝히지 않은 짐작은 넣지 않는다"
+            ]
+            if result.terms
+            else []
+        ),
     }
 
 
@@ -665,6 +677,9 @@ def run_validate(work: str, run: str, ask_platform: bool = True) -> dict[str, An
 
     `ask_platform` 이면(기본) **끝점이 풀리는지도 플랫폼에 묻는다** — 가리키는 것이 없거나
     이름이 여럿과 맞는 것을 여기서 잡는다. 이름이 빈 행이 이미 있는 객체를 고치는 것인지도.
+    실행의 정의 파일이 플랫폼의 지금 정의와 다른 칸(이름 · 설명 · 도움말 · 단위 · 고를 값)이
+    있으면 「정의 파일이 오래됐을 수 있음」 경고 — 바꾸려던 것이 아니면 `platform_schema` 로
+    받아 `02-정의` 를 갱신한다(이대로 넣으면 사람이 화면에서 고친 값을 되돌린다).
     예전에는 미리 보기에서야 알았고, 미리 보기는 계획을 세우느라 몇 분이 걸린다. `SP_SERVER` ·
     `SP_TOKEN` 이 없으면 모양만 본다.
     """

@@ -95,6 +95,57 @@ def mask(value: str) -> str:
     return "".join(out)
 
 
+#: 대응이 원천의 열을 가리키는 자리 — 값 뽑기(`column`) · 해석기의 검증(`suffix_of` ·
+#: `when_column`).
+_COLUMN_KEYS = ("column", "suffix_of", "when_column")
+
+
+def used_columns(spec: dict[str, Any]) -> set[str]:
+    """대응 파일이 읽는 원천의 열 — 타입 · 관계 · 해석기 어디서든."""
+    out: set[str] = set()
+
+    def walk(node: Any) -> None:
+        if isinstance(node, dict):
+            for key, value in node.items():
+                if key in _COLUMN_KEYS and isinstance(value, str):
+                    out.add(value.strip())
+                else:
+                    walk(value)
+        elif isinstance(node, list):
+            for one in node:
+                walk(one)
+
+    walk([spec.get("types"), spec.get("relations"), spec.get("parsers")])
+    return out
+
+
+def unused_columns(
+    table: Table, spec: dict[str, Any], decided: str = ""
+) -> list[dict[str, Any]]:
+    """대응에 안 쓴 열마다 찬 행 수 · 가린 모양 · 결정기록에 이름이 있나(ADR 0115).
+
+    대응에 안 쓴 열은 실행 폴더에 아무 흔적도 없이 버려졌다 — 원천에 새 열이 생겨도, 쓸 열을
+    빠뜨려도 아무도 몰랐다. 결정기록(`decided` — `결정기록.md` 의 글)에 그 열 이름이 있으면
+    사람이 이미 정한 것으로 본다."""
+    used = used_columns(spec)
+    out: list[dict[str, Any]] = []
+    for name in table.header:
+        if name in used:
+            continue
+        values = [str(row.get(name) or "").strip() for _number, row in table.rows]
+        filled = [one for one in values if one]
+        out.append(
+            {
+                "column": name,
+                "filled": len(filled),
+                "rows": len(values),
+                "shape": _top(Counter(mask(one) for one in filled), 3) if filled else "",
+                "decided": bool(decided) and name in decided,
+            }
+        )
+    return out
+
+
 def _top(counter: Counter[str], limit: int = TOP) -> str:
     shown = " · ".join(f"{name} {count}" for name, count in counter.most_common(limit))
     rest = len(counter) - limit
@@ -1225,6 +1276,12 @@ def convert(
 
     mapping = Mapping(spec, table, keys=keys)
     _ask_platform(mapping, server, token)
+    decisions = base / sp_work.DECISIONS if base is not None else None
+    unused = unused_columns(
+        table,
+        spec,
+        decisions.read_text(encoding="utf-8") if decisions and decisions.exists() else "",
+    )
     ontology: dict[str, Any] | None = None
     if spec.get("ontology"):
         ontology_path = within(str(spec["ontology"]))
@@ -1251,6 +1308,11 @@ def convert(
     if edges:
         manifest["relations_order"] = [one.relation for one in edges]
     manifest["notes"] = _mapping_notes(mapping, mapping_path, mapping_digest)
+    if unused:
+        # 작업 상태가 읽는다 — 결정기록에 없는 열을 사람에게 묻는 할 일로(플랫폼에는 안 간다).
+        manifest["unused_columns"] = [
+            {key: one[key] for key in ("column", "filled", "rows")} for one in unused
+        ]
     pipeline._write(manifest_path, manifest)
     if ontology is not None:
         pipeline._write(run / pipeline.ONTOLOGY, ontology)
@@ -1297,7 +1359,9 @@ def convert(
         if found is not None and ontology is not None
         else []
     )
-    text = _report(mapping, mapping_path, results, run, len(unresolved), edges, gaps=gaps)
+    text = _report(
+        mapping, mapping_path, results, run, len(unresolved), edges, gaps=gaps, unused=unused
+    )
     (run / REPORT).write_text(text + "\n", encoding="utf-8")
     return not unresolved, text
 
@@ -1542,6 +1606,7 @@ def _report(
     edges: list[EdgeResult] | None = None,
     *,
     gaps: list[str] | None = None,
+    unused: list[dict[str, Any]] | None = None,
 ) -> str:
     table = mapping.table
     lines = [
@@ -1598,6 +1663,24 @@ def _report(
         lines.append("")
         lines.extend(parser.report())
     lines.append("")
+    if unused:
+        open_ = [one for one in unused if not one["decided"]]
+        lines.append(
+            f"대응에 안 쓴 열 {len(unused)}개"
+            + (
+                f" — 결정기록에 없는 {len(open_)}개는 버릴지 · 대응에 넣을지 사람에게 묻고 "
+                "decision_record 에 남긴다:"
+                if open_
+                else " — 모두 결정기록에 있습니다:"
+            )
+        )
+        for one in unused:
+            lines.append(
+                f"  - {one['column']} — 찬 행 {one['filled']}/{one['rows']}"
+                + (f" · 모양 {one['shape']}" if one["shape"] else "")
+                + (" (결정기록에 있음)" if one["decided"] else "")
+            )
+        lines.append("")
     if unresolved:
         lines.append(f"미해결 {unresolved}건 → {pipeline.UNRESOLVED} — 답을 정한 뒤 비우세요")
     if gaps:

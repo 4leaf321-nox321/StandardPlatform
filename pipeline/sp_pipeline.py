@@ -1941,7 +1941,13 @@ def summarize(result: dict[str, Any], *, limit: int = 20) -> str:
         changed = [c for c in ontology.get("changes", []) if c.get("action") != "unchanged"]
         lines.append(f"정의: 바뀌는 것 {len(changed)}건")
         for change in changed[:limit]:
-            lines.append(f"  {change.get('action')} {change.get('kind')} {change.get('slug')}")
+            # 고치는 것이면 바뀌는 칸 이름까지 — 「update property part.spec」 만으로는 사람이
+            # 고친 이름을 되돌리는지 모른다(ADR 0115).
+            fields = [str(one) for one in change.get("fields") or []]
+            lines.append(
+                f"  {change.get('action')} {change.get('kind')} {change.get('slug')}"
+                + (f" ({', '.join(fields)})" if fields else "")
+            )
         for warning in ontology.get("warnings", []):
             lines.append(f"  경고: {warning}")
         for error in ontology.get("errors", []):
@@ -2112,13 +2118,80 @@ def cmd_pull(
     return "\n".join(lines)
 
 
+DRIFT_FIELDS: dict[str, tuple[str, ...]] = {
+    "types": ("label", "description"),
+    "properties": ("label", "help", "unit", "enum_options"),
+    "relation_types": ("label", "description", "inverse_label"),
+}
+"""정의 파일과 플랫폼의 지금 정의를 견주는 칸 — 사람이 화면에서 고치는 말이다(ADR 0115)."""
+DRIFT_SHOWN = 8
+
+
+def definition_drift(run: Run, schema: dict[str, Any]) -> list[str]:
+    """이 실행의 정의 파일이 플랫폼의 **지금 정의**와 다른 칸 — 「타입.키(칸들)」 로.
+
+    정의 파일은 받은 그때의 사본이다. 그 뒤 온톨로지 담당이 화면에서 이름 · 도움말을 고쳤으면
+    이대로 넣을 때 그 값을 되돌린다. 바꾸려던 것일 수도 있어 막지 않는다 — 플랫폼에 없는
+    타입 · 칸(새로 만드는 것)과 파일이 적지 않은 칸은 견주지 않는다."""
+    mine = run.ontology or {}
+    theirs = {
+        str(one.get("slug")): one for one in schema.get("types") or [] if isinstance(one, dict)
+    }
+    relations = {
+        str(one.get("slug")): one
+        for one in schema.get("relation_types") or []
+        if isinstance(one, dict)
+    }
+    found: list[str] = []
+
+    def compare(name: str, ours: dict[str, Any], current: dict[str, Any], kind: str) -> None:
+        moved = [
+            field
+            for field in DRIFT_FIELDS[kind]
+            if field in ours and (ours.get(field) or None) != (current.get(field) or None)
+        ]
+        if moved:
+            found.append(f"{name}({', '.join(moved)})")
+
+    for one in mine.get("types") or []:
+        if not isinstance(one, dict) or str(one.get("slug")) not in theirs:
+            continue
+        slug = str(one["slug"])
+        compare(slug, one, theirs[slug], "types")
+        current = {
+            str(prop.get("key")): prop
+            for prop in theirs[slug].get("properties") or []
+            if isinstance(prop, dict)
+        }
+        for prop in one.get("properties") or []:
+            if isinstance(prop, dict) and str(prop.get("key")) in current:
+                key = str(prop["key"])
+                compare(f"{slug}.{key}", prop, current[key], "properties")
+    for one in mine.get("relation_types") or []:
+        if isinstance(one, dict) and str(one.get("slug")) in relations:
+            compare(f"rel.{one['slug']}", one, relations[str(one["slug"])], "relation_types")
+    if not found:
+        return []
+    shown = " · ".join(found[:DRIFT_SHOWN]) + (
+        f" 외 {len(found) - DRIFT_SHOWN}곳" if len(found) > DRIFT_SHOWN else ""
+    )
+    return [
+        "정의 파일이 오래됐을 수 있음 — 플랫폼의 지금 정의와 다른 칸 "
+        f"{len(found)}곳: {shown}. "
+        "바꾸려던 것이 아니면 platform_schema 로 지금 정의를 받아 02-정의 를 갱신한다(이대로 "
+        "넣으면 사람이 화면에서 고친 값을 되돌린다 — 미리 보기가 누가 · 언제 고쳤는지 말한다)"
+    ]
+
+
 def check_endpoints(run: Run, server: str, token: str) -> Report:
     """**끝점이 풀리나** — 플랫폼에 물어 미리 본다(검증의 선택 단계).
 
     예전에는 이것을 `preview` 에서야 알았다. 미리 보기는 계획을 세우느라 몇 분이 걸리고,
     그 몇 분 뒤에 「이름이 여럿과 맞는다」 를 듣는다. 물어서 아는 것은 먼저 묻는다.
 
-    보는 것 넷:
+    보는 것 다섯:
+    - 실행의 정의 파일이 플랫폼의 **지금 정의**(이름 · 설명 · 도움말 · 단위 · 고를 값)와
+      다른가 — 다르면 「정의 파일이 오래됐을 수 있음」(ADR 0115, `definition_drift`)
     - 관계의 출발점(`src`)이 그 타입에서 **하나로 정해지나**
     - 관계의 **도착점(`dst`)** 도 — 관계 종류가 허락한 타입에서(여럿이면 그 중 하나에서).
       예전에는 출발점만 봐서, 도착점이 없는 파일이 미리 보기까지 가서야 막혔다
@@ -2127,6 +2200,12 @@ def check_endpoints(run: Run, server: str, token: str) -> Report:
       붙는다(그 사실은 아무 데도 안 적힌다)
     """
     report = Report()
+    if run.ontology:
+        # 정의 파일이 플랫폼의 지금 정의보다 낡았나(ADR 0115) — 못 읽으면 건너뛴다(경고일 뿐).
+        with contextlib.suppress(Stop):
+            schema = _get_json(server, token, "/api/ontology/schema", who="플랫폼")
+            if isinstance(schema, dict):
+                report.warnings.extend(definition_drift(run, schema))
     # 이 실행의 정의가 만드는 타입 · 인터페이스 — 플랫폼에 아직 없어도 된다.
     defined: set[str] = {
         str(one.get("slug"))

@@ -1,7 +1,9 @@
 """끊긴 질문을 남긴다 — 답을 못 받고 끊긴 물음과 그 모양(ADR 0031, `CutQuestion`).
 
 시간 상한(504)에 걸린 목록 · 통계는 오류 처리기가(`errors.register_error_handlers`), SPARQL 의
-거절(그래프가 큼 · 빠진 기록 타입)은 그 경로가 남긴다. 같은 모양이면 같은 물음이라 화면이 묶어
+거절(그래프가 큼 · 빠진 기록 타입)은 그 경로가 남긴다. SPARQL 이 **0건 · 오류**로 끝난 것도
+값을 가린 모양으로 남긴다(`sparql_empty` · `sparql_error`, ADR 0115) — AI 가 어디서
+헛도는지. 같은 모양이면 같은 물음이라 화면이 묶어
 「몇 번 · 몇 명」 을 보인다(`server/performance.cut_stats`).
 
 **따로 세션으로 넣는다** — 요청의 트랜잭션은 거절과 함께 버려진다. **넣다가 실패해도 응답은
@@ -31,6 +33,8 @@ KIND_LABELS = {
     "timeout": "시간 상한",
     "too_big": "그래프가 큼",
     "records": "빠진 기록 타입",
+    "sparql_empty": "SPARQL 0건",
+    "sparql_error": "SPARQL 오류",
 }
 
 #: SPARQL 질의문은 이만큼만 — 물음을 알아볼 만큼. 긴 VALUES 목록이 표를 키우지 않게.

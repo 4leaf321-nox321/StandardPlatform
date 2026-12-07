@@ -32,6 +32,7 @@ from app.modules.notifications import services as notifications
 from app.modules.workspaces.models import WorkspaceMember
 from app.shared import events, extensions, readguard
 from app.shared.errors import AppError, Conflict, Forbidden, NotFound, code
+from app.shared.request_context import acting, get_actor_client, get_actor_token
 
 log = logging.getLogger(__name__)
 
@@ -220,6 +221,9 @@ def enqueue(
         input_file_id=input_file.id if input_file is not None else None,
         parent_id=parent.id if parent is not None else None,
         requested_by_id=user.id if user is not None else None,
+        # 넣은 요청의 통로 · 토큰 — 워커가 되살려 작업 안의 기록에도 남긴다(ADR 0115).
+        actor_client=get_actor_client(),
+        actor_token=get_actor_token(),
         workspace_id=workspace_id,
         progress={},
     )
@@ -980,7 +984,7 @@ def run(job: Job, *, worker_id: str) -> Outcome:
     커밋된 것(소스마다 커밋하는 동기화 차례 등)이 있으면 요약을 보낸다 — 들어간 것은
     들어간 것이다.
     """
-    with events.job_scope() as tally:
+    with acting(job.actor_client, job.actor_token), events.job_scope() as tally:
         outcome = _run(job, worker_id=worker_id)
     if tally.total:
         try:

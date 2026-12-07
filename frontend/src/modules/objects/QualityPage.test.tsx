@@ -7,7 +7,13 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 
-const qualityApi = vi.hoisted(() => ({ report: vi.fn() }))
+import { ApiError } from '@/shared/api/client'
+
+const qualityApi = vi.hoisted(() => ({ report: vi.fn(), aiUsage: vi.fn() }))
+// AI 활용 현황은 따로 시험한다(`AiUsage.test`) — 여기서는 시스템 관리자가 아닌 사람(403).
+qualityApi.aiUsage.mockRejectedValue(
+  new ApiError(403, { error: { code: 'AUTH-0003', message: '시스템 관리자만' } }),
+)
 const aliasReviewApi = vi.hoisted(() => ({ pending: vi.fn(), review: vi.fn() }))
 // 채울 곳 · 별칭 후보는 따로 시험한다(`FillPriorities.test` · `AliasCandidatesDialog.test`).
 const fillApi = vi.hoisted(() => ({

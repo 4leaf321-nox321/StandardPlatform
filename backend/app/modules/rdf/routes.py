@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
 import re
 import time
@@ -13,7 +14,6 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from rdflib import RDF, RDFS, Graph, Literal, URIRef, Variable
-from rdflib.paths import Path
 from rdflib.plugins.sparql.algebra import translateQuery
 from rdflib.plugins.sparql.parser import expandUnicodeEscapes, parseQuery
 from rdflib.plugins.sparql.parserutils import CompValue
@@ -22,7 +22,8 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import get_db
 from app.modules.accounts.models import User
-from app.modules.rdf import export, store
+from app.modules.objects.resolve import near_options
+from app.modules.rdf import check, export, store
 from app.shared import cut_questions
 from app.shared.auth import current_user
 from app.shared.errors import AppError, Conflict, Forbidden, code
@@ -170,24 +171,6 @@ def _refuse_words(text: str) -> None:
             raise Conflict(code("RDF", 2), f"질의에 쓸 수 없는 말입니다: {word}")
 
 
-def _algebra_iris(node: Any, out: set[str] | None = None) -> set[str]:
-    """파싱한 질의 나무에 나오는 IRI 전부 — 삼중 패턴 · 속성 경로(`sp:a/sp:b`, `^sp:a`) ·
-    FILTER 안까지. 접두어를 무엇으로 적었든 풀린 IRI 로 본다."""
-    found = out if out is not None else set()
-    if isinstance(node, URIRef):
-        found.add(str(node))
-    elif isinstance(node, dict):  # CompValue 도 dict 다
-        for value in node.values():
-            _algebra_iris(value, found)
-    elif isinstance(node, (list, tuple, set, frozenset)):
-        for value in node:
-            _algebra_iris(value, found)
-    elif isinstance(node, Path):
-        for value in vars(node).values():
-            _algebra_iris(value, found)
-    return found
-
-
 def _plain_literals(node: Any, out: list[str] | None = None) -> list[str]:
     """**꼬리표 · 형 없는 글자**가 값과 그대로 견줘지는 자리 — 삼중 패턴의 목적어, `VALUES`,
     `FILTER(?x = "…")`(변수와 견줄 때만 — `STR(?x) = "…"` 는 맞는 꼴이다)."""
@@ -245,11 +228,14 @@ def _empty_hints(
     algebra: Any,
     names: export.Names,
     present: Callable[[set[str], set[str]], tuple[set[str], set[str]]],
+    *,
+    tags_said: bool = False,
 ) -> list[str]:
     """0건일 때 **까닭을 짐작해** 말한다(오류 없이 0건이면 AI 는 「없다」 로 읽는다). `present`
-    는 (술어, 타입) → 그래프에 **있는** (술어, 타입)."""
+    는 (술어, 타입) → 그래프에 **있는** (술어, 타입). `tags_said` — 꼬리표가 맞지 않는 자리를
+    이미 칸마다 말했으면(`check`) 넓은 짐작은 거듭하지 않는다."""
     notes: list[str] = []
-    plain = list(dict.fromkeys(_plain_literals(algebra)))
+    plain = [] if tags_said else list(dict.fromkeys(_plain_literals(algebra)))
     if plain:
         shown = ", ".join(f'"{one}"' for one in plain[:_HINT_NAMES])
         notes.append(
@@ -288,20 +274,6 @@ _KNOWN_PREDICATES = frozenset(
 )
 
 
-def _asks_records(algebra: Any, names: export.Names, slugs: list[str]) -> list[str]:
-    """빠진 기록 타입 중 질의가 부르는 것 — 그 타입(`sp:<slug>`) · 그 칸(`sp:<slug>.<칸>`) ·
-    그 개체(`<base>o/<slug>/…`)."""
-    iris = _algebra_iris(algebra)
-    hit: list[str] = []
-    for slug in slugs:
-        kind = str(names.type_(slug))
-        field = f"{names.ns}{slug}."
-        individual = f"{names.base}o/{slug}/"
-        if any(one == kind or one.startswith((field, individual)) for one in iris):
-            hit.append(slug)
-    return hit
-
-
 def _algebra_names(node: Any, seen: set[str] | None = None) -> set[str]:
     """파싱한 질의 나무에 나오는 마디 이름 전부 — `SERVICE` 는 `ServiceGraphPattern` 이다."""
     out = seen if seen is not None else set()
@@ -313,6 +285,120 @@ def _algebra_names(node: Any, seen: set[str] | None = None) -> set[str]:
         for value in node:
             _algebra_names(value, out)
     return out
+
+
+#: 0건으로 끝난 질의의 `cut_questions.code` — 오류가 아니라 「답이 비었다」 의 묶음 이름.
+EMPTY_CODE = "APP-RDF-EMPTY"
+
+#: 글자 자리 — `_OPAQUE` 의 글자 꼴과 같다.
+_STRING = re.compile(
+    r"'''(?:'{0,2}(?:[^'\\]|\\.))*'''"
+    r'|"""(?:"{0,2}(?:[^"\\]|\\.))*"""'
+    r"|'(?:[^'\\\n\r]|\\.)*'"
+    r'|"(?:[^"\\\n\r]|\\.)*"'
+)
+_NUMBER = re.compile(r"(?<![\w:.\-])[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?(?![\w:])")
+
+
+def masked(query: str, names: export.Names) -> str:
+    """질의의 **모양만** — 글자는 `"…"`, 수는 `0`, 개체 IRI 는 `<…/o/<타입>/…>`(ADR 0115).
+
+    0건 · 오류로 끝난 질의를 모아 「AI 가 어디서 헛도나」 를 보되, 사람이 친 값(이름 · 식별자 ·
+    수치)은 남기지 않는다. 술어 · 타입 이름 · 변수 · 꼬리표(`@ko`)는 그대로다."""
+    out = _STRING.sub('"…"', query)
+    individual = re.compile(rf"<{re.escape(names.base)}o/([a-z][a-z0-9_]*)/[^>]*>")
+    out = individual.sub(lambda match: f"<…/o/{match[1]}/…>", out)
+    pieces = re.split(r"(<[^<>\s]*>)", out)
+    return "".join(
+        piece if piece.startswith("<") else _NUMBER.sub("0", piece) for piece in pieces
+    )
+
+
+def _note(request: Request, payload: QueryRequest, kind: str, error: str) -> None:
+    """0건 · 오류로 끝난 질의를 끊긴 질문으로 — 값을 가린 모양으로(ADR 0115)."""
+    cut_questions.note(
+        request,
+        kind,
+        error,
+        cut_questions.sparql_shape(payload.types, masked(payload.query, _names(request))),
+    )
+
+
+def _refuse_findings(
+    request: Request, payload: QueryRequest, findings: check.Findings
+) -> None:
+    """모르는 이름 · 추론 없이는 없는 술어 — 0건으로 답하지 않고 422 로 고칠 꼴을 말한다."""
+    if findings.unknown:
+        shown = "; ".join(
+            one.name + (f" — 가까운 이름: {', '.join(one.near)}" if one.near else "")
+            for one in findings.unknown[: check.SHOWN]
+        )
+        _note(request, payload, "sparql_error", code("RDF", 7))
+        raise AppError(
+            code("RDF", 7),
+            f"정의에 없는 이름을 불렀습니다: {shown}. 그대로면 오류 없이 0건이라 「없다」 로 "
+            "읽힙니다 — 이름은 rdf_schema(정의)로 봅니다(타입 sp:<타입>, 칸 sp:<타입>.<키>, "
+            "관계 sp:rel.<종류>, 관계의 칸 sp:rel.<종류>-<키>).",
+            status=422,
+            details={
+                "unknown": [{"name": one.name, "near": one.near} for one in findings.unknown]
+            },
+        )
+    if findings.infer_only:
+        shown = "; ".join(f"{one.name} — {one.instead}" for one in findings.infer_only)
+        _note(request, payload, "sparql_error", code("RDF", 9))
+        raise AppError(
+            code("RDF", 9),
+            f"추론(infer=true)에서만 값이 생기는 술어를 추론 없이 불렀습니다: {shown}. "
+            "그대로면 오류 없이 0건입니다.",
+            status=422,
+            details={
+                "infer_only": [
+                    {"name": one.name, "instead": one.instead} for one in findings.infer_only
+                ]
+            },
+        )
+
+
+def _require_scope(
+    request: Request,
+    payload: QueryRequest,
+    vocab: check.Vocabulary,
+    found: check.Uses,
+    names: export.Names,
+) -> None:
+    """`types` 로 좁혔을 때 — 모르는 slug, 그리고 범위 밖이라 0건이 될 타입 · 칸 · 관계."""
+    asked = payload.types or []
+    unknown = [one for one in asked if one not in vocab.types and one not in vocab.interfaces]
+    if unknown:
+        known = sorted([*vocab.types, *vocab.interfaces])
+        near = {one: near_options(one, known) for one in unknown}
+        _note(request, payload, "sparql_error", code("RDF", 7))
+        raise AppError(
+            code("RDF", 7),
+            "`types` 에 정의에 없는 타입이 있습니다: "
+            + "; ".join(
+                one + (f" — 가까운 이름: {', '.join(near[one])}" if near[one] else "")
+                for one in unknown
+            )
+            + " — 그대로면 그 타입은 범위에 안 들어 오류 없이 0건입니다.",
+            status=422,
+            details={"types": unknown, "near": near},
+        )
+    chosen = set(asked)
+    for slug in asked:
+        chosen |= vocab.interfaces.get(slug, set())
+    misses = check.scope_misses(found, vocab, names, chosen)
+    if misses:
+        _note(request, payload, "sparql_error", code("RDF", 8))
+        raise Conflict(
+            code("RDF", 8),
+            f"질의가 범위(`types`) 밖의 타입을 부릅니다: {', '.join(misses)} — 그 타입의 "
+            "객체 · 칸 · 거기서 나가는 관계는 그래프에 없어 오류 없이 0건입니다. `types` 에 "
+            "더해 다시 부르세요(관계의 도착 쪽은 범위 밖이어도 IRI 로 이어진다 — 그 이름까지 "
+            "읽으려면 그 타입도 더한다).",
+            details={"add_types": misses},
+        )
 
 
 @router.post("/query", response_model=QueryOut)
@@ -346,19 +432,28 @@ def query(
     if "ServiceGraphPattern" in _algebra_names(prepared.algebra):
         raise Conflict(code("RDF", 2), "질의에 쓸 수 없는 말입니다: service")
 
+    # **부르는 이름을 정의와 견준다**(ADR 0115) — 틀린 이름 · 추론에서만 있는 술어는 그래프에
+    # 트리플이 없어 오류 없이 0건이었다. 어느 저장소가 답하든 같다.
+    vocab = check.vocabulary(db)
+    found = check.uses(prepared.algebra)
+    findings = check.inspect(found, vocab, names, infer=payload.infer)
+    _refuse_findings(request, payload, findings)
+
     # **사본이 있으면 사본으로**(ADR 0070) — 기록까지 전부 · 객체 상한 없음. 추론은 사본에 없고
     # (속성 경로 `+` · `^` 로 묻는다), 부서로 좁힌 설치에서는 모든 부서를 보는 사람만(사본에는
     # 부서 구분이 없다) — 그 밖은 지금처럼 메모리에 세운다.
     copy = store.available()
     if copy is not None and not payload.infer and sees_everything(user):
-        return _from_copy(copy, payload, names, prepared.algebra)
+        return _from_copy(copy, payload, names, prepared.algebra, request, findings.notes)
 
     # **안 좁혔으면 기록 타입은 뺀다**(ADR 0031) — 기록 수천만 건이 5만 객체 상한에 걸려 코어를
     # 건너뛰는 물음까지 막히던 것. 빠진 기록을 부르는 질의는 0건이 아니라 거절로 — 0건이면
     # 「없다」 로 읽힌다.
     types = payload.types
     left_out: list[str] = []
-    if not types:
+    if types:
+        _require_scope(request, payload, vocab, found, names)
+    else:
         logs = sorted(one.slug for one in export.record_types(db))
         if logs:
             types = export.default_types(db)
@@ -369,7 +464,7 @@ def query(
                     f"물을 기록 타입을 적으세요: {', '.join(logs)}",
                 )
             left_out = logs
-            asked = _asks_records(prepared.algebra, names, logs)
+            asked = check.asks_records(found, names, logs)
             if asked:
                 cut_questions.note(
                     request,
@@ -420,8 +515,9 @@ def query(
     try:
         result = graph.query(prepared)
         answer = bool(result.askAnswer) if result.type == "ASK" else None
-        found = [] if answer is not None else list(islice(result, payload.limit + 1))
+        rows_found = [] if answer is not None else list(islice(result, payload.limit + 1))
     except Exception as failure:  # rdflib 의 평가 오류도 종류가 많다
+        _note(request, payload, "sparql_error", code("RDF", 4))
         raise Conflict(code("RDF", 4), f"질의를 이해하지 못했습니다: {failure}") from failure
     elapsed = int((time.perf_counter() - started) * 1000)
 
@@ -438,20 +534,20 @@ def query(
         )
     columns = [str(one) for one in (result.vars or [])]
     rows: list[dict[str, Any]] = []
-    truncated = len(found) > payload.limit
-    notes = (
-        []
-        if found
-        else _empty_hints(
+    truncated = len(rows_found) > payload.limit
+    notes = list(findings.notes)
+    if not rows_found:
+        _note(request, payload, "sparql_empty", EMPTY_CODE)
+        notes += _empty_hints(
             prepared.algebra,
             names,
             lambda preds, classes: (
                 {one for one in preds if (None, URIRef(one), None) in graph},
                 {one for one in classes if (None, RDF.type, URIRef(one)) in graph},
             ),
+            tags_said=bool(findings.notes),
         )
-    )
-    for row in found[: payload.limit]:
+    for row in rows_found[: payload.limit]:
         values = list(row) if isinstance(row, tuple) else []
         rows.append(
             {
@@ -507,7 +603,12 @@ def _present_in_copy(
 
 
 def _from_copy(
-    copy: store.Copy, payload: QueryRequest, names: export.Names, algebra: Any = None
+    copy: store.Copy,
+    payload: QueryRequest,
+    names: export.Names,
+    algebra: Any,
+    request: Request,
+    said: list[str],
 ) -> QueryOut:
     prefixes = _prefixes(names)
     started = time.perf_counter()
@@ -529,16 +630,17 @@ def _from_copy(
             for row in out["rows"]
         ]
         truncated = bool(out["truncated"])
-    notes: list[str] = []
-    if out["kind"] != "ask" and not rows and algebra is not None:
-        try:
-            notes = _empty_hints(
+    notes = list(said)
+    if out["kind"] != "ask" and not rows:
+        _note(request, payload, "sparql_empty", EMPTY_CODE)
+        # 짐작을 못 해도 답은 그대로 — 0건은 0건이다.
+        with contextlib.suppress(AppError):
+            notes += _empty_hints(
                 algebra,
                 names,
                 lambda preds, classes: _present_in_copy(copy, names, preds, classes),
+                tags_said=bool(said),
             )
-        except AppError:
-            notes = []  # 짐작을 못 해도 답은 그대로 — 0건은 0건이다
     return QueryOut(
         columns=columns,
         rows=rows,

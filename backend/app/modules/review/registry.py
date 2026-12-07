@@ -111,6 +111,9 @@ class Item:
     """요청 안에서 처리하기에 큰 것 — 그러면 그 묶음은 작업으로 간다."""
     payload: dict[str, Any] = field(default_factory=dict)
     """제공자가 `check` · `apply` 에서 다시 쓰는 것 — 화면에는 안 나간다."""
+    origin: str = ""
+    """항목이 어디서 왔나(ADR 0115) — 결정 기록(`ReviewDecision.origin`)에 남아 출처마다 추천을
+    따른 비율을 센다. 관계 제안은 제안의 `origin`, 별칭 후보는 `name` · `meaning`."""
 
 
 @dataclass

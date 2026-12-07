@@ -12,6 +12,8 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -71,6 +73,20 @@ def set_actor_token(name: str | None) -> None:
     holder = _actor.get()
     if holder is not None:
         holder["token"] = name
+
+
+@contextmanager
+def acting(client: str | None, token: str | None) -> Iterator[None]:
+    """워커가 작업을 돌리는 동안 — **그 작업을 넣은 요청의** 통로 · 토큰을 되살린다(ADR 0115).
+
+    예전에는 워커의 감사 기록이 모두 통로 없음이라, 키트가 넣은 묶음 적재와 사람이 화면에서
+    올린 파일이 갈리지 않았다. 사람인가(`humanedits.by_human` — 토큰이 없나)의 판정도 작업
+    안에서 같은 답을 낸다."""
+    held = _actor.set({"client": client, "token": token})
+    try:
+        yield
+    finally:
+        _actor.reset(held)
 
 
 class RequestIdMiddleware:

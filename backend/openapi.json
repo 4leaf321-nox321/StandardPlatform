@@ -9944,6 +9944,28 @@
         }
       }
     },
+    "/api/objects/quality/ai-usage": {
+      "get": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Quality Ai Usage",
+        "description": "**AI 활용 현황**(ADR 0115) — 달마다 · 통로(화면 · 정제 키트 · MCP · 토큰 · 작업)마다\n만든 객체 · 관계 수, 기계가 만든 객체를 사람이 30일 안에 고친 몫(하한)과 확신도 구간별 몫,\n최근 30일 계획의 적용 · 취소, 검토함 결정의 출처마다 추천을 따른 수. 수만 — 이름 · 값은\n없다. 설치 전체를 세므로 시스템 관리자만.",
+        "operationId": "quality_ai_usage_api_objects_quality_ai_usage_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QualityAiUsageOut"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/objects/quality/report": {
       "get": {
         "tags": [
@@ -23433,7 +23455,7 @@
           "review"
         ],
         "summary": "Review Accuracy",
-        "description": "**추천이 얼마나 맞나** — 처리한 결정 중 추천이 있던 것에서 사람이 추천대로 한 몫.\n종류마다, 그리고 확신도 구간마다(「0.9 이상은 믿어도 되나」). 복원한 결정은 따른 것으로\n세지 않는다.",
+        "description": "**추천이 얼마나 맞나** — 처리한 결정 중 추천이 있던 것에서 사람이 추천대로 한 몫.\n종류마다, 확신도 구간마다(「0.9 이상은 믿어도 되나」), 출처마다(AI · 규칙 · 이름 · 뜻 —\n사람이 하나씩 정한 결정만, ADR 0115). 복원한 결정은 따른 것으로 세지 않는다.",
         "operationId": "review_accuracy_api_review_decisions_accuracy_get",
         "responses": {
           "200": {
@@ -26476,6 +26498,67 @@
         ],
         "title": "AiToolOut"
       },
+      "AiUsageCorrectedOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "made": {
+            "type": "integer",
+            "title": "Made"
+          },
+          "corrected": {
+            "type": "integer",
+            "title": "Corrected"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "made",
+          "corrected"
+        ],
+        "title": "AiUsageCorrectedOut"
+      },
+      "AiUsageMadeOut": {
+        "properties": {
+          "month": {
+            "type": "string",
+            "title": "Month"
+          },
+          "channel": {
+            "type": "string",
+            "title": "Channel"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "objects": {
+            "type": "integer",
+            "title": "Objects"
+          },
+          "relations": {
+            "type": "integer",
+            "title": "Relations"
+          }
+        },
+        "type": "object",
+        "required": [
+          "month",
+          "channel",
+          "label",
+          "objects",
+          "relations"
+        ],
+        "title": "AiUsageMadeOut"
+      },
       "AiUsageOut": {
         "properties": {
           "period": {
@@ -26515,6 +26598,97 @@
           "items"
         ],
         "title": "AiUsageOut"
+      },
+      "AiUsagePlanOut": {
+        "properties": {
+          "channel": {
+            "type": "string",
+            "title": "Channel"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "planned": {
+            "type": "integer",
+            "title": "Planned"
+          },
+          "applied": {
+            "type": "integer",
+            "title": "Applied"
+          },
+          "cancelled": {
+            "type": "integer",
+            "title": "Cancelled"
+          },
+          "failed": {
+            "type": "integer",
+            "title": "Failed"
+          },
+          "waiting": {
+            "type": "integer",
+            "title": "Waiting"
+          },
+          "abandoned": {
+            "type": "integer",
+            "title": "Abandoned"
+          },
+          "working": {
+            "type": "integer",
+            "title": "Working"
+          }
+        },
+        "type": "object",
+        "required": [
+          "channel",
+          "label",
+          "planned",
+          "applied",
+          "cancelled",
+          "failed",
+          "waiting",
+          "abandoned",
+          "working"
+        ],
+        "title": "AiUsagePlanOut"
+      },
+      "AiUsageReviewOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "origin": {
+            "type": "string",
+            "title": "Origin"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "decided": {
+            "type": "integer",
+            "title": "Decided"
+          },
+          "recommended": {
+            "type": "integer",
+            "title": "Recommended"
+          },
+          "followed": {
+            "type": "integer",
+            "title": "Followed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "origin",
+          "label",
+          "decided",
+          "recommended",
+          "followed"
+        ],
+        "title": "AiUsageReviewOut"
       },
       "AlertCheckOut": {
         "properties": {
@@ -53290,6 +53464,76 @@
         "title": "PulseOut",
         "description": "한 장이 바뀌었나 — 화면이 10~15초마다 묻는다(탭이 보일 때만). 판 번호가 바뀌었을 때만 한\n장을 다시 받는다."
       },
+      "QualityAiUsageOut": {
+        "properties": {
+          "months": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Months"
+          },
+          "made": {
+            "items": {
+              "$ref": "#/components/schemas/AiUsageMadeOut"
+            },
+            "type": "array",
+            "title": "Made"
+          },
+          "corrected": {
+            "items": {
+              "$ref": "#/components/schemas/AiUsageCorrectedOut"
+            },
+            "type": "array",
+            "title": "Corrected"
+          },
+          "calibration": {
+            "items": {
+              "$ref": "#/components/schemas/AiUsageCorrectedOut"
+            },
+            "type": "array",
+            "title": "Calibration"
+          },
+          "plans": {
+            "items": {
+              "$ref": "#/components/schemas/AiUsagePlanOut"
+            },
+            "type": "array",
+            "title": "Plans"
+          },
+          "review": {
+            "items": {
+              "$ref": "#/components/schemas/AiUsageReviewOut"
+            },
+            "type": "array",
+            "title": "Review"
+          },
+          "window": {
+            "type": "string",
+            "title": "Window"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "months",
+          "made",
+          "corrected",
+          "calibration",
+          "plans",
+          "review",
+          "window",
+          "notes"
+        ],
+        "title": "QualityAiUsageOut",
+        "description": "AI 활용 현황(ADR 0115) — 수만. 이름 · 값은 없다."
+      },
       "QualityFindingOut": {
         "properties": {
           "kind": {
@@ -57781,6 +58025,11 @@
             "type": "string",
             "title": "Kind"
           },
+          "origin": {
+            "type": "string",
+            "title": "Origin",
+            "default": ""
+          },
           "label": {
             "type": "string",
             "title": "Label"
@@ -57835,6 +58084,14 @@
             },
             "type": "array",
             "title": "Bands"
+          },
+          "origins": {
+            "items": {
+              "$ref": "#/components/schemas/ReviewAccuracyLineOut"
+            },
+            "type": "array",
+            "title": "Origins",
+            "default": []
           }
         },
         "type": "object",

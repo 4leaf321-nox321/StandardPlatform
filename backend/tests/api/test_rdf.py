@@ -592,7 +592,7 @@ def test_관계의_칸이_선의_진술로_나가고_0건이면_까닭을_짐작
     )
     assert made.status_code == 201, made.text
 
-    def ask(body: str) -> dict[str, Any]:
+    def ask(body: str, status: int = 200) -> dict[str, Any]:
         got = client.post(
             "/api/rdf/query",
             json={
@@ -603,7 +603,7 @@ def test_관계의_칸이_선의_진술로_나가고_0건이면_까닭을_짐작
             },
             headers=admin.headers,
         )
-        assert got.status_code == 200, got.text
+        assert got.status_code == status, got.text
         return dict(got.json())
 
     found = ask(
@@ -629,5 +629,7 @@ def test_관계의_칸이_선의_진술로_나가고_0건이면_까닭을_짐작
     assert len(tagged["rows"]) == 1 and tagged["notes"] == []
     fine = ask('SELECT ?s WHERE { ?s rdfs:label ?l FILTER(STR(?l) = "없는이름") }')
     assert fine["rows"] == [] and fine["notes"] == [], "STR() 로 견준 것은 맞는 꼴이다"
-    wrong = ask("SELECT ?s WHERE { ?s sp:key ?k }")
-    assert any("sp:key" in one or "ns#key" in one for one in wrong["notes"]), wrong
+    # 정의에 없는 술어는 0건 + 짐작이 아니라 거절이다(ADR 0115).
+    wrong = ask("SELECT ?s WHERE { ?s sp:key ?k }", status=422)
+    assert wrong["error"]["code"] == code("RDF", 7)
+    assert wrong["error"]["details"]["unknown"][0]["name"] == "sp:key"

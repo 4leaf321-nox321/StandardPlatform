@@ -72,6 +72,10 @@ class ReviewDecision(Base):
     signature: Mapped[str] = mapped_column(String(64), default="", server_default="")
     undo: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
     undoable: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    origin: Mapped[str] = mapped_column(String(20), default="", server_default="")
+    """결정한 항목의 출처(ADR 0115) — 관계 제안은 그 제안의 `origin`(`user` · `mcp` · `rule` ·
+    `datasource` · `import`), 별칭 후보는 `name`(이름 · 식별자 · 별칭으로 찾힘) · `meaning`
+    (뜻으로 찾힘). 모르면 빈 글자."""
     type_slug: Mapped[str] = mapped_column(String(64), default="", server_default="")
     workspace_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("workspaces.id", ondelete="SET NULL"), nullable=True

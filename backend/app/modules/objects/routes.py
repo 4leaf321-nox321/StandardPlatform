@@ -42,6 +42,7 @@ from app.modules.metrics import access as metric_access
 from app.modules.metrics.models import MetricDef
 from app.modules.objects import (
     access,
+    aiusage,
     aliases,
     bulk,
     bulkedit,
@@ -64,6 +65,7 @@ from app.modules.objects import (
     misses,
     paths,
     photos,
+    proposal_review,
     proposals,
     quality,
     refedges,
@@ -95,6 +97,10 @@ from app.modules.objects.models import (
     SavedView,
 )
 from app.modules.objects.schemas import (
+    AiUsageCorrectedOut,
+    AiUsageMadeOut,
+    AiUsagePlanOut,
+    AiUsageReviewOut,
     AliasAttachObjectOut,
     AliasAttachPlanOut,
     AliasAttachRequest,
@@ -161,6 +167,7 @@ from app.modules.objects.schemas import (
     PartOut,
     PointOut,
     PointsOut,
+    QualityAiUsageOut,
     QualityFindingOut,
     QualityHitOut,
     QualityReportOut,
@@ -229,7 +236,7 @@ from app.modules.ontology.services import (
 )
 from app.modules.workspaces.models import Workspace
 from app.shared import audit, querycap, readguard, sheets, viewlimits
-from app.shared.auth import current_user
+from app.shared.auth import current_user, require_system_admin
 from app.shared.errors import AppError, Conflict, Forbidden, NotFound, code
 from app.shared.pagination import clamp_limit, is_machine
 from app.shared.permissions import (
@@ -548,6 +555,37 @@ def _tree_spec(object_type: ObjectType) -> tuple[str | None, graph.ParentEnd]:
 # `/{type_slug}` 보다 **앞에** 선다 — 뒤에 두면 `quality` 를 타입 slug 로 읽고 404 를 낸다.
 
 
+@router.get("/quality/ai-usage", response_model=QualityAiUsageOut)
+def quality_ai_usage(
+    user: User = Depends(require_system_admin), db: Session = Depends(get_db)
+) -> QualityAiUsageOut:
+    """**AI 활용 현황**(ADR 0115) — 달마다 · 통로(화면 · 정제 키트 · MCP · 토큰 · 작업)마다
+    만든 객체 · 관계 수, 기계가 만든 객체를 사람이 30일 안에 고친 몫(하한)과 확신도 구간별 몫,
+    최근 30일 계획의 적용 · 취소, 검토함 결정의 출처마다 추천을 따른 수. 수만 — 이름 · 값은
+    없다. 설치 전체를 세므로 시스템 관리자만."""
+    usage = aiusage.report(db, user)
+    return QualityAiUsageOut(
+        months=usage.months,
+        made=[AiUsageMadeOut(**vars(one)) for one in usage.made],
+        corrected=[AiUsageCorrectedOut(**vars(one)) for one in usage.corrected],
+        calibration=[AiUsageCorrectedOut(**vars(one)) for one in usage.calibration],
+        plans=[AiUsagePlanOut(**vars(one)) for one in usage.plans],
+        review=[
+            AiUsageReviewOut(
+                kind=one.kind,
+                origin=one.origin,
+                label=one.label,
+                decided=one.decided,
+                recommended=one.recommended,
+                followed=one.followed,
+            )
+            for one in usage.review
+        ],
+        window=usage.window,
+        notes=usage.notes,
+    )
+
+
 @router.get("/quality/report", response_model=QualityReportOut)
 def quality_report(
     kind: str | None = Query(default=None, description="한 종류만"),
@@ -862,6 +900,8 @@ def accept_relation_proposal(
     만들기가 거절하면 사람 말로 거절하고 제안은 열린 채로 남는다(OBJECTS-0141 · 0143)."""
     row = proposals.get(db, user, proposal_id)
     proposals.accept(db, user, row, note=payload.note if payload else "")
+    # 검토함 밖의 확정도 결정 기록에 — 출처마다 받아들인 비율을 센다(ADR 0115).
+    proposal_review.record_elsewhere(db, user, row, accepted=True)
     db.commit()
     return _proposal_out(proposals.views(db, user, [row])[0])
 
@@ -876,6 +916,7 @@ def reject_relation_proposal(
     """**거절** — 까닭을 남긴다. 같은 제안이 다시 오면 만들지 않고 이 까닭을 돌려준다."""
     row = proposals.get(db, user, proposal_id)
     proposals.reject(db, user, row, note=payload.note if payload else "")
+    proposal_review.record_elsewhere(db, user, row, accepted=False)
     db.commit()
     return _proposal_out(proposals.views(db, user, [row])[0])
 

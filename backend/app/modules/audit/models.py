@@ -168,7 +168,8 @@ class CutQuestion(Base):
     )
     kind: Mapped[str] = mapped_column(String(16))
     """`timeout`(시간 상한) · `too_big`(SPARQL 그래프 · 추론이 큼) · `records`(SPARQL 이 빠진
-    기록 타입을 부름)."""
+    기록 타입을 부름) · `sparql_empty`(SPARQL 0건) · `sparql_error`(SPARQL 오류 · 모르는 이름 ·
+    범위 밖, ADR 0115 — 둘은 질의의 값을 가린 모양)."""
     code: Mapped[str] = mapped_column(String(40))
     """사람이 받은 오류 코드 — `APP-COMMON-0504` · `APP-RDF-0005` …"""
     method: Mapped[str] = mapped_column(String(10))

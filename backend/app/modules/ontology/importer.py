@@ -33,6 +33,7 @@ from app.modules.objects import edges as edge_rule
 from app.modules.objects.models import ObjectInstance, ObjectRelation
 from app.modules.ontology import (
     bounded,
+    edited,
     interfaces,
     managed,
     quantity,
@@ -235,6 +236,9 @@ class Plan:
     """**값을 훑지 않은** 종류 변경 — 값이 많거나 타입이 커서 요청 안에서 변환하기에 크다
     (`retype.deferral`). 요청 안의 적용은 막고 작업으로 보낸다(`deferred_refusal`)."""
     deferred_why: dict[str, str] = field(default_factory=dict)
+    touched: list[edited.Touched] = field(default_factory=list)
+    """사람이 읽는 칸(이름 · 설명 · 도움말 · 단위 · 고를 값)을 바꾸는 수정 — 사람이 화면에서
+    고친 값을 되돌리는지 계획 끝에 본다(ADR 0115)."""
     """속성 이름 → 미룬 까닭(「값이 있는 객체가 …건을 넘어 」 · 「객체가 …건인 큰 타입이라
     」)."""
 
@@ -584,6 +588,7 @@ def plan(
             out.changes.append(
                 Change("type", slug, "update" if fields else "unchanged", fields)
             )
+            _touch(out, "object_types", object_type, slug, fields)
             _warn_type_risks(db, object_type, one, out)
 
         _plan_properties(
@@ -633,6 +638,7 @@ def plan(
             out.changes.append(
                 Change("relation_type", slug, "update" if fields else "unchanged", fields)
             )
+            _touch(out, "relation_types", relation, slug, fields)
             _warn_relation_risks(db, relation, one, out)
         _plan_properties(
             db,
@@ -694,7 +700,15 @@ def plan(
     _check_type_views(payload, types, after, out)
 
     _refuse_managed(out, types, relations, iface_rows, source)
+    # 사람이 화면에서 고친 값을 되돌리는 수정 — 막지 않고 말한다(ADR 0115).
+    out.warnings.extend(edited.reverts(db, out.touched))
     return out
+
+
+def _touch(out: Plan, table: str, row: Any, name: str, fields: list[str]) -> None:
+    line = edited.touched(table, row, name, fields)
+    if line is not None:
+        out.touched.append(line)
 
 
 @dataclass(frozen=True)
@@ -946,6 +960,7 @@ def _plan_interfaces(
             out.changes.append(
                 Change("interface", slug, "update" if fields else "unchanged", fields)
             )
+            _touch(out, "object_interfaces", row, slug, fields)
         _plan_properties(
             db,
             slug,
@@ -1214,6 +1229,7 @@ def _plan_properties(
                 owner_kind=owner_kind,
             )
         )
+        _touch(out, "property_defs", found, name, fields)
         if isinstance(owner, ObjectType) and not retyping:
             # 저장된 값이 걸리는 위험은 타입 속성에서만 센다(관계 속성은 셈이 다르다). 종류가
             # 바뀌면 종류 변경의 계획이 말한다 — 「고를 값에서 뺍니다」 는 거기서는 틀린

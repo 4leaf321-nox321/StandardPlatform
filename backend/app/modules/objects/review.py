@@ -339,6 +339,12 @@ def collect_candidates(db: Session, user: User, flt: Filters) -> Collected:
                 group_label=f"「{row.text}」",
                 link="/quality#alias_candidates",
                 priority=float(row.hits),
+                # 맨 위 추천이 이름 · 식별자 · 별칭으로 찾혔나, 뜻으로 찾혔나(ADR 0115).
+                origin=(
+                    ("meaning" if one.suggestions[0].matched == "meaning" else "name")
+                    if one.suggestions
+                    else ""
+                ),
             )
         )
     return Collected(items=items, total=total, notes=notes, cut=cut)

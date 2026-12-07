@@ -482,8 +482,8 @@ def review_accuracy(
     user: User = Depends(current_user), db: Session = Depends(get_db)
 ) -> ReviewAccuracyOut:
     """**추천이 얼마나 맞나** — 처리한 결정 중 추천이 있던 것에서 사람이 추천대로 한 몫.
-    종류마다, 그리고 확신도 구간마다(「0.9 이상은 믿어도 되나」). 복원한 결정은 따른 것으로
-    세지 않는다."""
+    종류마다, 확신도 구간마다(「0.9 이상은 믿어도 되나」), 출처마다(AI · 규칙 · 이름 · 뜻 —
+    사람이 하나씩 정한 결정만, ADR 0115). 복원한 결정은 따른 것으로 세지 않는다."""
     services.require_viewer(db, user)
     kinds, bands = services.accuracy(db, user)
     return ReviewAccuracyOut(
@@ -508,6 +508,18 @@ def review_accuracy(
                 rate=_rate(one.recommended, one.followed),
             )
             for one in bands
+        ],
+        origins=[
+            ReviewAccuracyLineOut(
+                kind=one.kind,
+                origin=one.origin,
+                label=one.label,
+                decided=one.decided,
+                recommended=one.recommended,
+                followed=one.followed,
+                rate=_rate(one.recommended, one.followed),
+            )
+            for one in services.accuracy_by_origin(db, user)
         ],
     )
 

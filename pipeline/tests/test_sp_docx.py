@@ -589,3 +589,46 @@ def test_MCP_도구는_작업_폴더_안만_읽고_쓴다(
     guide = sp_mcp.pipeline_guide("docx")["content"]
     assert "document_push" in guide and "photo:<첨부 id>" in guide
     assert "ADR 0053" in guide
+
+
+def test_문서가_밝힌_약어_약칭만_후보로_꺼낸다(tmp_path: Path) -> None:
+    """ADR 0115 — 「풀이(약어)」 · 「약어(풀이)」 · 「(이하 「…」)」 만. 짐작한 약어는 없다."""
+    body = "".join(
+        [
+            _p(_run("품질 월보"), style="Heading1"),
+            _p(_run("올해는 시장 불량률(FFR)을 0.3% 아래로 낮춘다.")),
+            _p(_run("FFR(Field Failure Rate)은 달마다 잰다. QA 팀이 본다.")),
+            # 굽은 홑따옴표(한글 문서가 흔히 쓰는) — 이스케이프로 적는다(RUF001).
+            _p(
+                _run(
+                    "구조 개선 과제(이하 \u2018본 과제\u2019라 한다)는 "
+                    "품질 회의(약칭: 품회)에서 정한다."
+                )
+            ),
+            _p(_run("세부 일정은 별첨(이하 생략). 모델(A) · ABC(2024) 는 약어가 아니다.")),
+        ]
+    )
+    out = tmp_path / "out"
+    result = sp_docx.extract(_write_docx(tmp_path / "월보.docx", body), out)
+    assert [(one["term"], one["meaning"]) for one in result.terms] == [
+        ("FFR", "시장 불량률"),
+        ("FFR", "Field Failure Rate"),
+        ("본 과제", "구조 개선 과제"),
+        ("품회", "품질 회의"),
+    ], "풀이 없는 「QA」 · 「(이하 생략)」 · 숫자 괄호는 후보가 아니다"
+    first = result.terms[0]
+    draft = (out / sp_docx.DRAFT).read_text(encoding="utf-8").splitlines()
+    assert "시장 불량률(FFR)" in draft[first["line"] - 1], "줄은 초안의 줄 번호"
+    assert first["quote"] == "올해는 시장 불량률(FFR)을 0.3% 아래로 낮춘다."
+    manifest = json.loads((out / sp_docx.MANIFEST).read_text(encoding="utf-8"))
+    assert manifest["terms"] == result.terms
+    shown = sp_docx.summary(result, "out")
+    assert "약어 · 약칭 후보 4개" in shown and "FFR=시장 불량률" in shown
+
+
+def test_긴_줄의_인용은_찾은_자리_둘레만_별칭_note_안에() -> None:
+    line = "가" * 300 + " 시장 불량률(FFR) " + "나" * 300
+    (found,) = sp_docx.term_candidates(line)
+    assert len(found["quote"]) <= sp_docx.QUOTE_CHARS + 2 < 200
+    assert "시장 불량률(FFR)" in found["quote"]
+    assert found["quote"].startswith("…") and found["quote"].endswith("…")

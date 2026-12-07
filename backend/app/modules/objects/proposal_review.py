@@ -35,7 +35,7 @@ from app.modules.objects import access, display, edges, proposals, reviewkit, sy
 from app.modules.objects.models import ObjectInstance, RelationProposal
 from app.modules.ontology import managed
 from app.modules.ontology.models import ObjectType, RelationType
-from app.modules.review import registry
+from app.modules.review import elsewhere, registry
 from app.modules.review.registry import (
     IGNORE,
     Applied,
@@ -66,6 +66,33 @@ CHOICES = (
         detail="제안을 거절 — 같은 제안이 다시 와도 만들지 않고 「거절된 적 있음」 으로 답함",
     ),
 )
+
+
+def record_elsewhere(
+    db: Session, user: User, row: RelationProposal, *, accepted: bool
+) -> None:
+    """객체 화면 · API · MCP 의 확정 · 거절도 결정 기록에(ADR 0115) — 검토함과 같은 추천 규칙
+    (확신도 `RECOMMEND_FROM` 이상이면 「확정」 추천)으로. **부르는 쪽이 커밋한다.**"""
+    recommended = (
+        "accept" if row.confidence is not None and row.confidence >= RECOMMEND_FROM else None
+    )
+    choice = "accept" if accepted else "reject"
+    source = db.get(ObjectInstance, row.src_object_id)
+    source_type = db.get(ObjectType, source.type_id) if source is not None else None
+    elsewhere.record(
+        db,
+        user,
+        kind=KIND,
+        item_id=str(row.id),
+        question=f"관계 제안 — {row.relation}",
+        choice=choice,
+        choice_label=next(one.label for one in CHOICES if one.value == choice),
+        recommended=recommended,
+        confidence=row.confidence if recommended else None,
+        origin=row.origin,
+        type_slug=source_type.slug if source_type is not None else "",
+        workspace_id=source.owner_workspace_id if source is not None else None,
+    )
 
 
 def _manager(db: Session, user: User) -> bool:
@@ -233,6 +260,7 @@ def collect(db: Session, user: User, flt: Filters) -> Collected:
                 link=f"/o/{s_type.slug}/{s.id}",
                 signature=signature,
                 priority=float(row.confidence or 0.0),
+                origin=row.origin,
                 payload={"proposal_id": str(row.id)},
             )
         )

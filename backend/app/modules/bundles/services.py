@@ -193,6 +193,9 @@ def run(
                 changes={
                     **outcome.counts,
                     **({"source": bundle.source} if bundle.source else {}),
+                    # 줄마다 남기지 않은 묶음 — 「AI 활용 현황」 이 이 줄의 수로 센다
+                    # (ADR 0115).
+                    **({"audit": "summary"} if bundle.audit == "summary" else {}),
                 },
             )
             outcome.run_id = journal.finish(db, counts=outcome.counts)
