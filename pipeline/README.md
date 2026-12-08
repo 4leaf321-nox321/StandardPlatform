@@ -212,7 +212,7 @@ python sp_setup.py --platform qings --server http://<새 주소>/qings --move   
 | --- | --- |
 | `pipeline_guide` | 절차 · 형식의 정본(이 폴더의 AGENTS.md, 모델링 규약) |
 | `work_list` · `work_init` · `work_status` | 작업 폴더 — **어디까지 했고 다음이 무엇인지** |
-| `source_profile` · `source_head` | 원천 표 조사(계산) · 앞부분 보기 — 정의 초안(`01-조사/<이름>.draft.json`: 식별자 · 숫자와 단위 · 날짜 · 고를 값 · 잇는 표 후보, 칸마다 근거)도 낸다 |
+| `source_profile` · `source_head` | 원천 표 조사(계산) · 앞부분 보기 — 표 모양(두 줄 머리글 · 합친 칸 · 숨긴 행 · 소계 행 · 엑셀 표시 형식의 단위), 섞인 단위도 센다. 정의 초안(`01-조사/<이름>.draft.json`: 식별자 · 숫자와 단위(단위 떼기 · 바꾸기 대응 `_number`) · 날짜 · 고를 값 · 잇는 표 후보, 칸마다 근거와 원천 열의 도움말, 제안 `pattern` · `unique`)도 낸다 |
 | `source_links` | 원천 사이 키 후보(계산) — 열이 어느 원천의 키 · 플랫폼 축 타입을 가리키는지 몫으로 세고, 참조 후보는 대응 초안(`match`), 잇는 표(BOM)는 관계 종류 · 관계 대응 초안까지. 명령은 `python sp_links.py <원천…> --out 01-조사` |
 | `docx_extract` | Word 원천 → `docs/<이름>/` 에 그림 자리가 든 초안 · 그림 파일(위 「Word 를 문서 속성으로」) |
 | `document_push` · `document_apply` · `document_check` | 초안 · 그림을 파일 그대로 올려 계획 → 사람이 「좋다」 하면 적용 + 대조 · sha256 대조만(ADR 0099) |

@@ -27,6 +27,7 @@ import { Link, useSearchParams } from 'react-router-dom'
 import { BookOpen, Loader2, MessagesSquare, Minus, Search, Sparkles, X } from 'lucide-react'
 
 import { ontologyApi } from '@/modules/ontology/api'
+import type { ListView, PropertyDef } from '@/modules/ontology/api'
 import { searchApi } from '@/modules/search/api'
 import type { SearchDefinition, SearchResult } from '@/modules/search/api'
 import { conditionKey } from '@/modules/objects/urlConditions'
@@ -66,6 +67,20 @@ export default function SearchPage() {
   }
   /** 사이드바 묶음 — 「사이드바 묶음 제외」 의 고를 거리. 못 받으면 그 고르기만 안 선다. */
   const groups = useResource(() => ontologyApi.groups(), [])
+  /**
+   * 좁힌 타입의 목록이 무엇으로 찾나(`list_view.search`) — 「목록에서 보기」 옆에, 목록이 다른
+   * 칸으로 찾아 수가 다를 수 있으면 말한다(ADR 0117). 못 받으면 그 말만 안 선다.
+   */
+  const listSearch = useResource(
+    () =>
+      type
+        ? Promise.all([ontologyApi.types(), ontologyApi.properties(type)]).then(
+            ([types, properties]) =>
+              listSearchNote(types.find((one) => one.slug === type)?.list_view, properties),
+          )
+        : Promise.resolve(null),
+    [type],
+  )
 
   // 칸에 친 글자는 따로 든다 — 한 글자 칠 때마다 주소를 바꾸면 뒤로가기가
   // 글자 수만큼 쌓여 이전 검색으로 못 돌아간다.
@@ -411,6 +426,22 @@ export default function SearchPage() {
           onChange={(next) => go({ offset: next })}
         />
       )}
+      {/* **좁혔으면 그 타입의 목록으로 넘긴다**(ADR 0117) — 조건 · 통계 · 내보내기는 목록에
+          있다. 게시판의 「모두 보기」 와 같은 꼴. */}
+      {data && type && q && (
+        <p className="mt-3 text-sm">
+          <Link
+            to={`/o/${type}?q=${encodeURIComponent(q)}`}
+            className="text-primary underline-offset-4 hover:underline"
+          >
+            목록에서 보기
+          </Link>
+          <span className="text-muted-foreground"> — 조건 · 통계 · 내보내기는 목록에서</span>
+          {listSearch.data && (
+            <span className="text-muted-foreground block text-xs">{listSearch.data}</span>
+          )}
+        </p>
+      )}
       {data && !type && everything(data) > data.items.length && (
         <p className="text-muted-foreground mt-3 text-sm">
           {everything(data).toLocaleString()}건 중 {data.items.length}건을 보고 있습니다. 위에서
@@ -493,6 +524,13 @@ export default function SearchPage() {
         <p className="text-muted-foreground mt-3 text-xs">
           뜻으로 찾기를 지금 사용할 수 없어 글자로 찾은 것만 표시합니다 — 관리자는 서버 화면의
           「뜻으로 찾기」 를 확인하세요.
+        </p>
+      )}
+      {/* 뜻 찾기 질의가 시간 상한을 넘었다(ADR 0117) — 「뜻으로는 없다」 가 아니다. */}
+      {data?.meaning_state === 'slow' && (
+        <p className="text-muted-foreground mt-3 text-xs">
+          뜻으로 찾기가 오래 걸려 이번에는 글자로 찾은 것만 표시합니다 — 잠시 뒤 다시 찾거나 종류를
+          골라 범위를 좁혀 보세요.
         </p>
       )}
 
@@ -585,6 +623,25 @@ export default function SearchPage() {
       )}
     </div>
   )
+}
+
+/**
+ * 목록이 통합 검색과 다른 칸으로 찾으면 그 말 — 같으면(이름 · 식별자, 기본) null. 통합 검색은
+ * 이름 · 식별자 · 별칭으로 찾고, 목록은 `list_view.search` 의 칸(과 별칭)으로 찾는다.
+ */
+function listSearchNote(
+  view: ListView | undefined,
+  properties: Pick<PropertyDef, 'key' | 'label'>[],
+): string | null {
+  const chosen = view?.search ?? ['label', 'key']
+  if (chosen.length === 2 && chosen.includes('label') && chosen.includes('key')) return null
+  const names = chosen.map((id) => {
+    if (id === 'label') return '이름'
+    if (id === 'key') return '식별자'
+    const key = id.replace(/^properties\./, '')
+    return properties.find((one) => one.key === key)?.label ?? key
+  })
+  return `목록은 ${names.join(' · ')}(으)로 찾습니다 — 수가 여기와 다를 수 있습니다`
 }
 
 const DEFINITION_KIND: Record<SearchDefinition['kind'], string> = {

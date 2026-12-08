@@ -13,6 +13,13 @@ const ontologyApi = vi.hoisted(() => ({
   groups: vi.fn(async () => [
     { id: 'g1', slug: 'mobile', label: '모바일', icon: '', audience: 'all', sort_order: 0 },
   ]),
+  types: vi.fn(async () => [
+    { slug: 'vendor', list_view: {} },
+    { slug: 'tool', list_view: { search: ['label', 'properties.vendor_code'] } },
+  ]),
+  properties: vi.fn(async (slug: string) =>
+    slug === 'tool' ? [{ key: 'vendor_code', label: '공급사 코드' }] : [],
+  ),
 }))
 vi.mock('@/modules/ontology/api', () => ({ ontologyApi }))
 
@@ -108,6 +115,24 @@ describe('검색', () => {
         meaning: true,
       }),
     )
+  })
+
+  it('좁히면 그 말로 거른 타입 목록으로 넘기고, 목록이 다른 칸으로 찾으면 말한다', async () => {
+    searchApi.find.mockResolvedValue(RESULT)
+    await open('/search?q=ansys&type=vendor')
+    expect(await screen.findByRole('link', { name: '목록에서 보기' })).toHaveAttribute(
+      'href',
+      '/o/vendor?q=ansys',
+    )
+    // 기본(이름 · 식별자)으로 찾는 타입은 더 말하지 않는다.
+    expect(screen.queryByText(/목록은 .*(으)로 찾습니다/)).not.toBeInTheDocument()
+
+    await open('/search?q=ansys&type=tool')
+    expect(
+      await screen.findByText(
+        '목록은 이름 · 공급사 코드(으)로 찾습니다 — 수가 여기와 다를 수 있습니다',
+      ),
+    ).toBeInTheDocument()
   })
 
   it('좁힌 뒤에도 「전체」 는 전체 수고, 다른 타입 단추가 그대로 선다', async () => {
@@ -415,6 +440,14 @@ describe('검색', () => {
     await open('/search?q=마이크')
     expect(await screen.findByText(/관련도를 매기지 못해 뜻의 거리로만/)).toBeInTheDocument()
     expect(screen.queryByText(/관련도 \d+%/)).not.toBeInTheDocument()
+  })
+
+  it('뜻 찾기가 오래 걸려 끊겼으면 글자 결과만이라고 말한다 — 「뜻으로는 없다」 가 아니다', async () => {
+    searchApi.find.mockResolvedValue({ ...RESULT, meaning: [], meaning_state: 'slow' })
+    await open('/search?q=ansys')
+    expect(
+      await screen.findByText(/뜻으로 찾기가 오래 걸려 이번에는 글자로 찾은 것만/),
+    ).toBeInTheDocument()
   })
 
   it('뜻이 덜 나왔을 수 있으면 줄 아래에 그렇다고 말한다', async () => {

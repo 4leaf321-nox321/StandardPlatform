@@ -143,7 +143,8 @@ class SearchOut(BaseModel):
     meaning: list[SearchMeaningOut] = []
     """뜻이 가까운 것(ADR 0052) — `meaning=true` 로 물은 첫 쪽에만, 글자로 찾은 줄은 뺀다."""
     meaning_state: str = ""
-    """ready · off(켠 타입이 없거나 끔) · unavailable(Ollama 에 못 닿음).
+    """ready · off(켠 타입이 없거나 끔) · unavailable(Ollama 에 못 닿음) · slow(뜻 찾기 질의가
+    시간 상한을 넘어 끊음 — 글자로 찾은 것만 있다, ADR 0117).
 
     안 물었으면 빈 글자."""
     meaning_rerank: str = ""

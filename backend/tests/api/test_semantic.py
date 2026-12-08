@@ -928,3 +928,121 @@ def test_뜻으로_찾기도_값_규칙에_가려진_객체를_안_낸다(
     finally:
         db.execute(delete(ViewRestriction))
         db.commit()
+
+
+# --------------------------------------------------------------------------
+# 지금 모델만 · 시간 상한 · 계획(ADR 0117)
+# --------------------------------------------------------------------------
+
+
+def test_다른_모델의_조각은_견주지_않는다(
+    client: TestClient, admin: Signed, db: Session, ollama: list[list[str]]
+) -> None:
+    """모델을 바꾸고 다시 계산하는 동안 옛 모델의 자리가 남는다 — 다른 모델의 자리와의 거리는
+    뜻이 없어(엉뚱한 1위) 견주지 않는다. 같은 글 세기에도 안 든다."""
+    tag = uuid.uuid4().hex[:6]
+    part = _make_type(client, admin, label="부품")
+    battery = _make_object(client, admin, part, label=f"{tag} 배터리")
+    old = _make_object(client, admin, part, label=f"{tag} 전지 묶음")
+    _put(client, admin, [part])
+    _sync_now(db)
+    ids = {
+        str(one["id"]) for one in _find(client, admin, "battery", meaning="true")["meaning"]
+    }
+    assert ids == {battery["id"], old["id"]}
+
+    db.execute(
+        update(ObjectEmbedding)
+        .where(ObjectEmbedding.object_id == uuid.UUID(old["id"]))
+        .values(model="옛-모델")
+    )
+    db.commit()
+    found = _find(client, admin, "battery", meaning="true")
+    assert [one["id"] for one in found["meaning"]] == [battery["id"]]
+
+
+def test_뜻_찾기가_시간_상한을_넘으면_뜻_쪽만_끊고_글자_결과는_낸다(
+    client: TestClient,
+    admin: Signed,
+    db: Session,
+    ollama: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tag = uuid.uuid4().hex[:6]
+    part = _make_type(client, admin, label="부품")
+    made = _make_object(client, admin, part, label=f"{tag} 배터리 팩")
+    _put(client, admin, [part])
+    _sync_now(db)
+
+    # 상한 거는 자리 자체 — 끊기면 None, 상한은 앞 값으로 돌아오고 세션은 그대로 쓴다.
+    before = db.scalar(text("select current_setting('statement_timeout')"))
+    monkeypatch.setattr(services, "NEAR_SECONDS", 0.05)
+    assert (
+        services._bounded(db, lambda: db.execute(text("select pg_sleep(0.5)")).all()) is None
+    )
+    assert db.scalar(text("select current_setting('statement_timeout')")) == before
+    assert services._bounded(db, lambda: db.scalar(text("select 7"))) == 7
+    assert db.scalar(text("select current_setting('statement_timeout')")) == before
+
+    # 검색 — 가까운 것 질의가 끊기면 「slow」 이고 덜 나왔을 수 있다. 글자 줄은 그대로다.
+    monkeypatch.setattr(services, "_bounded", lambda _db, _run: None)
+    found = _find(client, admin, f"{tag} 배터리", meaning="true")
+    assert (found["meaning_state"], found["meaning"], found["meaning_narrowed"]) == (
+        "slow",
+        [],
+        True,
+    )
+    assert [one["id"] for one in found["items"]] == [made["id"]]
+
+
+def _plan(db: Session, run: Any) -> tuple[Any, list[str]]:
+    """`run` 이 보낸 가까운 것 질의를 **그 문장 · 그 값 그대로** EXPLAIN 한다 — 손으로 다시 쓴
+    질의를 재면 코드가 바뀌어도 시험이 모른다."""
+    from sqlalchemy import event
+
+    sent: list[tuple[str, Any]] = []
+
+    def grab(_conn: Any, _cursor: Any, statement: str, parameters: Any, *_rest: Any) -> None:
+        if "<=>" in statement and "ORDER BY" in statement and "LIMIT" in statement:
+            sent.append((statement, parameters))
+
+    engine = db.get_bind()
+    event.listen(engine, "before_cursor_execute", grab)
+    try:
+        out = run()
+    finally:
+        event.remove(engine, "before_cursor_execute", grab)
+    assert len(sent) == 1, sent
+    statement, parameters = sent[0]
+    plan = db.connection().exec_driver_sql("EXPLAIN " + statement, parameters).scalars().all()
+    return out, [str(line) for line in plan]
+
+
+def test_큰_범위는_HNSW_색인을_타고_작은_범위는_정확히_잰다(
+    client: TestClient,
+    admin: Signed,
+    db: Session,
+    ollama: list[list[str]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """계획을 시험으로 묶는다 — 큰 범위는 HNSW(ef_search 를 키워서), 작은 범위는 색인 차례를
+    안 쓰는 정확 계산. 작은 표에서는 Postgres 가 어차피 전부 읽고 정렬하므로 seqscan · sort 를
+    꺼 「이 문장이 색인을 쓸 수 있나」 를 본다 — 정확 계산(`+ 0`)은 그래도 못 쓴다."""
+    tag = uuid.uuid4().hex[:6]
+    part = _make_type(client, admin, label="부품")
+    for n in range(3):
+        _make_object(client, admin, part, label=f"{tag} 배터리 {n}")
+    _put(client, admin, [part])
+    _sync_now(db)
+    user = db.scalar(select(User).where(User.email == admin.email))
+    assert user is not None
+    db.execute(text("SET LOCAL enable_seqscan = off"))
+    db.execute(text("SET LOCAL enable_sort = off"))
+
+    _, small = _plan(db, lambda: services.nearest(db, user, "battery"))
+    assert not any("ix_object_embeddings_hnsw" in line for line in small), small
+
+    monkeypatch.setattr(services, "EXACT_MAX", 0)
+    _, big = _plan(db, lambda: services.nearest(db, user, "battery"))
+    assert any("ix_object_embeddings_hnsw" in line for line in big), big
+    assert db.scalar(text("SHOW hnsw.ef_search")) == str(services.EF_SEARCH)

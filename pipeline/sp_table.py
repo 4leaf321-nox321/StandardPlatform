@@ -33,6 +33,7 @@ from collections import Counter, defaultdict
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta
+from decimal import Decimal, InvalidOperation
 from pathlib import Path, PurePosixPath
 from typing import Any
 from xml.etree import ElementTree
@@ -168,6 +169,9 @@ class Table:
     sha256: str
     sheet: str = ""
     """엑셀이면 읽은 시트의 이름."""
+    layout: dict[str, Any] = field(default_factory=dict)
+    """표 모양에서 먼저 볼 것(`layout_of`) — 두 줄 머리글 · 이름 없는 열 · 합친 칸 · 숨긴 행 ·
+    소계 행 · 표시 형식의 단위. 없으면 빈 dict."""
 
 
 def read_table(
@@ -200,7 +204,7 @@ def read_table(
             "대응 파일의 source.encoding 에 인코딩을 적으세요"
         )
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
-    header, rows, blank = _records(path.name, enumerate(reader, start=1))
+    header, rows, blank, nameless, _columns = _records(path.name, enumerate(reader, start=1))
     return Table(
         name=path.name,
         encoding=name,
@@ -208,17 +212,38 @@ def read_table(
         rows=rows,
         blank_rows=blank,
         sha256=hashlib.sha256(raw).hexdigest(),
+        layout=layout_of(header, rows, nameless=nameless),
     )
+
+
+def _letters(index: int) -> str:
+    """0 부터 센 열 번호 → 엑셀의 열 이름(0 → A, 26 → AA)."""
+    out = ""
+    index += 1
+    while index:
+        index, rest = divmod(index - 1, 26)
+        out = chr(65 + rest) + out
+    return out
+
+
+_NAMELESS = re.compile(r"^\(([A-Z]+)열\)$")
 
 
 def _records(
     name: str, numbered: Iterator[tuple[int, list[str]]]
-) -> tuple[list[str], list[tuple[int, dict[str, str]]], int]:
-    """(행 번호, 칸들) → (머리글, 값이 있는 행, 빈 행 수). 첫 행이 머리글이다 — CSV 는 첫 줄,
-    엑셀은 값이 있는 첫 행."""
+) -> tuple[list[str], list[tuple[int, dict[str, str]]], int, list[str], list[str]]:
+    """(행 번호, 칸들) → (머리글, 값이 있는 행, 빈 행 수, 이름 없는 열, 열 번호 차례의 머리글).
+    첫 행이 머리글이다 — CSV 는 첫 줄, 엑셀은 값이 있는 첫 행. 마지막 것은 뺀 열까지 든
+    원래 차례다(엑셀 셀의 열 번호를 이름으로 바꿀 때).
+
+    **머리글이 빈 열은 `(C열)` 로 부른다.** 예전에는 빈 이름끼리 한 칸(「」)에 겹쳐 값이 말없이
+    사라졌다 — 두 줄 머리글(「치수」 아래 「가로 · 세로」)의 둘째 열이 그랬다. 값이 하나도
+    없는 빈 머리글 열은 뺀다(끝에 붙은 쉼표)."""
     header = [one.strip() for one in next((record for _, record in numbered), [])]
     if not any(header):
         raise Stop(f"{name}: 첫 줄(머리글)이 비어 있습니다")
+    nameless = [f"({_letters(i)}열)" for i, one in enumerate(header) if not one]
+    header = [one or f"({_letters(i)}열)" for i, one in enumerate(header)]
     doubled = sorted(one for one, count in Counter(header).items() if count > 1 and one)
     if doubled:
         raise Stop(f"{name}: 머리글에 같은 이름이 둘 이상입니다 — {', '.join(doubled)}")
@@ -236,7 +261,249 @@ def _records(
                 {one: (record[i] if i < len(record) else "") for i, one in enumerate(header)},
             )
         )
-    return header, rows, blank
+    columns = list(header)
+    empty = {one for one in nameless if not any(row[one].strip() for _, row in rows)}
+    if empty:
+        header = [one for one in header if one not in empty]
+        for _, row in rows:
+            for one in empty:
+                del row[one]
+    return header, rows, blank, [one for one in nameless if one not in empty], columns
+
+
+# --------------------------------------------------------------------------
+# 표 모양 — 사람이 보는 표와 기계가 읽는 표가 갈리는 자리(ADR 0117)
+# --------------------------------------------------------------------------
+#
+# 사람이 만든 엑셀은 보기 좋게 꾸며져 있다 — 머리글이 두 줄이고(「치수」 아래 「가로 ·
+# 세로」), 같은 값을 칸을 합쳐 한 번만 적고, 지난 것은 행을 숨기고, 묶음마다 소계 행을 끼운다.
+# 키트는 첫 줄만 머리글로 읽고 나머지는 모두 데이터로 넣었다 — 소계 행은 객체가 되고, 둘째
+# 머리글 줄은 값이 되었다. **고치지는 않는다**(어느 쪽이 맞는지는 사람이 안다). 알린다.
+
+#: 소계 · 합계 행에 적히는 말 — 띄어쓰기를 지우고 소문자로 견준다.
+TOTAL_WORDS = frozenset(
+    {"소계", "합계", "총계", "총합계", "계", "누계", "중계", "subtotal", "total", "grandtotal"}
+)
+#: 소계 행의 수식 — 한 열을 위아래로 더한다(`SUBTOTAL(9,C2:C24)` · `SUM(C2:C24)`). 행마다
+#: 옆으로 더하는 합계 열(`SUM(B2:D2)`)은 소계 행이 아니다.
+_VERTICAL_SUM = re.compile(
+    r"\b(?:SUBTOTAL|SUM)\(\s*(?:\d+\s*,\s*)?\$?([A-Z]+)\$?(\d+)\s*:\s*\$?([A-Z]+)\$?(\d+)",
+    re.IGNORECASE,
+)
+_PLAIN_NUMBER = re.compile(r"^[-+]?\d[\d,]*(?:\.\d+)?$")
+#: 보고에 행 번호를 몇 개까지 적나.
+SHOWN_ROWS = 10
+
+
+@dataclass
+class SheetFacts:
+    """엑셀 시트를 읽으며 모은 것 — CSV 에는 없다."""
+
+    first_row: int = 0
+    hidden_rows: set[int] = field(default_factory=set)
+    hidden_columns: set[int] = field(default_factory=set)
+    merged: list[str] = field(default_factory=list)
+    total_rows: dict[int, str] = field(default_factory=dict)
+    numbers: Counter[int] = field(default_factory=Counter)
+    """열마다 숫자 셀 수 — 표시 형식의 단위 몫을 잴 밑."""
+    units: dict[int, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
+    percent: Counter[int] = field(default_factory=Counter)
+
+
+def _numberish(value: str) -> bool:
+    text = value.strip()
+    return bool(_PLAIN_NUMBER.match(text)) or date_notation(text) is not None
+
+
+def _second_header(header: list[str], rows: list[tuple[int, dict[str, str]]]) -> list[str]:
+    """첫 값 행이 머리글의 둘째 줄로 보이는 열들 — 아래 행은 거의 숫자 · 날짜인데 첫 행만 글
+    (「가로 · 세로」, 단위 줄 「mm · kg」)."""
+    if len(rows) < 4:
+        return []
+    first, rest = rows[0][1], [row for _, row in rows[1:]]
+    out = []
+    for name in header:
+        head = first.get(name, "").strip()
+        if not head or _numberish(head):
+            continue
+        filled = [row[name] for row in rest if row[name].strip()]
+        if len(filled) >= 3 and sum(map(_numberish, filled)) >= 0.9 * len(filled):
+            out.append(name)
+    return out
+
+
+def _span(ref: str) -> tuple[int, int, int, int] | None:
+    """`B1:C2` → (열 시작, 행 시작, 열 끝, 행 끝) — 열은 0 부터."""
+    left, _sep, right = ref.partition(":")
+    start, end = _CELL_REF.match(left), _CELL_REF.match(right or left)
+    a, b = _column_index(left), _column_index(right or left)
+    if not start or not end or a is None or b is None:
+        return None
+    return a, int(start.group(2)), b, int(end.group(2))
+
+
+def layout_of(
+    header: list[str],
+    rows: list[tuple[int, dict[str, str]]],
+    *,
+    nameless: list[str] | None = None,
+    facts: SheetFacts | None = None,
+    columns: list[str] | None = None,
+) -> dict[str, Any]:
+    """표 모양에서 먼저 볼 것 — 값은 싣지 않는다(열 이름 · 행 번호 · 수만). `columns` 는
+    셀의 열 번호 차례의 머리글(엑셀 — 비면 `header`)."""
+    out: dict[str, Any] = {}
+    by_index = columns or header
+
+    def column(index: int) -> str:
+        return by_index[index] if index < len(by_index) else f"({_letters(index)}열)"
+
+    numbers = [number for number, _ in rows]
+    present = set(numbers)
+    head_row = (
+        facts.first_row if facts and facts.first_row else (numbers[0] - 1 if rows else 1)
+    )
+
+    why: list[str] = []
+    merged_header: list[str] = []
+    merged_body: Counter[str] = Counter()
+    body_ranges: list[str] = []
+    for ref in facts.merged if facts else []:
+        found = _span(ref)
+        if found is None:
+            continue
+        left, top, _right, bottom = found
+        if top <= head_row <= bottom:
+            merged_header.append(ref)
+        elif top > head_row:
+            merged_body[column(left)] += 1
+            if len(body_ranges) < 5:
+                body_ranges.append(ref)
+    if merged_header:
+        out["merged_header"] = merged_header
+        why.append("머리글에 합친 칸 " + " · ".join(merged_header[:5]))
+    if merged_body:
+        out["merged_body"] = {
+            "count": sum(merged_body.values()),
+            "columns": dict(merged_body.most_common()),
+            "ranges": body_ranges,
+        }
+    if nameless:
+        out["nameless"] = list(nameless)
+        why.append("머리글이 빈 열 " + " · ".join(nameless[:5]))
+    second = _second_header(header, rows)
+    if second and (len(second) >= 2 or why):
+        why.append(
+            f"{numbers[0]}행(첫 값 행)이 아래 행과 모양이 다른 열 " + " · ".join(second[:5])
+        )
+    if why:
+        out["two_line_header"] = {
+            "rows": [head_row, numbers[0]] if rows else [head_row],
+            "why": why,
+        }
+
+    if facts and facts.hidden_rows & present:
+        hidden = sorted(facts.hidden_rows & present)
+        out["hidden_rows"] = {"count": len(hidden), "rows": hidden[:SHOWN_ROWS]}
+    if facts and facts.hidden_columns:
+        names = [by_index[i] for i in sorted(facts.hidden_columns) if i < len(by_index)]
+        if names:
+            out["hidden_columns"] = names
+
+    totals: dict[int, str] = {}
+    for number, row in rows:
+        for name in header[:3]:
+            word = re.sub(r"\s+", "", row.get(name, "")).casefold()
+            if word in TOTAL_WORDS:
+                totals[number] = f"「{row[name].strip()}」"
+                break
+    for number, reason in (facts.total_rows if facts else {}).items():
+        if number in present:
+            totals.setdefault(number, reason)
+    if totals:
+        shown = sorted(totals)
+        out["totals"] = {
+            "count": len(totals),
+            "rows": shown[:SHOWN_ROWS],
+            "why": dict(Counter(totals.values()).most_common()),
+        }
+
+    if facts:
+        units = {}
+        percent = []
+        for index, count in sorted(facts.numbers.items()):
+            if index >= len(by_index) or count == 0:
+                continue
+            common = facts.units[index].most_common(1)
+            if common and common[0][1] >= 0.9 * count:
+                units[by_index[index]] = common[0][0]
+            if facts.percent[index] >= 0.9 * count:
+                percent.append(by_index[index])
+        if units:
+            out["format_units"] = units
+        if percent:
+            out["percent"] = percent
+    return out
+
+
+def layout_lines(layout: dict[str, Any]) -> list[str]:
+    """표 모양을 사람의 말로 — 조사 보고서와 옮기기 보고서가 같이 쓴다."""
+    lines = []
+    two = layout.get("two_line_header")
+    if two:
+        lines.append(
+            f"- 머리글이 두 줄로 보인다({' · '.join(map(str, two['rows']))}행) — "
+            + "; ".join(two["why"])
+            + ". 엑셀에서 머리글을 한 줄로 고쳐 다시 받거나, 둘째 줄을 어떻게 볼지 사람에게"
+            " 묻는다"
+        )
+    elif layout.get("nameless"):
+        lines.append(
+            "- 머리글이 빈 열: "
+            + " · ".join(layout["nameless"])
+            + " — 값이 있어 그 이름으로 읽었다"
+        )
+    body = layout.get("merged_body")
+    if body:
+        columns = " · ".join(f"{name} {count}" for name, count in body["columns"].items())
+        lines.append(
+            f"- 합친 칸 {body['count']}곳({columns}) — 합친 칸은 왼쪽 위에만 값이 있어 그 아래"
+            " 행은 빈칸으로 읽힌다. 위 값을 이어 받을지 사람에게 묻는다"
+        )
+    hidden = layout.get("hidden_rows")
+    if hidden:
+        rows = " · ".join(map(str, hidden["rows"])) + (
+            " …" if hidden["count"] > len(hidden["rows"]) else ""
+        )
+        lines.append(
+            f"- 숨긴 행 {hidden['count']}개({rows}행) — 엑셀 화면에는 안 보이지만 읽었다. "
+            "지난 것이라 숨겼는지 사람에게 묻는다"
+        )
+    if layout.get("hidden_columns"):
+        lines.append("- 숨긴 열: " + " · ".join(layout["hidden_columns"]))
+    totals = layout.get("totals")
+    if totals:
+        rows = " · ".join(map(str, totals["rows"])) + (
+            " …" if totals["count"] > len(totals["rows"]) else ""
+        )
+        why = " · ".join(f"{reason} {count}" for reason, count in totals["why"].items())
+        lines.append(
+            f"- 소계 · 합계로 보이는 행 {totals['count']}개({rows}행 — {why}) — 데이터로"
+            " 넣으면 수가 두 번 세진다. 식별자 칸의 blank 에 그 글을 적으면 그 행을 건너뛴다"
+        )
+    if layout.get("format_units"):
+        lines.append(
+            "- 엑셀 표시 형식의 단위: "
+            + " · ".join(f"{name} {unit}" for name, unit in layout["format_units"].items())
+            + " — 셀에는 숫자만 있고 단위는 형식에만 있다"
+        )
+    if layout.get("percent"):
+        lines.append(
+            "- 표시 형식이 %: "
+            + " · ".join(layout["percent"])
+            + " — 셀에는 비율(0.035 = 3.5%)이 있다"
+        )
+    return lines
 
 
 # --------------------------------------------------------------------------
@@ -271,20 +538,51 @@ def _date_style(code: str) -> bool:
     return "y" in bare or "d" in bare
 
 
-def _styles(archive: zipfile.ZipFile) -> list[bool]:
-    """셀 서식(`s`) 번호마다 날짜인가."""
+@dataclass(frozen=True)
+class Style:
+    """셀 서식 하나 — 날짜인가 · 표시 형식에 붙은 단위(`0.0" kg"`) · 백분율인가."""
+
+    date: bool = False
+    unit: str = ""
+    percent: bool = False
+
+
+#: 엑셀이 정해 둔 백분율 서식 번호(`0%` · `0.00%`).
+_PERCENT_FORMATS = frozenset({9, 10})
+
+
+def _style_of(code: str) -> Style:
+    """사용자 서식 → `Style`. 단위는 첫 칸(양수)의 따옴표 · `\\` 글자 — 숫자가 섞이거나
+    여덟 자를 넘으면 단위가 아니라 꾸밈으로 본다."""
+    if _date_style(code):
+        return Style(date=True)
+    first = re.split(r';(?=(?:[^"]*"[^"]*")*[^"]*$)', code)[0]
+    literal = "".join(re.findall(r'"([^"]*)"', first)) + "".join(re.findall(r"\\(.)", first))
+    literal = literal.strip()
+    bare = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.|[_*].', "", first)
+    unit = literal if 0 < len(literal) <= 8 and not any(c.isdigit() for c in literal) else ""
+    return Style(unit=unit, percent="%" in bare)
+
+
+def _styles(archive: zipfile.ZipFile) -> list[Style]:
+    """셀 서식(`s`) 번호마다 `Style`."""
     root = _xml(archive, "xl/styles.xml")
     if root is None:
         return []
     custom = {
-        int(one.get("numFmtId", "0")): _date_style(one.get("formatCode", ""))
+        int(one.get("numFmtId", "0")): _style_of(one.get("formatCode", ""))
         for one in root.iter(f"{_MAIN}numFmt")
     }
     found = root.find(f"{_MAIN}cellXfs")
-    out: list[bool] = []
+    out: list[Style] = []
     for xf in found if found is not None else []:
         number = int(xf.get("numFmtId", "0"))
-        out.append(custom.get(number, number in _DATE_FORMATS))
+        out.append(
+            custom.get(
+                number,
+                Style(date=number in _DATE_FORMATS, percent=number in _PERCENT_FORMATS),
+            )
+        )
     return out
 
 
@@ -371,14 +669,34 @@ def _sheet_member(archive: zipfile.ZipFile, path: Path, wanted: str) -> tuple[st
 
 
 def _sheet_rows(
-    archive: zipfile.ZipFile, member: str, shared: list[str], dates: list[bool], base: date
+    archive: zipfile.ZipFile,
+    member: str,
+    shared: list[str],
+    styles: list[Style],
+    base: date,
+    facts: SheetFacts | None = None,
 ) -> Iterator[tuple[int, list[str]]]:
-    """시트의 행을 차례로 — 처음 값이 있는 행부터(그 위의 빈 행은 머리글 앞이다)."""
+    """시트의 행을 차례로 — 처음 값이 있는 행부터(그 위의 빈 행은 머리글 앞이다). `facts` 에
+    숨긴 행 · 열, 합친 칸, 소계 수식, 숫자 셀의 표시 형식을 모은다(끝까지 읽어야 다 찬다 —
+    합친 칸은 시트 끝에 적힌다)."""
+    facts = facts if facts is not None else SheetFacts()
     started = False
     with archive.open(member) as stream:
         for _event, node in ElementTree.iterparse(stream):
+            if node.tag == f"{_MAIN}mergeCell":
+                facts.merged.append(node.get("ref", ""))
+                continue
+            if node.tag == f"{_MAIN}col":
+                if node.get("hidden") in ("1", "true"):
+                    low, high = int(node.get("min", "0")), int(node.get("max", "0"))
+                    # 끝 열까지 숨긴 꾸밈(max=16384)은 머리글 안 열만 쓰인다.
+                    facts.hidden_columns.update(range(low - 1, min(high, low + 200)))
+                continue
             if node.tag != f"{_MAIN}row":
                 continue
+            number = int(node.get("r", "0") or 0)
+            if node.get("hidden") in ("1", "true"):
+                facts.hidden_rows.add(number)
             cells: dict[int, str] = {}
             for cell in node.iter(f"{_MAIN}c"):
                 index = _column_index(cell.get("r", ""))
@@ -397,24 +715,37 @@ def _sheet_rows(
                 elif kind in ("str", "e", "d"):
                     text = raw
                 elif raw:
-                    style = int(cell.get("s", "0"))
-                    if style < len(dates) and dates[style]:
+                    index_style = int(cell.get("s", "0"))
+                    style = styles[index_style] if index_style < len(styles) else Style()
+                    if style.date:
                         try:
                             text = _serial(float(raw), base)
                         except (ValueError, OverflowError):
                             text = raw
                     else:
                         text = _number(raw)
+                        facts.numbers[index] += 1
+                        if style.unit:
+                            facts.units[index][style.unit] += 1
+                        if style.percent:
+                            facts.percent[index] += 1
                 else:
                     text = ""
+                formula = cell.find(f"{_MAIN}f")
+                if formula is not None and formula.text:
+                    for found in _VERTICAL_SUM.finditer(formula.text):
+                        if found.group(1).upper() == found.group(3).upper() and found.group(
+                            2
+                        ) != found.group(4):
+                            facts.total_rows[number] = "위아래를 더하는 수식"
                 cells[index] = text
-            number = int(node.get("r", "0") or 0)
             node.clear()
             record = [cells.get(i, "") for i in range(max(cells, default=-1) + 1)]
             if not started:
                 if not any(one.strip() for one in record):
                     continue
                 started = True
+                facts.first_row = number
             yield number, record
 
 
@@ -446,10 +777,12 @@ def read_xlsx(path: Path, *, sheet: str = "") -> Table:
     with archive:
         member, name, base = _sheet_member(archive, path, sheet)
         shared = _shared(archive)
-        dates = _styles(archive)
+        styles = _styles(archive)
+        facts = SheetFacts()
         try:
-            header, rows, blank = _records(
-                f"{path.name} 「{name}」", _sheet_rows(archive, member, shared, dates, base)
+            header, rows, blank, nameless, columns = _records(
+                f"{path.name} 「{name}」",
+                _sheet_rows(archive, member, shared, styles, base, facts),
             )
         except (KeyError, ElementTree.ParseError) as failure:
             raise Stop(
@@ -463,6 +796,7 @@ def read_xlsx(path: Path, *, sheet: str = "") -> Table:
         blank_rows=blank,
         sha256=hashlib.sha256(raw).hexdigest(),
         sheet=name,
+        layout=layout_of(header, rows, nameless=nameless, facts=facts, columns=columns),
     )
 
 
@@ -704,6 +1038,87 @@ def _column(spec: dict[str, Any], header: list[str], *, where: str) -> str:
 @dataclass
 class FieldStats:
     problems: dict[str, Counter[str]] = field(default_factory=dict)
+    converted: Counter[str] = field(default_factory=Counter)
+    """단위를 바꿔 넣은 수 — `g → kg` 처럼."""
+
+
+# --------------------------------------------------------------------------
+# 단위 — 값에 붙은 단위를 떼고, 같은 갈래면 바꿔 넣는다(ADR 0117)
+# --------------------------------------------------------------------------
+#
+# 「12.5kg」 은 플랫폼이 숫자로 받지 않는다(「숫자여야 합니다」) — 묶음 전체가 막혔다. 단위를
+# 떼는 것은 **사람이 확정한 대응에서만** 한다(`number`): 대응에 적은 단위 · 바꿀 단위가 아닌
+# 것은 비우고 보고서에 — 짐작해서 바꾸면 g 가 kg 칸에 천 배로 들어간다.
+
+#: 같게 볼 단위 글자 — 엑셀 · 한글 글꼴이 쓰는 한 글자 단위를 풀어 쓴다.
+UNIT_SPELLINGS = {
+    "㎏": "kg", "㎎": "mg", "㎜": "mm", "㎝": "cm", "㎞": "km", "㎖": "ml", "\u2113": "l",
+    "㎛": "um", "μm": "um", "µm": "um", "㎡": "m2", "㎥": "m3", "℃": "°c",
+}  # fmt: skip
+#: 갈래마다 밑 단위로 몇 배인가 — 같은 갈래끼리만 바꾼다.
+UNIT_FAMILIES: dict[str, dict[str, str]] = {
+    "무게": {"mg": "0.001", "g": "1", "kg": "1000",
+             "t": "1000000", "ton": "1000000", "톤": "1000000"},
+    "길이": {"um": "0.001", "mm": "1", "cm": "10", "m": "1000", "km": "1000000"},
+    "부피": {"ml": "1", "cc": "1", "l": "1000"},
+    "시간": {"ms": "0.001", "s": "1", "sec": "1", "초": "1",
+             "min": "60", "분": "60", "h": "3600", "hr": "3600", "시간": "3600"},
+}  # fmt: skip
+#: 한글 단위 — 값 뒤에 붙으면 숫자 + 단위로 본다. 「1차」 · 「2호기」 같은 차례 이름은 넣지
+#: 않는다(숫자 칸이 아니다).
+KO_UNITS = (
+    "개",
+    "원",
+    "건",
+    "명",
+    "분",
+    "초",
+    "시간",
+    "일",
+    "대",
+    "회",
+    "장",
+    "매",
+    "점",
+    "톤",
+)
+_NUMBER_UNIT = re.compile(
+    "^([-+]?\\d+(?:\\.\\d+)?)\\s*([A-Za-z%°℃㎏㎎㎜㎝㎞㎖\u2113㎛μµ㎡㎥]+[23]?|"
+    + "|".join(sorted(KO_UNITS, key=len, reverse=True))
+    + r")?$"
+)
+
+
+def unit_name(unit: str) -> str:
+    """견줄 단위 이름 — 한 글자 단위를 풀고 소문자로(`㎏` · `KG` → `kg`)."""
+    text = unit.strip()
+    for one, spelled in UNIT_SPELLINGS.items():
+        text = text.replace(one, spelled)
+    return text.casefold()
+
+
+def number_unit(value: str) -> tuple[str, str] | None:
+    """「1,250 g」 → ("1250", "g") — 숫자가 아니면 None. 단위가 없으면 빈 글."""
+    found = _NUMBER_UNIT.match(value.replace(",", "").strip())
+    return (found.group(1), found.group(2) or "") if found else None
+
+
+def unit_factor(source: str, target: str) -> Decimal | None:
+    """`source` 를 `target` 으로 몇 배 — 같은 갈래가 아니면 None."""
+    a, b = unit_name(source), unit_name(target)
+    if a == b:
+        return Decimal(1)
+    for family in UNIT_FAMILIES.values():
+        if a in family and b in family:
+            return Decimal(family[a]) / Decimal(family[b])
+    return None
+
+
+def _plain(number: Decimal) -> int | float:
+    """플랫폼 `conversion.parse_number` 와 같은 모양 — 정수면 int."""
+    if number == number.to_integral_value():
+        return int(number)
+    return float(number)
 
 
 class KeyMatch:
@@ -847,6 +1262,8 @@ class Mapping:
             _column(spec, self.table.header, where=where)
             if "match" in spec:
                 self._check_match(spec["match"], where=where)
+            if "number" in spec:
+                self._check_number(spec, where=where)
         elif "key_of" in spec:
             if spec["key_of"] not in self.by_slug:
                 raise Stop(
@@ -867,6 +1284,61 @@ class Mapping:
                 f"대응 파일: {where} 는 column · key_of · parser · value 중"
                 " 하나가 있어야 합니다"
             )
+
+    def _check_number(self, spec: dict[str, Any], *, where: str) -> None:
+        rule = spec["number"]
+        if not isinstance(rule, dict):
+            raise Stop(
+                f'대응 파일: {where} 의 number 는 {{"unit": "kg", "accept": {{"g": 0.001}}}} '
+                "꼴이어야 합니다(비워도 {})"
+            )
+        clash = [one for one in ("date", "map", "match") if one in spec]
+        if clash:
+            raise Stop(
+                f"대응 파일: {where} 에 number 와 {' · '.join(clash)} 를 함께 쓰지 않습니다"
+            )
+        unknown = set(rule) - {"unit", "accept", "scale"}
+        if unknown:
+            raise Stop(
+                f"대응 파일: {where} 의 number 에 모르는 칸 {', '.join(sorted(unknown))}"
+                " — unit · accept · scale 만 씁니다"
+            )
+        accept = rule.get("accept") or {}
+        if not isinstance(accept, dict):
+            raise Stop(f"대응 파일: {where} 의 number.accept 는 {{단위: 배수}} 여야 합니다")
+        for unit, factor in [
+            *accept.items(),
+            *([("scale", rule["scale"])] if "scale" in rule else []),
+        ]:
+            try:
+                ok = not isinstance(factor, bool) and Decimal(str(factor)) > 0
+            except InvalidOperation:
+                ok = False
+            if not ok:
+                raise Stop(
+                    f"대응 파일: {where} 의 number 의 {unit} 배수는 0 보다 큰 수여야 합니다"
+                )
+
+    def _number_value(self, rule: dict[str, Any], text: str, *, at: tuple[str, str]) -> Any:
+        """「12.5 kg」 · 「1,250g」 → 숫자. 단위가 없거나 `unit` 이면 그대로, `accept` 의
+        단위면 그 배수를 곱한다. 그 밖의 단위 · 숫자가 아닌 값은 비우고 보고서에."""
+        found = number_unit(text)
+        if found is None:
+            self._problem(at, "숫자가 아닌 값", text)
+            return None
+        digits, unit = found
+        factor = Decimal(1)
+        target = str(rule.get("unit") or "")
+        if unit and unit_name(unit) != unit_name(target):
+            accept = {unit_name(str(k)): v for k, v in (rule.get("accept") or {}).items()}
+            if unit_name(unit) not in accept:
+                self._problem(at, f"대응에 없는 단위 {unit}", text)
+                return None
+            factor = Decimal(str(accept[unit_name(unit)]))
+            stats = self.stats.setdefault(at, FieldStats())
+            stats.converted[f"{unit} → {target or '(단위 없음)'}"] += 1
+        number = Decimal(digits) * factor * Decimal(str(rule.get("scale", 1)))
+        return _plain(number.normalize())
 
     def _check_match(self, rule: Any, *, where: str) -> None:
         if not isinstance(rule, dict) or not str(rule.get("keys") or "").strip():
@@ -943,6 +1415,8 @@ class Mapping:
             if iso is None:
                 self._problem(at, "날짜가 아닌 값", text)
             return iso
+        if "number" in spec:
+            return self._number_value(spec["number"], text, at=at)
         if "match" in spec:
             return self._match(spec["match"], text, number, at=at)
         return text
@@ -1635,6 +2109,14 @@ def _report(
         f"대응: {mapping_path.name}",
         "",
     ]
+    # 표 모양 가운데 옮긴 결과를 흔드는 것 — 소계 행은 객체가 되고, 둘째 머리글 줄은 값이 된다.
+    shape = {
+        key: table.layout[key]
+        for key in ("two_line_header", "merged_body", "hidden_rows", "totals")
+        if key in table.layout
+    }
+    if shape:
+        lines += ["표 모양(먼저 볼 것):", *(f"  {one[2:]}" for one in layout_lines(shape)), ""]
     for result in results:
         head = (
             f"[{result.slug}] 객체 {len(result.objects)} · 식별자가 빈 행 {result.blank_keys}"
@@ -1652,6 +2134,8 @@ def _report(
                 lines.append(
                     f"  칸 {name} — {what} {sum(patterns.values())}: {_top(patterns)}"
                 )
+            if stats.converted:
+                lines.append(f"  칸 {name} — 단위를 바꿔 넣음: {_top(stats.converted)}")
     if mapping.match_stats:
         lines.append("")
     for one in edges or []:
@@ -1665,6 +2149,10 @@ def _report(
             for what, patterns in sorted(field_stats.problems.items()):
                 lines.append(
                     f"  칸 {field_name} — {what} {sum(patterns.values())}: {_top(patterns)}"
+                )
+            if field_stats.converted:
+                lines.append(
+                    f"  칸 {field_name} — 단위를 바꿔 넣음: {_top(field_stats.converted)}"
                 )
     if edges:
         lines.append("")

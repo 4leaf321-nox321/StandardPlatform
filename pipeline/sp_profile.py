@@ -18,12 +18,13 @@ AI 가 읽어서 내면 틀려도 알 길이 없다.
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import re
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
-from itertools import combinations
+from itertools import combinations, groupby
 from pathlib import Path
 from typing import Any
 
@@ -71,6 +72,20 @@ def _column(name: str, values: list[str]) -> Column:
         counts=counts,
         blank=sum(1 for value in values if not value),
         dates=sum(count for value, count in counts.items() if date_kind(value)[0] == "date"),
+    )
+
+
+def unit_counts(counts: Counter[str]) -> list[list[Any]]:
+    """숫자로 읽히는 값에 붙은 단위마다 수 — 같은 단위의 다른 글자(`㎏` · `kg`)는 하나로,
+    이름은 많이 쓴 글자로."""
+    spelled: dict[str, Counter[str]] = defaultdict(Counter)
+    for value, count in counts.items():
+        found = sp_table.number_unit(value)
+        if found and found[1]:
+            spelled[sp_table.unit_name(found[1])][found[1]] += count
+    return sorted(
+        ([one.most_common(1)[0][0], sum(one.values())] for one in spelled.values()),
+        key=lambda pair: -pair[1],
     )
 
 
@@ -312,12 +327,16 @@ def profile(
         "values_shown": show_values,
     }
 
+    # ── 0. 표 모양 ─────────────────────────────────────────────────────────
+    out["layout"] = dict(table.layout)
+
     # ── 1. 열마다 ──────────────────────────────────────────────────────────
     out["columns"] = []
     for one in columns:
         shapes: Counter[str] = Counter()
         for value, count in one.counts.items():
             shapes[sp_table.mask(value)] += count
+        units = unit_counts(one.counts)
         out["columns"].append(
             {
                 "name": one.name,
@@ -328,6 +347,8 @@ def profile(
                     [pattern, count, _ratio(count, one.filled)]
                     for pattern, count in shapes.most_common(TOP)
                 ],
+                # 값에 붙은 단위(숫자로 읽히는 값만) — 둘 이상이면 섞였다.
+                **({"units": units} if units else {}),
             }
         )
 
@@ -346,6 +367,7 @@ def profile(
     unique = uniqueness(columns, total)
     out["unique"] = {
         "columns": unique["columns"],
+        "serial": unique["serial"],
         "pairs": unique["pairs"],
         "not_paired": unique["not_paired"],
     }
@@ -544,10 +566,9 @@ def profile(
 # 적은 값)은 여기서 정하고, AI 는 이 초안을 사람과 함께 고친다. 칸마다 `_why` 가 근거다.
 
 DRAFT_FORMAT = "sp-draft/1"
-KEY_HINTS = ("품번", "코드", "번호", "식별", "code", "id", "no", "key", "number")
+KEY_HINTS = ("품번", "코드", "번호", "식별", "code", "_cd", "id", "no", "key", "number")
 LABEL_HINTS = ("이름", "명", "제목", "name", "title", "label")
 UNIT_IN_HEADER = re.compile(r"^(.*?)\s*[\(\[]\s*([^\)\]]{1,10})\s*[\)\]]\s*$")
-NUMBER = re.compile(r"^([-+]?\d+(?:\.\d+)?)\s*([A-Za-z%°℃㎏㎜㎝㎞]+)?$")
 BOOL_VALUES = frozenset({"y", "n", "yes", "no", "true", "false", "예", "아니오", "o", "x"})
 KEY_RE = re.compile(r"^[a-z][a-z0-9_]{0,47}$")
 #: 숫자로 볼 몫 · 날짜로 볼 몫 · 주소로 볼 몫.
@@ -555,6 +576,13 @@ NUMBER_SHARE = 0.95
 DATE_DRAFT_SHARE = 0.9
 #: 평균 글자 수가 이만큼이면 긴 글.
 LONG_TEXT = 100
+#: 제안(`_suggest` — unique · pattern)을 낼 만큼 행이 있나. 적은 견본의 「모두 다름」 ·
+#: 「모양이 같음」 은 우연이다.
+SUGGEST_ROWS = 20
+#: 가린 모양 하나가 이 몫 이상이어야 pattern 을 제안한다 — 좁은 pattern 은 다음 판을 막는다.
+PATTERN_SHARE = 0.99
+#: 도움말(`help`) 상한 — 플랫폼과 같다.
+HELP_LIMIT = 200
 
 
 def key_of(header: str, index: int) -> str:
@@ -572,8 +600,83 @@ def _hinted(name: str, hints: tuple[str, ...]) -> bool:
 
 
 def _number(value: str) -> tuple[str, str] | None:
-    found = NUMBER.match(value.replace(",", "").strip())
-    return (found.group(1), found.group(2) or "") if found else None
+    return sp_table.number_unit(value)
+
+
+def _pattern(filled: list[str]) -> tuple[str, str] | None:
+    """값이 거의 한 모양이면 (정규식, 근거). 한글 · 빈칸이 든 모양, 한 가지 값뿐인 칸은 내지
+    않는다 — 이름 · 설명은 모양이 없다."""
+    if len(filled) < SUGGEST_ROWS or len(set(filled)) < 2:
+        return None
+    shapes = Counter(sp_table.mask(one) for one in filled)
+    shape, seen = shapes.most_common(1)[0]
+    if (
+        seen < PATTERN_SHARE * len(filled)
+        or not 2 <= len(shape) <= 40
+        or "가" in shape
+        or " " in shape
+    ):
+        return None
+    alike = [one for one in filled if sp_table.mask(one) == shape]
+    parts: list[str] = []
+    index = 0
+    for char, run in ((key, len(list(group))) for key, group in groupby(shape)):
+        if char == "9":
+            piece = "[0-9]"
+        elif char == "A":
+            letters = {one[i] for one in alike for i in range(index, index + run)}
+            piece = (
+                "[A-Z]"
+                if all(c.isupper() for c in letters)
+                else "[a-z]"
+                if all(c.islower() for c in letters)
+                else "[A-Za-z]"
+            )
+        else:
+            piece = re.escape(char)
+        parts.append(piece + (f"{{{run}}}" if run > 1 else ""))
+        index += run
+    why = (
+        f"값 {len(filled)}개 중 {seen}개가 {shape} 모양 — 모양이 늘 같으면 pattern 으로 "
+        "잘못 든 값을 막는다. 자릿수가 늘 수 있으면 {3,} 처럼 넓힌다"
+    )
+    return "^" + "".join(parts) + "$", why
+
+
+def _number_rule(
+    numbers: list[tuple[str, str]], unit: str
+) -> tuple[dict[str, Any] | None, str, list[list[Any]]]:
+    """값에 붙은 단위 → (대응의 `number` 초안, 근거에 붙일 말, 단위마다 수). 값에 단위가 없으면
+    대응이 필요 없다(None) — 플랫폼이 숫자로 읽는다."""
+    units = unit_counts(Counter(f"{digits}{one}" for digits, one in numbers if one))
+    if not units:
+        return None, "", []
+    target = unit or units[0][0]
+    rule: dict[str, Any] = {"unit": target}
+    accept: dict[str, Any] = {}
+    stuck: list[str] = []
+    for name, _count in units:
+        if sp_table.unit_name(name) == sp_table.unit_name(target):
+            continue
+        factor = sp_table.unit_factor(name, target)
+        if factor is None:
+            stuck.append(name)
+        else:
+            accept[name] = sp_table._plain(factor)
+    if accept:
+        rule["accept"] = accept
+    bare = sum(1 for _digits, one in numbers if not one)
+    tail = f" · 단위 없는 값 {bare}개는 {target} 로 본다" if bare else ""
+    if len(units) == 1 and not stuck:
+        return rule, " — 값에서 단위를 떼려면 대응에 number 를 적는다(_number)" + tail, units
+    said = (
+        " · 단위가 섞임(" + " · ".join(f"{name} {count}" for name, count in units) + ")" + tail
+    )
+    if accept:
+        said += f" — 대응의 number.accept 로 {target} 로 바꿔 넣는다(_number)"
+    if stuck:
+        said += f" — {' · '.join(stuck)} 는 {target} 로 바꿀 수 없다. 사람에게 묻는다"
+    return rule, said, units
 
 
 def _guess(
@@ -582,8 +685,11 @@ def _guess(
     *,
     show_values: bool,
     enum_limit: int,
+    format_unit: str = "",
+    percent: bool = False,
 ) -> dict[str, Any]:
-    """값으로 정한 칸 하나 — 키는 부르는 쪽이 붙인다."""
+    """값으로 정한 칸 하나 — 키는 부르는 쪽이 붙인다. `format_unit` · `percent` 는 엑셀 표시
+    형식(셀에는 숫자만 있다)."""
     header, unit_in_header = name, ""
     found = UNIT_IN_HEADER.match(name)
     if found and found.group(1):
@@ -609,20 +715,38 @@ def _guess(
         out["data_type"] = "url"
         out["_why"] = "값이 주소(http)"
     elif len(numbers) >= NUMBER_SHARE * count:
-        units = Counter(unit for _, unit in numbers if unit)
         unit = unit_in_header
         why = f"값 {count}개 중 {len(numbers)}개가 숫자"
-        if not unit and units:
-            common, seen = units.most_common(1)[0]
-            if seen >= 0.9 * len(numbers):
-                unit = common
-                why += f" · 값에 붙은 단위 {common}"
-        elif unit:
+        rule, said, units = _number_rule(numbers, unit)
+        if unit:
             why += f" · 머리글의 단위 ({unit})"
+        elif units:
+            unit = units[0][0]
+            why += f" · 값에 붙은 단위 {unit}"
+        elif format_unit:
+            unit = format_unit
+            why += f" · 엑셀 표시 형식의 단위 {unit}(셀에는 숫자만)"
+        elif percent:
+            unit = "%"
+            rule = {"scale": 100}
+            why += (
+                " · 엑셀 표시 형식이 % — 셀의 값은 비율(0.035 = 3.5%)이라 대응의 "
+                "number.scale 100 으로 % 숫자로 넣는다(_number). 비율 그대로 두려면 "
+                "단위를 비운다"
+            )
+        why += said
         out["data_type"] = "number"
         if unit:
             out["unit"] = unit
+        if rule is not None:
+            out["_number"] = rule
+        if len(units) > 1:
+            out["_units"] = units
         out["_why"] = why
+        if show_values and len(units) <= 1:
+            # 단위가 섞이면 값끼리 못 견준다 — 범위를 내지 않는다.
+            seen_numbers = [float(digits) for digits, _ in numbers]
+            out["_observed"] = {"min": min(seen_numbers), "max": max(seen_numbers)}
     elif {one.lower() for one in distinct} <= BOOL_VALUES and len(distinct) <= 2:
         out["data_type"] = "bool"
         out["_why"] = f"값이 둘뿐({' · '.join(distinct)})"
@@ -637,6 +761,10 @@ def _guess(
         out["_why"] = "평균 글자 수가 많음"
     else:
         out["_why"] = "글"
+        found_pattern = _pattern(filled)
+        if found_pattern:
+            out.setdefault("_suggest", {})["pattern"] = found_pattern[0]
+            out["_suggest"].setdefault("why", []).append(found_pattern[1])
     if unit_in_header and out["data_type"] != "number":
         out["_why"] += f" — 머리글의 ({unit_in_header}) 는 단위로 쓰지 않았다(숫자가 아니다)"
     return out
@@ -656,8 +784,18 @@ def draft(
     values = {name: [row[name].strip() for _, row in table.rows] for name in header}
     unique = list(result["unique"]["columns"])
     notes: list[str] = []
-    key_column = next((one for one in unique if _hinted(one, KEY_HINTS)), None) or (
-        unique[0] if unique else None
+    # 줄 번호(`No` — 빈 칸 없는 1, 2, 3 …)는 유일해도 뒤로 — 이름에 「no」 가 있어 식별자로
+    # 뽑히던 것(그 표의 진짜 식별자 「PART_CD」 를 두고).
+    serials = set(result["unique"].get("serial") or [])
+    ordered = [one for one in unique if one not in serials] + [
+        one for one in unique if one in serials
+    ]
+    plain = [one for one in ordered if one not in serials]
+    key_column = (
+        next((one for one in plain if _hinted(one, KEY_HINTS)), None)
+        or (plain[0] if plain else None)
+        or next((one for one in ordered if _hinted(one, KEY_HINTS)), None)
+        or (ordered[0] if ordered else None)
     )
     by_name = {one["name"]: one for one in result["columns"]}
     candidates = [
@@ -687,11 +825,27 @@ def draft(
         for one in result.get("core") or []
         if one["rows"] and (one["exact"] + one["case"]) >= 0.9 * one["rows"]
     }
+    layout = result.get("layout") or {}
+    notations = {
+        one["column"]: [name for name, _count in one.get("notations") or []]
+        for one in result.get("dates") or []
+    }
+    total = result["source"]["rows"]
+    unique_columns = set(result["unique"]["columns"]) - set(
+        result["unique"].get("serial") or []
+    )
     properties = []
     for index, name in enumerate(header, start=1):
         if name in (key_column, label_column):
             continue
-        one = _guess(name, values[name], show_values=show_values, enum_limit=enum_limit)
+        one = _guess(
+            name,
+            values[name],
+            show_values=show_values,
+            enum_limit=enum_limit,
+            format_unit=(layout.get("format_units") or {}).get(name, ""),
+            percent=name in (layout.get("percent") or []),
+        )
         if name in core_refs:
             matched = core_refs[name]
             one = {
@@ -701,7 +855,23 @@ def draft(
                 "_why": f"값의 {matched['exact'] + matched['case']}/{matched['rows']}개가 "
                 f"{matched['core']} 의 식별자",
             }
+        # **원천 머리글을 도움말 첫 초안으로** — 사람이 이름을 「무게」 로 고치면 「WT_KG」 가
+        # 어디서 왔는지 남는 곳이 없었다(ADR 0117). 날짜면 원천의 표기도.
+        said = f"원천 열 「{name}」"
+        if one["data_type"] == "date" and notations.get(name):
+            said += " · 원천 표기 " + " · ".join(notations[name][:3])
+        one["help"] = said[:HELP_LIMIT]
+        if name in unique_columns and total >= SUGGEST_ROWS:
+            one.setdefault("_suggest", {})["unique"] = True
+            one["_suggest"].setdefault("why", []).append(
+                f"행 {total}개 모두 다르고 빈 칸 없음 — 겹치면 안 되는 칸이면 unique 로 막는다"
+            )
         properties.append({"key": key_of(name, index), "_column": name, **one})
+    if layout.get("two_line_header") or layout.get("totals"):
+        notes.append(
+            "표 모양을 먼저 본다 — 두 줄 머리글 · 소계 행이 있으면 이 초안의 칸 · 식별자가 "
+            "틀릴 수 있다(조사의 「0. 표 모양」)"
+        )
     if any(one["key"].startswith("col_") for one in properties):
         notes.append("머리글을 영문 키로 못 바꾼 칸은 col_<n> — 키를 사람과 정한다")
 
@@ -760,6 +930,31 @@ def render_draft(found: dict[str, Any]) -> str:
         lines.append(
             f"- {one['_column']} → {one['key']}: {one['data_type']}{unit} ({one['_why']})"
         )
+        if one.get("_number"):
+            lines.append(
+                "  - 대응: "
+                + json.dumps(
+                    {"column": one["_column"], "number": one["_number"]}, ensure_ascii=False
+                )
+            )
+        suggest = one.get("_suggest") or {}
+        offered = [
+            f"pattern {suggest['pattern']}" if suggest.get("pattern") else "",
+            "unique" if suggest.get("unique") else "",
+        ]
+        if any(offered):
+            lines.append(
+                "  - 제안(사람에게 묻고 옮긴다): "
+                + " · ".join(filter(None, offered))
+                + " — "
+                + " / ".join(suggest.get("why") or [])
+            )
+        if one.get("_observed"):
+            seen = one["_observed"]
+            lines.append(
+                f"  - 본 범위 {seen['min']:g} ~ {seen['max']:g}"
+                "(참고 — min · max 는 사람이 정한다)"
+            )
     return "\n".join(lines)
 
 
@@ -777,6 +972,23 @@ def brief(result: dict[str, Any]) -> str:
     코어 대조. 값은 없고 수와 열 이름뿐이라 그대로 읽어 전해도 된다."""
     source = result["source"]
     lines = [f"행 {source['rows']} · 열 {len(result['columns'])}"]
+    layout = result.get("layout") or {}
+    shape = [
+        "두 줄 머리글" if layout.get("two_line_header") else "",
+        f"소계 행 {layout['totals']['count']}" if layout.get("totals") else "",
+        f"숨긴 행 {layout['hidden_rows']['count']}" if layout.get("hidden_rows") else "",
+        f"합친 칸 {layout['merged_body']['count']}" if layout.get("merged_body") else "",
+        "이름 없는 열 " + " · ".join(layout["nameless"]) if layout.get("nameless") else "",
+    ]
+    if any(shape):
+        lines.append("표 모양(먼저 볼 것): " + " · ".join(filter(None, shape)))
+    mixed = [
+        f"{one['name']}(" + " · ".join(f"{u} {c}" for u, c in one["units"]) + ")"
+        for one in result["columns"]
+        if len(one.get("units") or []) > 1
+    ]
+    if mixed:
+        lines.append("단위 섞임: " + ", ".join(mixed))
     unique = result["unique"]
     if unique["columns"]:
         lines.append("유일한 열: " + ", ".join(unique["columns"]))
@@ -821,15 +1033,25 @@ def render(result: dict[str, Any]) -> str:
         + f" · {total}행(빈 행 {source['blank_rows']}) · {source['encoding']}",
         "값: "
         + ("그대로" if result["values_shown"] else "가린 패턴(A 영문 · 9 숫자 · 가 한글)"),
-        "",
-        "## 1. 열",
     ]
+    shape = sp_table.layout_lines(result.get("layout") or {})
+    if shape:
+        lines += ["", "## 0. 표 모양 — 먼저 볼 것", *shape]
+    lines += ["", "## 1. 열"]
     for one in result["columns"]:
         patterns = " · ".join(f"{p} {c}" for p, c, _ in one["patterns"][:3])
         date = f" · 날짜 {one['date_ratio']:.0%}" if one["date_ratio"] else ""
+        units = one.get("units") or []
+        unit = (
+            " · 단위 "
+            + " · ".join(f"{name} {count}" for name, count in units)
+            + (" (섞임)" if len(units) > 1 else "")
+            if units
+            else ""
+        )
         lines.append(
-            f"- {one['name']}: 고유 {one['distinct']} · 빈 칸 {one['blank_ratio']:.1%}{date}"
-            f" — {patterns}"
+            f"- {one['name']}: 고유 {one['distinct']} · 빈 칸 {one['blank_ratio']:.1%}"
+            f"{date}{unit} — {patterns}"
         )
 
     lines += ["", "## 2. 행을 유일하게 만드는 것"]

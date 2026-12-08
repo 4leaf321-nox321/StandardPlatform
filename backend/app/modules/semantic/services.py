@@ -52,6 +52,7 @@ from sqlalchemy import (
     tuple_,
 )
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -62,7 +63,7 @@ from app.modules.objects.models import ObjectAlias, ObjectDocument, ObjectInstan
 from app.modules.objects.services import properties_of
 from app.modules.ontology.models import ObjectType, PropertyDef, ViewRestriction
 from app.modules.semantic.models import ObjectEmbedding, SemanticMark, SemanticTarget
-from app.shared import audit, embedding, rerank, vectors, viewlimits
+from app.shared import audit, embedding, querycap, rerank, vectors, viewlimits
 from app.shared.batches import chunks
 from app.shared.errors import AppError, code
 from app.shared.permissions import visible_owner_clause
@@ -84,6 +85,10 @@ EF_SEARCH = 400
 #: 않는다. 개발 PC 실측(1024차원 · 캐시에 든 표, 2026-11-07): 2,000개 15ms · 5,200개 27ms ·
 #: 1만 개 130ms. 뜻으로 바꾸는 데 드는 Ollama 한 번(CPU 수백 ms)보다 작다.
 EXACT_MAX = 10_000
+#: 뜻으로 찾는 질의 하나의 시간 상한(초) — 넘으면 **뜻 쪽만** 끊고 「slow」 로 말한다. 글자로
+#: 찾은 줄은 그대로 나간다(ADR 0117). 큰 축의 색인 질의도 1초 안이다(ADR 0050 실측) — 이것을
+#: 넘는 것은 계획이 틀렸거나 DB 가 바쁜 때이고, 그때 검색 전체가 504 가 되면 안 된다.
+NEAR_SECONDS = 3.0
 #: 기본 글의 상한 — bge-m3 은 8,192 토큰까지 받지만 긴 글은 뜻이 흐려진다.
 TEXT_MAX = 4_000
 #: 문서의 절 하나가 이보다 길면 문단 단위로 더 나눈다 — 백서의 한 절이 몇 쪽이면 그 안의 한
@@ -1138,13 +1143,42 @@ class Near:
 
 class Nearest(NamedTuple):
     state: str
-    """ready · off(대상 타입이 없거나 끔) · unavailable(뜻으로 못 바꿈)."""
+    """ready · off(대상 타입이 없거나 끔) · unavailable(뜻으로 못 바꿈) · slow(질의가 시간
+    상한 `NEAR_SECONDS` 를 넘어 끊음 — 빈 줄이고 `narrowed` 다)."""
     rows: list[Near]
     narrowed: bool
     """안 본 것 중에 가까운 것이 있을 수 있다 — 빈 줄을 「뜻으로도 없다」 로 읽지 않게."""
     reranked: str
     """ready(관련도로 골랐다) · off(리랭커를 끔) · unavailable(못 불러 거리로만) · 빈
     글자(뜻으로 못 찾았다)."""
+
+
+def _bounded[T](db: Session, run: Callable[[], T]) -> T | None:
+    """`run` 을 저장점 안에서 `NEAR_SECONDS` 상한으로 — 끊기면 None.
+
+    상한은 `set_config(..., true)`(그 트랜잭션에만)라 끝나면 앞 값으로 되돌린다 — 그대로 두면
+    같은 요청의 뒤 질의(글자 찾기의 다음 걸음)까지 3초에 묶인다. 끊기면 저장점을 되돌리며
+    상한도 함께 되돌아간다. 요청의 상한(`querycap`)이 더 짧으면 그것을 따른다."""
+    previous = str(db.scalar(text("select current_setting('statement_timeout')")))
+    current = db.scalar(
+        text("select setting::bigint from pg_settings where name = 'statement_timeout'")
+    )
+    limit = round(NEAR_SECONDS * 1000)
+    if current and 0 < int(current) < limit:
+        limit = int(current)
+    try:
+        with db.begin_nested():
+            db.execute(select(func.set_config("statement_timeout", str(limit), True)))
+            out = run()
+            db.execute(select(func.set_config("statement_timeout", previous, True)))
+        return out
+    except DBAPIError as caught:
+        if querycap.cancelled(caught):
+            log.warning(
+                "뜻으로 찾기가 %.1f초를 넘어 끊었습니다 — 글자 결과만 냅니다", limit / 1000
+            )
+            return None
+        raise
 
 
 #: 리랭커에 넘길 후보의 바닥(코사인) — 기준(`MIN_SIMILARITY`)보다 낮게 받아 기준 근처의 맞는
@@ -1194,6 +1228,9 @@ def nearest(
         f"OPERATOR({vectors.SCHEMA}.<=>)", return_type=Float()
     )(bindparam("at", at, type_=vectors.Vector()))
     skip = list(set(exclude))
+    # **지금 모델의 조각만** — 모델을 바꾸고 다시 계산하는 동안 옛 모델의 자리가 남는다. 다른
+    # 모델의 자리끼리는 거리가 뜻이 없고(엉뚱한 1위), 차원이 다르면 질의가 깨진다(ADR 0117).
+    model = get_settings().embedding_model
     seen = (
         visible_owner_clause(user, ObjectInstance.owner_workspace_id)
         if user is not None
@@ -1201,6 +1238,7 @@ def nearest(
     )
     scope: list[Any] = [
         ObjectEmbedding.type_id.in_(list(chosen)),
+        ObjectEmbedding.model == model,
         ObjectInstance.deleted_at.is_(None),
         seen,
     ]
@@ -1212,7 +1250,7 @@ def nearest(
     in_range = db.scalar(
         select(func.count()).select_from(
             select(ObjectEmbedding.object_id)
-            .where(ObjectEmbedding.type_id.in_(list(chosen)))
+            .where(ObjectEmbedding.type_id.in_(list(chosen)), ObjectEmbedding.model == model)
             .limit(EXACT_MAX + 1)
             .subquery()
         )
@@ -1221,26 +1259,28 @@ def nearest(
     if not exact:
         db.execute(text(f"SET LOCAL hnsw.ef_search = {EF_SEARCH}"))
     # 기준은 질의에 안 건다 — 받은 줄의 수와 끝 줄의 거리로 「덜 나왔나」 를 알아야 한다.
-    found = list(
-        db.execute(
-            select(
-                ObjectEmbedding.object_id,
-                ObjectEmbedding.heading,
-                ObjectEmbedding.anchor,
-                ObjectEmbedding.text_hash,
-                ObjectEmbedding.part,
-                distance,
-            )
-            .join(ObjectInstance, ObjectInstance.id == ObjectEmbedding.object_id)
-            .where(*scope)
-            # 정확히 잴 때는 색인 차례를 못 쓰게 한다(`+ 0`) — 쓰면 HNSW 가 가까운 것을 받은
-            # 뒤에 걸러 덜 나온다.
-            .order_by(distance + 0 if exact else distance)
-            # 한 객체의 조각이 여럿 · 같은 글의 기록이 수백 걸릴 수 있다 — 넉넉히 받아 객체마다
-            # 가장 가까운 조각 하나, 같은 글은 하나만 남긴다.
-            .limit(EF_SEARCH)
-        ).tuples()
+    query = (
+        select(
+            ObjectEmbedding.object_id,
+            ObjectEmbedding.heading,
+            ObjectEmbedding.anchor,
+            ObjectEmbedding.text_hash,
+            ObjectEmbedding.part,
+            distance,
+        )
+        .join(ObjectInstance, ObjectInstance.id == ObjectEmbedding.object_id)
+        .where(*scope)
+        # 정확히 잴 때는 색인 차례를 못 쓰게 한다(`+ 0`) — 쓰면 HNSW 가 가까운 것을 받은
+        # 뒤에 걸러 덜 나온다.
+        .order_by(distance + 0 if exact else distance)
+        # 한 객체의 조각이 여럿 · 같은 글의 기록이 수백 걸릴 수 있다 — 넉넉히 받아 객체마다
+        # 가장 가까운 조각 하나, 같은 글은 하나만 남긴다.
+        .limit(EF_SEARCH)
     )
+    got = _bounded(db, lambda: list(db.execute(query).tuples()))
+    if got is None:
+        return Nearest("slow", [], True, "")
+    found = got
 
     def collect(bottom: float, want: int) -> tuple[dict[uuid.UUID, _Hit], bool]:
         """가까운 것부터 `bottom` 이상을 객체마다 하나, 같은 글은 하나만, `want` 개까지 —
@@ -1293,23 +1333,29 @@ def nearest(
         best, narrowed = collect(MIN_SIMILARITY, limit)
     if not best:
         return Nearest("ready", [], narrowed, reranked)
-    # 같은 글의 다른 객체 — 볼 수 있는 것만 센다(남의 부서 것이 수로 새지 않게).
-    same: dict[str, int] = {
-        digest: int(count) - 1
-        for digest, count in db.execute(
-            select(
-                ObjectEmbedding.text_hash, func.count(func.distinct(ObjectEmbedding.object_id))
-            )
-            .join(ObjectInstance, ObjectInstance.id == ObjectEmbedding.object_id)
-            .where(
-                ObjectEmbedding.text_hash.in_([one.digest for one in best.values()]),
-                ObjectEmbedding.type_id.in_(list(chosen)),
-                ObjectInstance.deleted_at.is_(None),
-                seen,
-            )
-            .group_by(ObjectEmbedding.text_hash)
-        ).tuples()
-    }
+    # 같은 글의 다른 객체 — 볼 수 있는 것만 센다(남의 부서 것이 수로 새지 않게). 기록의 같은
+    # 증상 글은 수십만 번 되풀이될 수 있다 — 이 셈도 상한 안에서, 넘으면 수 없이 낸다.
+    counted = _bounded(
+        db,
+        lambda: list(
+            db.execute(
+                select(
+                    ObjectEmbedding.text_hash,
+                    func.count(func.distinct(ObjectEmbedding.object_id)),
+                )
+                .join(ObjectInstance, ObjectInstance.id == ObjectEmbedding.object_id)
+                .where(
+                    ObjectEmbedding.text_hash.in_([one.digest for one in best.values()]),
+                    ObjectEmbedding.type_id.in_(list(chosen)),
+                    ObjectEmbedding.model == model,
+                    ObjectInstance.deleted_at.is_(None),
+                    seen,
+                )
+                .group_by(ObjectEmbedding.text_hash)
+            ).tuples()
+        ),
+    )
+    same: dict[str, int] = {digest: int(count) - 1 for digest, count in counted or []}
     rows = _rows(db, list(best))
     types = {
         row.id: row
