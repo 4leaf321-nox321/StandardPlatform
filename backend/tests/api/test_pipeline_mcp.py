@@ -104,6 +104,7 @@ def test_적용_도구는_사람의_확인_뒤에만이고_안내는_정본을_�
         "work_write",
         "decision_record",
         "source_profile",
+        "source_links",
         "source_head",
         "docx_extract",
         "document_push",
@@ -344,3 +345,51 @@ def test_조사부터_미리_보기까지_한_바퀴(
     server.work_platform(work, "other")
     with pytest.raises(server.Stop):
         server.run_preview(work, again["run"])
+
+
+def test_원천_사이_키는_플랫폼_타입의_식별자와도_견준다(
+    root: Path,
+    client: TestClient,
+    admin: Signed,
+    platform: None,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ADR 0116 — 품목표가 이미 플랫폼의 타입과 같으면 실적의 열은 그 타입을 가리킨다."""
+    from tests.api.test_ontology import _make_object, _make_type
+
+    part = _make_type(client, admin, label="부품", key_policy="required")
+    keys = [f"PX-{uuid.uuid4().hex[:4]}-{n}" for n in range(6)]
+    for n, key in enumerate(keys):
+        _make_object(client, admin, part, label=f"부품 {n}", key=key)
+    made = client.post(
+        "/api/auth/tokens",
+        json={"name": f"links-{part}", "scopes": ["read"]},
+        headers=admin.headers,
+    )
+    monkeypatch.setenv("SP_SERVER", SERVER)
+    monkeypatch.setenv("SP_TOKEN", made.json()["token"])
+    work = "plm/links"
+    server.work_init(work, "원천 사이 키")
+    sources = root / work / "00-원천"
+    (sources / "품목표.csv").write_text(
+        "PART_NO,품명\n" + "\n".join(f"{key},이름{n}" for n, key in enumerate(keys)),
+        encoding="utf-8",
+    )
+    (sources / "실적.csv").write_text(
+        "LOT,ITEM\n" + "\n".join(f"L{n},{keys[n % 6].lower()}" for n in range(30)),
+        encoding="utf-8",
+    )
+
+    report = server.source_links(work, types=[part])
+    saved = json.loads((root / work / "01-조사" / "원천-사이-키.json").read_text("utf-8"))
+    assert saved["platform"]["compared"] == [part]
+    item = next(one for one in saved["columns"] if one["column"] == "ITEM")
+    assert item["state"] == "참조" and item["chosen"] == f"플랫폼 {part}(부품)"
+    assert item["targets"][0]["case"] == 30  # 대소문자만 다르다
+    assert item["draft"]["field"] == {"column": "ITEM", "match": {"keys": part}}
+    assert "== 말로 전할 요약 ==" in report
+
+    # 원천 하나만 · 작업 폴더 밖은 못 집는다.
+    assert "실적.csv" in server.source_links(work, sources=["실적.csv"], platform=False)
+    with pytest.raises(server.Stop):
+        server.source_links(work, sources=["../../밖.csv"])

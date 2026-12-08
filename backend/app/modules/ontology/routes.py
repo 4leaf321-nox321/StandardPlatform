@@ -3891,7 +3891,7 @@ def core_kit(
     from app.modules.coreapi import services as core_services
 
     root = str(request.url).split("/ontology/core-kit")[0].rstrip("/")
-    body = core_services.kit_zip(db, user, base=f"{root}/core")
+    body = core_services.kit_zip(db, user, base=f"{root}/core", spec=request.app.openapi())
     return sheets.attachment(body, media="application/zip", stem="sp-core-client", ext="zip")
 
 
@@ -4136,6 +4136,7 @@ def infer_from_file(
     return InferOut(
         rows=inferred.rows,
         columns=[InferColumnOut(**dataclasses.asdict(one)) for one in inferred.columns],
+        suggested_key_policy=inferred.suggested_key_policy,
         raw_rows=rows,
     )
 

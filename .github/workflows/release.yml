@@ -173,7 +173,7 @@ jobs:
           for f in app.sif deploy.sh ha.sh pg-ha.sh backup.sh restore.sh \
                    app.service.template worker.service.template sync.service.template backup.service.template \
                    metrics.service.template metrics.timer.template \
-                   backup.timer.template .env.example BUILD_INFO README.md CHANGES.md 쉬운-설치.md \
+                   backup.timer.template .env.example BUILD_INFO README.md CHANGES.md 쉬운-설치.md API-문서.html \
                    mcp_server/server.py mcp_server/requirements.lock mcp_server/VERSION; do
             grep -qx "$f" /tmp/have.txt || { echo "번들에 $f 가 없습니다"; exit 1; }
           done

@@ -51,6 +51,15 @@ ENUM_MAX_RATIO = 0.3
 LONG_TEXT = 200
 SAMPLES = 5
 
+#: 식별자 열의 이름 단서(ADR 0116) — 영문은 낱말(`PART_NO` 의 `no`)로, 한글은 글자 조각으로
+#: 본다.
+#: `id` · `code` 처럼 머리글이 **통째로** 그 말이면 이미 `FIXED_HEADERS` 가 식별자로 잡는다.
+KEY_WORDS = {"no", "code", "cd", "id", "key", "number", "num", "serial", "sn"}
+KEY_PIECES = ("번호", "코드", "품번", "사번", "식별", "일련")
+#: 식별자를 견본으로 제안하려면 이만큼은 행이 있어야 한다 — 두 줄이면 모든 열이 「모두
+#: 다름」 이다.
+KEY_MIN_ROWS = 3
+
 # **짐작하는 어휘는 좁다** — 변환(`conversion.TRUE_WORDS`)은 1 · 0 · o · x 도 참/거짓으로
 # 읽지만, 열을 보고 종류를 짐작할 때 그것까지 넣으면 0/1 로 채운 숫자 열이 예/아니오로 잡힌다.
 _TRUE = {"true", "yes", "y", "예", "참"}
@@ -113,6 +122,9 @@ class ColumnGuess:
 class Inferred:
     rows: int
     columns: list[ColumnGuess]
+    suggested_key_policy: str = ""
+    """식별자 열이 견본에서 빈 칸 없이 모두 다르면 `required` — 화면 · AI 가 기본값으로 쓴다.
+    비면 제안하지 않는다(사람이 고른다)."""
 
 
 def _texts(rows: list[dict[str, Any]], header: str) -> list[str]:
@@ -126,6 +138,68 @@ def _texts(rows: list[dict[str, Any]], header: str) -> list[str]:
             continue
         out.append(text)
     return out
+
+
+def key_hinted(header: str) -> bool:
+    """머리글이 식별자 같은가 — `PART_NO` · `사번` · `모델코드` · `Serial No.`."""
+    lowered = header.strip().lower()
+    if any(piece in lowered for piece in KEY_PIECES):
+        return True
+    return any(word in KEY_WORDS for word in re.split(r"[^a-z0-9]+", lowered) if word)
+
+
+def _suggest_key(
+    out: list[ColumnGuess], rows: int, label_taken: bool, forced: dict[str, str]
+) -> None:
+    """식별자 열이 없으면 **빈 칸 없이 값이 모두 다르고 이름에 단서가 있는 열**을 제안한다.
+
+    머리글이 정확히 key · id · 코드일 때만 식별자로 잡아, 「품번 · 사번」 이 속성으로 들어갔다
+    — 식별자 없는 타입은 다시 넣을 때 같은 것이 둘이 된다. 견본의 유일함은 확신이 아니다:
+    까닭에 「견본 N행에서」 를 적고, 전체는 넣을 때(일괄 입력이) 다시 본다. 후보가 둘 이상이면
+    고르지 않고 까닭에만 적는다. 이름 열이 따로 없으면 제안하지 않는다(그 열이 이름이 된다).
+    """
+    if rows < KEY_MIN_ROWS or any(one.role == "key" for one in out):
+        return
+    # 사람이 역할을 정한 열은 건드리지 않는다.
+    candidates = [
+        one
+        for one in out
+        if one.role == "property"
+        and one.data_type in ("text", "number")
+        and not one.decimals
+        and not one.multi
+        and one.filled == rows
+        and one.distinct == rows
+        and key_hinted(one.header)
+        and one.header not in forced
+    ]
+    if len(candidates) > 1:
+        for one in candidates:
+            one.note = (
+                f"식별자 후보 — 견본 {rows}행에서 빈 칸 없이 모두 다릅니다. 후보가 "
+                f"{len(candidates)}개라 고르지 않았습니다(역할을 「식별자」 로 바꿀 수 "
+                "있습니다)"
+            )
+        return
+    if not candidates:
+        return
+    chosen = candidates[0]
+    others = [
+        one
+        for one in out
+        if one is not chosen
+        and one.role == "property"
+        and one.data_type == "text"
+        and one.filled == rows
+    ]
+    if not label_taken and not others:
+        return
+    chosen.role = "key"
+    chosen.key = ""
+    chosen.note = (
+        f"견본 {rows}행에서 빈 칸 없이 모두 다르고 이름이 식별자 같아 식별자로 둡니다 — "
+        "전체는 넣을 때 다시 봅니다. 식별자가 아니면 역할을 속성으로 바꾸세요"
+    )
 
 
 def _is_number(text: str) -> bool:
@@ -274,18 +348,29 @@ def infer(
             guess.decimals = extra.get("decimals")
             guess.note = note
         out.append(guess)
+    _suggest_key(out, len(rows), label_taken, forced)
     if not label_taken:
-        # 이름 열이 없으면 첫 글자 열을 이름으로 — 이름 없는 객체는 만들 수 없다.
-        for guess in out:
-            if (
-                guess.role == "property"
-                and guess.data_type == "text"
-                and guess.filled == len(rows)
-            ):
-                guess.role = "label"
-                guess.note = "이름 열이 없어 이 열을 이름으로 둡니다"
-                break
-    return Inferred(rows=len(rows), columns=out)
+        # 이름 열이 없으면 첫 글자 열을 이름으로 — 이름 없는 객체는 만들 수 없다. 식별자
+        # 같은 열(품번 · 사번)은 뒤로 미룬다 — 「품번, 품명」 표에서 품번이 이름이 되면 화면 ·
+        # 찾기가 코드로 찬다.
+        texts = [
+            guess
+            for guess in out
+            if guess.role == "property"
+            and guess.data_type == "text"
+            and guess.filled == len(rows)
+        ]
+        texts.sort(key=lambda guess: key_hinted(guess.header))
+        if texts:
+            texts[0].role = "label"
+            texts[0].note = "이름 열이 없어 이 열을 이름으로 둡니다"
+    keys = [one for one in out if one.role == "key"]
+    clean = len(keys) == 1 and keys[0].filled == len(rows) == keys[0].distinct
+    return Inferred(
+        rows=len(rows),
+        columns=out,
+        suggested_key_policy="required" if clean and len(rows) >= KEY_MIN_ROWS else "",
+    )
 
 
 def schema_of(

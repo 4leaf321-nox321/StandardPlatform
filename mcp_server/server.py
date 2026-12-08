@@ -1486,6 +1486,11 @@ async def table_infer(ctx: Context, rows: list[dict[str, Any]]) -> Any:
     스스로 확정하지 않는다** — 열 · 후보 · 못 찾은 견본을 사람에게 보이고, 그가 고친 열로
     `table_build` 를 부른다. 여럿에 맞는 값은 넣을 때 거절된다(식별자로 적어야 한다).
 
+    식별자 열이 없으면 **견본에서 빈 칸 없이 모두 다르고 이름이 식별자 같은 열**(품번 · 사번 ·
+    `PART_NO`)을 `role="key"` 로 제안하고 `suggested_key_policy="required"` 를 준다 — 견본의
+    유일함이라 `note` 에 「견본 N행에서」 가 있다. 후보가 둘 이상이면 고르지 않고 `note` 에만
+    적는다. 사람에게 보이고 `table_build(key_policy=)` 에 그대로 옮긴다.
+
     다음: `table_build` → `ontology_import`(계획 → 적용) → `objects_import`."""
     body = json.dumps({"rows": rows}, ensure_ascii=False).encode("utf-8")
     got = await _post_form(
@@ -2025,7 +2030,10 @@ async def objects_list(
     **`url`** 은 같은 조건의 화면(줄마다는 상세)이다 — 사람이 눌러 확인한다. 수를 옮길 때 `url`
     과 부른 때를 함께, `link_missing` 이 있으면 화면이 그 인자 없이 연다고 말한다.
     `freshness`(수집 현황)는 그 타입에 들어오는 원천의 최종 수집 시각 · 수집 실패 · 수집 지연 ·
-    적재 진행 중 — 이상이 있으면 「○○ 원천의 △△ 까지 자료」 라고 붙인다."""
+    적재 진행 중 — 이상이 있으면 「○○ 원천의 △△ 까지 자료」 라고 붙인다. 줄마다
+    `external_ids`({원천: 그쪽 식별자}) · `external_seen_at`({원천: 그 원천이 이 객체를
+    마지막으로 보낸 때 — 안 바뀐 행도 받을 때마다 밀린다})가 있다 — 두 플랫폼의 답을 합칠 때
+    받는 쪽 값이 언제 것인지 객체마다 말한다(`get_guide("platforms")`)."""
     filters = _filter_params(q, status, properties, conditions, as_of, year, types)
     params: list[tuple[str, Any]] = [("limit", limit), *filters]
     if cursor is not None:
@@ -2733,7 +2741,10 @@ async def object_get(
 
     `url` 은 그 객체의 상세 화면이다 — 값을 옮길 때 함께 준다(사람이 눌러 확인한다).
     `freshness`(수집 현황)는 그 타입에 들어오는 원천의 최종 수집 시각 · 수집 실패 · 수집
-    지연이다.
+    지연이다. `object.external_ids` 는 {원천: 그쪽 식별자}, `object.external_seen_at` 은
+    {원천: 그 원천이 이 객체를 **마지막으로 보낸 때**}(안 바뀐 행도 밀린다, `null` 은 모름) —
+    받은 값을 옮길 때 「○○ 에서 △△ 에 받은 값」 이라고 붙인다. 그 시각이 원천의 마지막 성공
+    (`freshness`)보다 오래면 그 원천이 이 객체를 더는 안 보낸다는 뜻일 수 있다.
 
     `evidence=True` 면 **칸마다 지금 값의 근거**(ADR 0110)를 `evidence` 에 싣는다 — 그 칸을
     마지막으로 바꾼 기록의 원천 자리(`file` · `sheet` · `row` · `page` · `slide` · `quote`)와

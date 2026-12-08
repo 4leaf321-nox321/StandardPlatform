@@ -143,7 +143,16 @@ def issue_ticket(
     )
 
 
-@router.put("/upload", response_model=AttachmentOut, status_code=201)
+@router.put(
+    "/upload",
+    response_model=AttachmentOut,
+    status_code=201,
+    # 로그인 머리 대신 표 — API 문서가 「공개」 로 읽히지 않게 무엇을 내는지 적는다(ADR 0116).
+    openapi_extra={
+        "x-sp-auth": "머리 `X-Upload-Ticket` — `POST /api/attachments/tickets` 로 받은 한 번 "
+        "쓰는 표(로그인 머리는 안 쓴다)"
+    },
+)
 async def upload_with_ticket(
     request: Request,
     filename: str = Query(default="", max_length=255),

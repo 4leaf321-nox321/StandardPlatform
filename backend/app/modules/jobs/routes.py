@@ -328,7 +328,14 @@ def _require_generic_apply(plan_job: Job) -> None:
         )
 
 
-@router.post("/apply", response_model=list[JobBulkResultOut])
+@router.post(
+    "/apply",
+    response_model=list[JobBulkResultOut],
+    openapi_extra={
+        "x-sp-scope-note": "계획을 세울 때 정한 범위(`needs_scope`)를 적용 때 다시 본다 — "
+        "사람만 적용하는 계획(`human_only`)은 토큰으로 못 한다"
+    },
+)
 def apply_many(
     payload: JobBulkIn,
     request: Request,
@@ -391,7 +398,15 @@ def cancel_many(
     return out
 
 
-@router.post("/{job_id}/apply", response_model=JobOut, status_code=202)
+@router.post(
+    "/{job_id}/apply",
+    response_model=JobOut,
+    status_code=202,
+    openapi_extra={
+        "x-sp-scope-note": "계획을 세울 때 정한 범위(`needs_scope`)를 적용 때 다시 본다 — "
+        "사람만 적용하는 계획(`human_only`)은 토큰으로 못 한다"
+    },
+)
 def apply_job(
     job_id: uuid.UUID,
     request: Request,
@@ -480,7 +495,15 @@ def download_ticket(
     )
 
 
-@router.get("/{job_id}/download")
+@router.get(
+    "/{job_id}/download",
+    # 표(`ticket`)로도, 로그인 머리로도 받는다 — 머리는 고르는 것(ADR 0116).
+    openapi_extra={
+        "security": [{}, {"bearer": []}],
+        "x-sp-auth": "`ticket`(`POST /api/jobs/{job_id}/download-ticket` 로 받은 한 번 쓰는 "
+        "표) 또는 로그인 머리",
+    },
+)
 def download_output(
     job_id: uuid.UUID,
     request: Request,

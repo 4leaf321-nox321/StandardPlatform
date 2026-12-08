@@ -418,6 +418,25 @@ def _sheet_rows(
             yield number, record
 
 
+def visible_sheets(path: Path) -> list[str]:
+    """엑셀의 보이는 시트 이름들(차례대로) — 원천 사이 키(`sp_links`)가 시트마다 본다. 엑셀이
+    아니면 빈 목록."""
+    if path.suffix.lower() not in XLSX_SUFFIXES:
+        return []
+    try:
+        with zipfile.ZipFile(path) as archive:
+            book = _xml(archive, "xl/workbook.xml")
+    except (OSError, zipfile.BadZipFile) as failure:
+        raise Stop(f"엑셀 파일을 읽을 수 없습니다: {path} ({failure})") from failure
+    if book is None:
+        raise Stop(f"{path.name}: 엑셀 통합 문서가 아닙니다(xl/workbook.xml 없음)")
+    return [
+        one.get("name", "")
+        for one in book.iter(f"{_MAIN}sheet")
+        if one.get("state", "visible") == "visible"
+    ]
+
+
 def read_xlsx(path: Path, *, sheet: str = "") -> Table:
     try:
         raw = path.read_bytes()

@@ -37,6 +37,7 @@ from typing import Any
 import sp_compare
 import sp_docpush
 import sp_docx
+import sp_links
 import sp_pipeline as pipeline
 import sp_profile
 import sp_table
@@ -72,7 +73,8 @@ mcp = FastMCP(
         "묻는다. **적용 · 되돌리기는 계획(미리 보기)을 사람에게 보이고, 사람이 「좋다 · "
         "적용해」 라고 한 뒤에만** `run_apply` · `run_undo_apply` · `document_apply` 를 "
         "부른다 — 짐작으로 · 묻지 않고 부르지 않는다. "
-        "통계를 스스로 세지 말고 `source_profile` 결과를 쓴다. "
+        "통계를 스스로 세지 말고 `source_profile` 결과를 쓴다 — 원천이 둘 이상이면 열이 어느 "
+        "원천 · 타입을 가리키는지도 이름으로 짐작하지 말고 `source_links` 로 센다. "
         "**이 PC 는 플랫폼 여럿에 넣을 수 있다** — 작업 폴더가 넣을 곳을 기억하고"
         "(`work_list` 에 보인다), 여럿인데 정해지지 않았으면 짐작하지 말고 사람에게 묻는다. "
         "Word 를 객체의 문서 속성(마크다운 본문)에 넣을 때는 글만 뽑지 말고 `docx_extract` 로 "
@@ -394,6 +396,55 @@ def source_profile(
     finally:
         os.chdir(previous)
     return text + "\n\n== 말로 전할 요약 ==\n" + sp_profile.brief(result)
+
+
+@mcp.tool()
+def source_links(
+    work: str,
+    sources: list[str] | None = None,
+    show_values: bool = False,
+    types: list[str] | None = None,
+    platform: bool = True,
+) -> str:
+    """**원천이 둘 이상이면** 열이 어느 원천의 키 · 플랫폼 타입을 가리키는지 **계산**한다 —
+    「생산실적의 ITEM_CD 가 품목표의 PART_NO 인가」 를 열 이름으로 짐작하지 않는다. 열마다
+    그대로 · 대소문자만 · 앞부분만 · 뒤에 더 붙음 · 없음의 몫과 판정(`참조` · `앞부분` ·
+    `여럿` · `일부` · `못 찾음` …), 참조 후보면 대응 초안(`match`)을 낸다. 두 열이 함께
+    유일하고 N:M 인 표(BOM)의 두 끝이 모두 참조 후보면 **관계 종류 · 관계 대응 초안**도
+    낸다. 결과는
+    `01-조사/원천-사이-키.json · .txt`, 초안이 가리키는 식별자 파일은
+    `01-조사/<원천>.<열>.keys.txt`. **확정은 사람이 한다** — 결과를 판단표에 옮겨 묻는다.
+
+    - `sources` 비면 `00-원천/` 의 표(CSV · 엑셀의 보이는 시트 모두). 엑셀 시트 하나는
+      `파일.xlsx#시트`
+    - 플랫폼이 정해져 있으면 축 타입의 식별자와도 견준다(기록 타입 · 큰 타입은 건너뛰고
+      적는다). `types` 로 짚으면 그 타입만 한도 없이, `platform=false` 면 원천끼리만"""
+    folder = _work(work)
+    root = folder / sp_work.SOURCES
+    if sources:
+        specs = []
+        for one in sources:
+            name, sep, sheet = one.removeprefix(f"{sp_work.SOURCES}/").partition("#")
+            specs.append(_source(folder, name).relative_to(root).as_posix() + sep + sheet)
+    else:
+        specs = sorted(
+            path.relative_to(root).as_posix()
+            for path in root.rglob("*")
+            if path.is_file() and path.suffix.lower() in sp_links.TABLE_SUFFIXES
+        )
+        if not specs:
+            raise Stop(f"{sp_work.SOURCES}/ 에 표(CSV · 엑셀)가 없습니다")
+    server, token = _maybe(folder) if platform else ("", "")
+    result, text = sp_links.run(
+        specs,
+        out_dir=folder / sp_work.SURVEY,
+        show_values=show_values,
+        server=server,
+        token=token,
+        types=types or [],
+        base=root,
+    )
+    return text + "\n\n== 말로 전할 요약 ==\n" + sp_links.brief(result)
 
 
 @mcp.tool()

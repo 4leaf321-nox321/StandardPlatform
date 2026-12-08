@@ -2,7 +2,8 @@
   "openapi": "3.1.0",
   "info": {
     "title": "StandardPlatform API",
-    "version": "baseline"
+    "version": "baseline",
+    "description": "**인증** — 머리 `Authorization: Bearer <토큰>`. 토큰은 로그인 세션의 접근 토큰이거나 개인\n토큰(화면 「내 정보 → 개인 토큰」)이다. 보안 정의가 빈 연산(`security: []`)은 로그인 없이\n부른다.\n\n연산마다 붙은 확장 칸:\n\n- `x-sp-scope` — 개인 토큰으로 부를 때 **그중 하나**가 있어야 하는 범위. 빈 목록이면\n  토큰으로는 못 하고 화면에서만 한다. 사람의 로그인 세션에는 범위가 없다(그 사람의 권한이\n  한계다).\n- `x-sp-admin` — `system`: 시스템 관리자만(세션 · 토큰 모두). `token`: 토큰으로 부르면\n  시스템 관리자만(화면에서는 그 사람의 권한대로). `token-unless`: 대개 `token` 이지만 종류에\n  따라 연다(정제 키트가 넣는 계획 등).\n- `x-sp-auth` — 로그인 머리 대신(또는 함께) 다른 것을 내는 자리 — 한 번 쓰는 표 ·\n  게이트웨이 비밀.\n- `x-sp-scope-note` — 본문 · 계획에 따라 범위가 더 필요한 자리.\n\n오류는 `{\"error\": {\"code\": \"APP-…\", \"message\", \"request_id\", \"details\"}}` 이다 — `code` 로\n연동 지침서의 표를 찾고, 문의할 때는 `request_id` 를 함께 준다.\n"
   },
   "paths": {
     "/api/health": {
@@ -34,7 +35,8 @@
               }
             }
           }
-        }
+        },
+        "security": []
       }
     },
     "/api/health/ready": {
@@ -56,7 +58,8 @@
           "503": {
             "description": "준비 안 됨 — `checks` 의 `ok: false` 가 까닭"
           }
-        }
+        },
+        "security": []
       }
     },
     "/api/auth/login": {
@@ -97,7 +100,8 @@
               }
             }
           }
-        }
+        },
+        "security": []
       }
     },
     "/api/auth/refresh": {
@@ -118,7 +122,8 @@
               }
             }
           }
-        }
+        },
+        "security": []
       }
     },
     "/api/auth/portal-callback": {
@@ -152,7 +157,8 @@
               }
             }
           }
-        }
+        },
+        "security": []
       }
     },
     "/api/auth/portal-exchange": {
@@ -206,7 +212,8 @@
               }
             }
           }
-        }
+        },
+        "security": []
       }
     },
     "/api/auth/portal-status": {
@@ -228,7 +235,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/auth/sso": {
@@ -262,7 +278,9 @@
           "404": {
             "description": "위임 꺼짐(`HEAX_SSO_SECRET` 없음) — JSON"
           }
-        }
+        },
+        "x-sp-auth": "게이트웨이 비밀 머리 `X-Heax-Gateway-Secret`(ADR 0028)",
+        "security": []
       }
     },
     "/api/auth/sso/revoke": {
@@ -296,7 +314,9 @@
           "404": {
             "description": "위임 꺼짐(`HEAX_SSO_SECRET` 없음) — JSON"
           }
-        }
+        },
+        "x-sp-auth": "게이트웨이 비밀 머리 `X-Heax-Gateway-Secret`(ADR 0028)",
+        "security": []
       }
     },
     "/api/auth/sso/verify": {
@@ -320,7 +340,9 @@
           "404": {
             "description": "위임 꺼짐(`HEAX_SSO_SECRET` 없음) — JSON"
           }
-        }
+        },
+        "x-sp-auth": "게이트웨이 비밀 머리 `X-Heax-Gateway-Secret`(ADR 0028)",
+        "security": []
       }
     },
     "/api/auth/logout": {
@@ -334,7 +356,8 @@
           "204": {
             "description": "Successful Response"
           }
-        }
+        },
+        "security": []
       }
     },
     "/api/auth/me": {
@@ -355,7 +378,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "patch": {
         "tags": [
@@ -395,7 +426,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/auth/change-password": {
@@ -429,7 +466,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/auth/token-scopes": {
@@ -451,7 +494,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/auth/tokens": {
@@ -476,7 +527,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -515,7 +574,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/auth/tokens/{pat_id}": {
@@ -551,7 +616,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/accounts/signup": {
@@ -593,7 +664,8 @@
               }
             }
           }
-        }
+        },
+        "security": []
       }
     },
     "/api/accounts/summary": {
@@ -615,7 +687,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/accounts": {
@@ -689,7 +770,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       },
       "post": {
         "tags": [
@@ -728,7 +818,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/accounts/{account_id}/approve": {
@@ -781,7 +878,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/accounts/{account_id}/reject": {
@@ -834,7 +938,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/accounts/{account_id}/suspend": {
@@ -877,7 +988,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/accounts/{account_id}/activate": {
@@ -920,7 +1038,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/accounts/{account_id}/home-workspace": {
@@ -974,7 +1099,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/accounts/{account_id}/workspaces": {
@@ -1028,7 +1160,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/accounts/{account_id}/system-admin": {
@@ -1081,7 +1220,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/accounts/{account_id}/reset-password": {
@@ -1125,7 +1271,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/accounts/{account_id}/tokens": {
@@ -1173,7 +1326,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/accounts/{account_id}/tokens/{token_id}/revoke": {
@@ -1237,7 +1399,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/accounts/{account_id}": {
@@ -1281,7 +1450,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/workspaces/options": {
@@ -1307,7 +1483,8 @@
               }
             }
           }
-        }
+        },
+        "security": []
       }
     },
     "/api/workspaces": {
@@ -1354,7 +1531,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -1393,7 +1578,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/workspaces/import": {
@@ -1435,7 +1627,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/workspaces/{slug}": {
@@ -1487,7 +1686,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       },
       "delete": {
         "tags": [
@@ -1520,7 +1726,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/workspaces/{slug}/move": {
@@ -1572,7 +1785,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/workspaces/{slug}/reorder": {
@@ -1624,7 +1844,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/workspaces/{slug}/references": {
@@ -1671,7 +1898,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/workspaces/{slug}/contents": {
@@ -1718,7 +1954,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/workspaces/{slug}/reassign": {
@@ -1771,7 +2016,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/workspaces/{slug}/members": {
@@ -1817,7 +2069,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -1867,7 +2127,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/workspaces/{slug}/members/{user_id}": {
@@ -1929,7 +2195,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       },
       "delete": {
         "tags": [
@@ -1972,7 +2244,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/notices": {
@@ -2019,7 +2297,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -2058,7 +2344,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/notices/popup": {
@@ -2084,7 +2377,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/notices/{notice_id}/read": {
@@ -2127,7 +2428,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/notices/{notice_id}": {
@@ -2163,7 +2470,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/board/posts": {
@@ -2256,7 +2570,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -2296,7 +2618,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/board/posts/{post_id}": {
@@ -2339,7 +2667,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "patch": {
         "tags": [
@@ -2390,7 +2726,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       },
       "delete": {
         "tags": [
@@ -2425,7 +2767,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/board/posts/{post_id}/pinned": {
@@ -2479,7 +2827,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/board/posts/{post_id}/comments": {
@@ -2533,7 +2888,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/board/comments/{comment_id}": {
@@ -2586,7 +2947,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       },
       "delete": {
         "tags": [
@@ -2621,7 +2988,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/slides/templates": {
@@ -2647,7 +3020,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -2687,7 +3068,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/slides/templates/{template_id}": {
@@ -2730,7 +3120,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "put": {
         "tags": [
@@ -2782,7 +3180,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "system"
       },
       "delete": {
         "tags": [
@@ -2817,7 +3224,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/slides/templates/preview": {
@@ -2859,7 +3275,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/slides": {
@@ -2990,7 +3415,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -3030,7 +3463,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/slides/{slide_id}": {
@@ -3074,7 +3515,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "patch": {
         "tags": [
@@ -3126,7 +3575,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       },
       "delete": {
         "tags": [
@@ -3161,7 +3618,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/slides/{slide_id}/pptx": {
@@ -3201,7 +3667,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/slides/{slide_id}/areas/{area_key}/candidates": {
@@ -3267,7 +3741,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/slides/used-in/{object_id}": {
@@ -3315,7 +3797,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/webhooks": {
@@ -3340,7 +3830,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       },
       "post": {
         "tags": [
@@ -3379,7 +3878,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/webhooks/{webhook_id}": {
@@ -3432,7 +3938,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       },
       "delete": {
         "tags": [
@@ -3466,7 +3979,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/webhooks/{webhook_id}/test": {
@@ -3510,7 +4030,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/webhooks/{webhook_id}/deliveries": {
@@ -3557,7 +4084,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/webhooks/{webhook_id}/deliveries/{delivery_id}/retry": {
@@ -3610,7 +4146,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/datasources": {
@@ -3635,7 +4178,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       },
       "post": {
         "tags": [
@@ -3674,7 +4226,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/datasources/subscriptions": {
@@ -3716,7 +4277,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/datasources/core-subscriptions": {
@@ -3742,7 +4312,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       },
       "post": {
         "tags": [
@@ -3782,7 +4361,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/datasources/core-subscriptions/{subscription_id}": {
@@ -3835,7 +4423,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       },
       "delete": {
         "tags": [
@@ -3869,7 +4466,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/datasources/core-subscriptions/{subscription_id}/sync": {
@@ -3912,7 +4518,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/datasources/core-subscriptions/{subscription_id}/held/apply": {
@@ -3965,7 +4580,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/datasources/{slug}": {
@@ -4007,7 +4631,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       },
       "patch": {
         "tags": [
@@ -4057,7 +4690,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "system"
       },
       "delete": {
         "tags": [
@@ -4091,7 +4733,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/datasources/{slug}/preview": {
@@ -4146,7 +4797,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/datasources/{slug}/core-suggest": {
@@ -4189,7 +4849,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/datasources/{slug}/sync": {
@@ -4242,7 +4911,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/datasources/{slug}/runs": {
@@ -4288,7 +4965,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/datasources/ra-report-type": {
@@ -4330,7 +5016,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/datasources/{slug}/ra-boards": {
@@ -4377,7 +5072,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/notifications": {
@@ -4424,7 +5128,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/notifications/unread-count": {
@@ -4446,7 +5158,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/notifications/{notification_id}/read": {
@@ -4489,7 +5209,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/notifications/read-all": {
@@ -4510,7 +5236,13 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/attachments/limits": {
@@ -4532,7 +5264,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/attachments": {
@@ -4574,7 +5314,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       },
       "get": {
         "tags": [
@@ -4645,7 +5393,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/attachments/tickets": {
@@ -4687,7 +5443,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/attachments/upload": {
@@ -4743,7 +5507,9 @@
               }
             }
           }
-        }
+        },
+        "x-sp-auth": "머리 `X-Upload-Ticket` — `POST /api/attachments/tickets` 로 받은 한 번 쓰는 표(로그인 머리는 안 쓴다)",
+        "security": []
       }
     },
     "/api/attachments/{attachment_id}": {
@@ -4779,7 +5545,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/audit/entries": {
@@ -4870,7 +5645,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/audit/access": {
@@ -4927,7 +5710,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/jobs/kinds": {
@@ -4952,7 +5744,8 @@
               }
             }
           }
-        }
+        },
+        "security": []
       }
     },
     "/api/jobs/workers": {
@@ -4978,7 +5771,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/jobs": {
@@ -5019,7 +5820,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       },
       "get": {
         "tags": [
@@ -5123,7 +5932,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/jobs/{job_id}": {
@@ -5186,7 +6003,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/jobs/apply": {
@@ -5232,7 +6057,17 @@
               }
             }
           }
-        }
+        },
+        "x-sp-scope-note": "계획을 세울 때 정한 범위(`needs_scope`)를 적용 때 다시 본다 — 사람만 적용하는 계획(`human_only`)은 토큰으로 못 한다",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/jobs/cancel": {
@@ -5278,7 +6113,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/jobs/{job_id}/apply": {
@@ -5322,7 +6166,17 @@
               }
             }
           }
-        }
+        },
+        "x-sp-scope-note": "계획을 세울 때 정한 범위(`needs_scope`)를 적용 때 다시 본다 — 사람만 적용하는 계획(`human_only`)은 토큰으로 못 한다",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token-unless"
       }
     },
     "/api/jobs/{job_id}/cancel": {
@@ -5365,7 +6219,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/jobs/{job_id}/rows.csv": {
@@ -5407,7 +6270,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/jobs/{job_id}/download-ticket": {
@@ -5451,7 +6322,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/jobs/{job_id}/download": {
@@ -5512,7 +6391,17 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {},
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-auth": "`ticket`(`POST /api/jobs/{job_id}/download-ticket` 로 받은 한 번 쓰는 표) 또는 로그인 머리",
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/jobs/maintenance/purge": {
@@ -5538,7 +6427,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/core": {
@@ -5560,7 +6458,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read",
+          "core:read"
+        ]
       }
     },
     "/api/core/sp-definitions": {
@@ -5618,7 +6525,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read",
+          "core:read"
+        ]
       }
     },
     "/api/core/{type_slug}/relations": {
@@ -5725,7 +6641,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read",
+          "core:read"
+        ]
       }
     },
     "/api/core/{type_slug}": {
@@ -5832,7 +6757,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read",
+          "core:read"
+        ]
       }
     },
     "/api/ontology/proposals": {
@@ -5874,7 +6808,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       },
       "get": {
         "tags": [
@@ -5933,7 +6875,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ontology/proposals/{proposal_id}": {
@@ -5976,7 +6926,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ontology/proposals/{proposal_id}/replan": {
@@ -6020,7 +6978,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/ontology/proposals/{proposal_id}/withdraw": {
@@ -6064,7 +7030,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/ontology/view-restrictions": {
@@ -6116,7 +7090,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -6155,7 +7137,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/view-restrictions/{rule_id}": {
@@ -6208,7 +7199,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       },
       "delete": {
         "tags": [
@@ -6242,7 +7242,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/groups": {
@@ -6267,7 +7276,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -6306,7 +7323,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/groups/{slug}": {
@@ -6359,7 +7385,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       },
       "delete": {
         "tags": [
@@ -6393,7 +7428,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types": {
@@ -6418,7 +7462,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -6457,7 +7509,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}": {
@@ -6510,7 +7571,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       },
       "delete": {
         "tags": [
@@ -6568,7 +7638,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}/interfaces/plan": {
@@ -6621,7 +7700,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/relation-types": {
@@ -6646,7 +7734,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -6685,7 +7781,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/relation-types/{slug}": {
@@ -6738,7 +7843,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       },
       "delete": {
         "tags": [
@@ -6784,7 +7898,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/interfaces": {
@@ -6809,7 +7932,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -6848,7 +7979,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/interfaces/{slug}": {
@@ -6901,7 +8041,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       },
       "delete": {
         "tags": [
@@ -6947,7 +8096,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/interfaces/{slug}/usage": {
@@ -6990,7 +8148,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ontology/types/{slug}/unlock": {
@@ -7033,7 +8199,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/relation-types/{slug}/unlock": {
@@ -7076,7 +8251,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/interfaces/{slug}/unlock": {
@@ -7119,7 +8303,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/interfaces/{slug}/properties": {
@@ -7165,7 +8358,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -7216,7 +8417,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/interfaces/{slug}/properties/{key}": {
@@ -7278,7 +8488,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       },
       "delete": {
         "tags": [
@@ -7333,7 +8552,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/interfaces/{slug}/properties/{key}/usage": {
@@ -7385,7 +8613,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ontology/interfaces/{slug}/properties/{key}/rename-option": {
@@ -7447,7 +8683,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}/properties": {
@@ -7493,7 +8738,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -7544,7 +8797,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}/properties/{key}": {
@@ -7605,7 +8867,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       },
       "delete": {
         "tags": [
@@ -7672,7 +8943,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}/properties/{key}/rename-option": {
@@ -7734,7 +9014,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}/properties/{key}/promote": {
@@ -7796,7 +9085,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}/properties/{key}/retype": {
@@ -7858,7 +9156,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}/properties/{key}/retype/job": {
@@ -7920,7 +9227,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/interfaces/{slug}/properties/{key}/retype": {
@@ -7982,7 +9298,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/interfaces/{slug}/properties/{key}/retype/job": {
@@ -8044,7 +9369,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}/properties/{key}/rename-key": {
@@ -8106,7 +9440,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}/properties/{key}/rename-key/job": {
@@ -8168,7 +9511,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}/move": {
@@ -8221,7 +9573,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}/move/job": {
@@ -8274,7 +9635,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}/rename": {
@@ -8327,7 +9697,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/relation-types/{slug}/rename": {
@@ -8380,7 +9759,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/relation-types/{slug}/rename/job": {
@@ -8433,7 +9821,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/interfaces/{slug}/rename": {
@@ -8486,7 +9883,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/interfaces/{slug}/rename/job": {
@@ -8539,7 +9945,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/interfaces/{slug}/properties/{key}/rename-key": {
@@ -8601,7 +10016,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/interfaces/{slug}/properties/{key}/rename-key/job": {
@@ -8663,7 +10087,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/relation-types/{slug}/properties/{key}/rename-key": {
@@ -8725,7 +10158,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/relation-types/{slug}/properties/{key}/rename-key/job": {
@@ -8787,7 +10229,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/types/{slug}/properties/{key}/usage": {
@@ -8839,7 +10290,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ontology/core-status": {
@@ -8861,7 +10320,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/core-kit": {
@@ -8881,7 +10349,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/export": {
@@ -8924,7 +10401,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -8967,7 +10452,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ontology/schema": {
@@ -8989,7 +10482,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ontology/nav": {
@@ -9015,7 +10516,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ontology/infer": {
@@ -9057,7 +10566,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/infer/build": {
@@ -9099,7 +10617,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/import": {
@@ -9189,7 +10716,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/delete-plan": {
@@ -9277,7 +10813,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/check": {
@@ -9329,7 +10874,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/reset": {
@@ -9371,7 +10925,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/snapshots": {
@@ -9396,7 +10959,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ontology/snapshots/{snapshot_id}/restore": {
@@ -9471,7 +11043,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/objects/{type_slug}/{object_id}/documents/{key}": {
@@ -9545,7 +11126,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "put": {
         "tags": [
@@ -9615,7 +11204,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/documents/{key}/revisions": {
@@ -9681,7 +11278,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/documents/{key}/revisions/{revision}": {
@@ -9751,7 +11356,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/mentions": {
@@ -9808,7 +11421,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/deleted": {
@@ -9888,7 +11509,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/undelete": {
@@ -9941,7 +11570,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/quality/ai-usage": {
@@ -9963,7 +11600,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/objects/quality/report": {
@@ -10015,7 +11661,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/fill-priorities": {
@@ -10079,7 +11733,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/alias-candidates": {
@@ -10181,7 +11843,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/alias-candidates/{candidate_id}": {
@@ -10225,7 +11895,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/alias-candidates/{candidate_id}/attach": {
@@ -10279,7 +11957,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/alias-candidates/decide": {
@@ -10321,7 +12007,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/relation-proposals": {
@@ -10479,7 +12173,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -10519,7 +12221,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/relation-proposals/{proposal_id}": {
@@ -10562,7 +12272,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "delete": {
         "tags": [
@@ -10597,7 +12315,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/relation-proposals/{proposal_id}/accept": {
@@ -10658,7 +12384,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/relation-proposals/{proposal_id}/reject": {
@@ -10719,7 +12453,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/relation-proposals/{proposal_id}/reopen": {
@@ -10775,7 +12517,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/summary": {
@@ -11100,7 +12850,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/census": {
@@ -11310,7 +13068,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/census/job": {
@@ -11416,7 +13182,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/census/rows": {
@@ -11482,7 +13256,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/points": {
@@ -11686,7 +13468,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/summary/export": {
@@ -11977,7 +13767,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/points/export": {
@@ -12182,7 +13980,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/fields": {
@@ -12229,7 +14035,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/tree": {
@@ -12322,7 +14136,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/home": {
@@ -12378,7 +14200,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/watching": {
@@ -12432,7 +14262,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/views": {
@@ -12479,7 +14317,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -12530,7 +14376,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/views/{view_id}": {
@@ -12592,7 +14446,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       },
       "delete": {
         "tags": [
@@ -12636,7 +14498,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/objects/{type_slug}/bulk-edit": {
@@ -12689,7 +14560,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/objects/{type_slug}/bulk-edit/{batch_id}/undo": {
@@ -12752,7 +14632,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/objects/{type_slug}/bulk-delete": {
@@ -12805,7 +14694,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/objects/{type_slug}/template": {
@@ -12846,7 +14744,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/export": {
@@ -12900,7 +14806,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/import": {
@@ -12953,7 +14867,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/photos/import": {
@@ -13006,7 +14928,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/import-rows": {
@@ -13059,7 +14989,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/relations/export": {
@@ -13113,7 +15051,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/relations/import": {
@@ -13166,7 +15112,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/relations/import-rows": {
@@ -13218,7 +15172,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}": {
@@ -13427,7 +15389,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -13495,7 +15465,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/resolve": {
@@ -13549,7 +15527,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/resolve-many": {
@@ -13602,7 +15588,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/diagnose": {
@@ -13777,7 +15771,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}": {
@@ -13860,7 +15862,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "patch": {
         "tags": [
@@ -13921,7 +15931,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       },
       "delete": {
         "tags": [
@@ -13976,7 +15994,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token-unless"
       }
     },
     "/api/objects/{type_slug}/{object_id}/aliases": {
@@ -14039,7 +16066,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/aliases/pending": {
@@ -14109,7 +16144,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/aliases/review": {
@@ -14162,7 +16205,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/watch": {
@@ -14225,7 +16276,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/rollup": {
@@ -14301,7 +16360,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/lineage": {
@@ -14354,7 +16421,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/lineage/repin": {
@@ -14417,7 +16492,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/explode": {
@@ -14514,7 +16597,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/explode/export": {
@@ -14606,7 +16697,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/similar": {
@@ -14689,7 +16788,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/similar": {
@@ -14742,7 +16849,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/references": {
@@ -14795,7 +16910,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/history": {
@@ -14852,7 +16975,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/evidence": {
@@ -14905,7 +17036,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/restore": {
@@ -14968,7 +17107,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/objects/{type_slug}/{object_id}/merge": {
@@ -15031,7 +17179,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/objects/{type_slug}/{object_id}/merge/job": {
@@ -15094,7 +17251,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/objects/{type_slug}/{object_id}/detach/job": {
@@ -15147,7 +17313,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/objects/{type_slug}/{object_id}/relations": {
@@ -15210,7 +17385,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/relations/{relation_id}": {
@@ -15283,7 +17466,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       },
       "delete": {
         "tags": [
@@ -15337,7 +17528,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/objects/{type_slug}/{object_id}/relation-proposals": {
@@ -15394,7 +17594,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -15455,7 +17663,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/objects/{type_slug}/{object_id}/years": {
@@ -15512,7 +17728,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "put": {
         "tags": [
@@ -15581,7 +17805,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/metrics": {
@@ -15607,7 +17839,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -15660,7 +17900,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/metrics/plan": {
@@ -15702,7 +17951,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/metrics/{slug}": {
@@ -15744,7 +18002,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "patch": {
         "tags": [
@@ -15804,7 +18070,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       },
       "delete": {
         "tags": [
@@ -15837,7 +18112,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/metrics/{slug}/home": {
@@ -15884,7 +18168,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "put": {
         "tags": [
@@ -15935,7 +18227,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ]
       },
       "delete": {
         "tags": [
@@ -15979,7 +18279,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ]
       }
     },
     "/api/metrics/{slug}/recompute": {
@@ -16022,7 +18330,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/metrics/{slug}/runs": {
@@ -16068,7 +18385,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/values": {
@@ -16231,7 +18556,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/series": {
@@ -16336,7 +18669,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/cohort": {
@@ -16423,7 +18764,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/dims": {
@@ -16495,7 +18844,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/pareto": {
@@ -16701,7 +19058,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/life": {
@@ -16843,7 +19208,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/control": {
@@ -17036,7 +19409,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/changes": {
@@ -17193,7 +19574,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/changes/scan": {
@@ -17371,7 +19760,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/sprt/scan": {
@@ -17540,7 +19937,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/groups": {
@@ -17713,7 +20118,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/cutin": {
@@ -17896,7 +20309,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/forecast": {
@@ -18067,7 +20488,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/coverage": {
@@ -18217,7 +20646,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/coverage/ways": {
@@ -18286,7 +20723,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/recurrence": {
@@ -18447,7 +20892,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/profile": {
@@ -18590,7 +21043,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/sprt": {
@@ -18748,7 +21209,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/ratio": {
@@ -18874,7 +21343,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/logit": {
@@ -19020,7 +21497,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/analysis/assoc": {
@@ -19177,7 +21662,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/alerts/events": {
@@ -19257,7 +21750,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/metrics/{slug}/alerts": {
@@ -19304,7 +21805,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -19355,7 +21864,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ]
       }
     },
     "/api/metrics/{slug}/alerts/{alert_id}": {
@@ -19418,7 +21935,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ]
       },
       "delete": {
         "tags": [
@@ -19462,7 +21987,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/metrics/{slug}/alerts/{alert_id}/check": {
@@ -19515,7 +22049,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ]
       }
     },
     "/api/metrics/{slug}/alerts/{alert_id}/events": {
@@ -19584,7 +22126,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/insights": {
@@ -19710,7 +22260,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/insights/{insight_id}/dismissed": {
@@ -19764,7 +22322,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/insights/scan": {
@@ -19806,7 +22373,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/insights/metrics/{slug}": {
@@ -19859,7 +22435,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/insights/watching": {
@@ -19885,7 +22470,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/insights/metrics/{slug}/watch": {
@@ -19938,7 +22531,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ]
       }
     },
     "/api/bundles/import": {
@@ -19980,7 +22581,16 @@
               }
             }
           }
-        }
+        },
+        "x-sp-scope-note": "본문에 `ontology` 가 있으면 `ontology:write` 도 있어야 한다",
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/bundles/runs": {
@@ -20028,7 +22638,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/bundles/runs/{run_id}/undo": {
@@ -20082,7 +22700,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/bundles/export": {
@@ -20124,7 +22750,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/migration/export": {
@@ -20166,7 +22801,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/migration/import": {
@@ -20208,7 +22850,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/migration/plans/{job_id}/apply": {
@@ -20262,7 +22911,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/graph/overview": {
@@ -20284,7 +22940,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/search": {
@@ -20334,7 +22998,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/neighborhood": {
@@ -20518,7 +23190,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/reach": {
@@ -20646,7 +23326,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/path": {
@@ -20807,7 +23495,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/subgraph": {
@@ -20936,7 +23632,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/whole": {
@@ -21092,7 +23796,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/map": {
@@ -21114,7 +23826,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/map/points": {
@@ -21210,7 +23930,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/map/links": {
@@ -21256,7 +23984,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/map/locate": {
@@ -21302,7 +24038,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/map/relayout": {
@@ -21324,7 +24068,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/graph/map/hub-keys": {
@@ -21350,7 +24101,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/map/hub-keys/{type_slug}": {
@@ -21403,7 +24162,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/graph/calc": {
@@ -21425,7 +24191,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/calc/run": {
@@ -21447,7 +24221,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/graph/calc/top": {
@@ -21545,7 +24326,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/calc/object/{object_id}": {
@@ -21589,7 +24378,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/calc/clusters": {
@@ -21646,7 +24443,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/calc/clusters/{cluster}": {
@@ -21730,7 +24535,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/cypher": {
@@ -21752,7 +24565,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -21792,7 +24613,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/graph/cypher/schema": {
@@ -21814,7 +24643,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/rdf/schema": {
@@ -21858,7 +24695,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/rdf/data": {
@@ -21921,7 +24766,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/rdf/query": {
@@ -21963,7 +24816,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/rdf/sparql": {
@@ -22013,7 +24874,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "get": {
         "tags": [
@@ -22061,7 +24930,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/rdf/inferred": {
@@ -22122,7 +24999,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/search": {
@@ -22253,7 +25138,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/semantic": {
@@ -22275,7 +25168,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/semantic/targets": {
@@ -22317,7 +25219,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/semantic/sync": {
@@ -22339,7 +25248,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/server/status": {
@@ -22360,7 +25276,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/server/enabled-extensions": {
@@ -22386,7 +25311,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/server/extension-api": {
@@ -22412,7 +25345,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/server/extensions": {
@@ -22438,7 +25379,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/server/extensions/{name}": {
@@ -22491,7 +25441,14 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
       }
     },
     "/api/server/maintenance": {
@@ -22517,7 +25474,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/server/profile": {
@@ -22539,7 +25504,8 @@
               }
             }
           }
-        }
+        },
+        "security": []
       },
       "put": {
         "tags": [
@@ -22579,7 +25545,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/server/profile/live": {
@@ -22601,7 +25576,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/server/pipeline-kit/info": {
@@ -22623,7 +25606,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/server/performance/requests": {
@@ -22713,7 +25704,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/server/performance/requests/cases": {
@@ -22813,7 +25813,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/server/performance/cut": {
@@ -22887,7 +25896,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/server/performance/ai": {
@@ -22937,7 +25955,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/server/performance/ai/{tool}": {
@@ -22996,7 +26023,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/server/performance/jobs": {
@@ -23046,7 +26082,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/review/kinds": {
@@ -23072,7 +26117,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/review/items": {
@@ -23266,7 +26319,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/review/plan": {
@@ -23308,7 +26369,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/review/apply": {
@@ -23350,7 +26419,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/review/decisions": {
@@ -23446,7 +26524,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/review/decisions/accuracy": {
@@ -23468,7 +26554,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/review/batches": {
@@ -23522,7 +26616,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/review/batches/{batch_id}/undo": {
@@ -23576,7 +26678,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/review/bulk": {
@@ -23618,7 +26729,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/review/auto": {
@@ -23644,7 +26764,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/review/auto/{kind}": {
@@ -23697,7 +26825,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
       }
     },
     "/api/call-examples": {
@@ -23757,7 +26893,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -23796,7 +26940,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/call-examples/refresh": {
@@ -23818,7 +26971,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/call-examples/{example_id}": {
@@ -23854,7 +27016,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ext/caegroup/dt/defs": {
@@ -23876,7 +27047,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/caegroup/dt/catalogs": {
@@ -23902,7 +27081,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/caegroup/dt/catalogs/{name}": {
@@ -23955,7 +27142,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ext/caegroup/dt/setup": {
@@ -23976,7 +27172,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -23996,7 +27200,16 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ],
+        "x-sp-admin": "system"
       }
     },
     "/api/ext/caegroup/dt/pairs": {
@@ -24066,7 +27279,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -24105,7 +27326,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ]
       }
     },
     "/api/ext/caegroup/dt/pairs/bulk-move": {
@@ -24147,7 +27376,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ]
       }
     },
     "/api/ext/caegroup/dt/pairs/bulk-unlink": {
@@ -24189,7 +27426,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ]
       }
     },
     "/api/ext/caegroup/dt/pairs/{pair_id}": {
@@ -24243,7 +27488,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ]
       },
       "delete": {
         "tags": [
@@ -24277,7 +27530,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ]
       }
     },
     "/api/ext/caegroup/dt/pairs/{pair_id}/assessments": {
@@ -24325,7 +27586,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/caegroup/dt/pairs/{pair_id}/assessments/{axis}": {
@@ -24388,7 +27657,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ]
       }
     },
     "/api/ext/caegroup/dt/pairs/{pair_id}/history": {
@@ -24436,7 +27713,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/caegroup/dt/coverage": {
@@ -24496,7 +27781,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/caegroup/dt/board": {
@@ -24540,7 +27833,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/caegroup/dt/staff": {
@@ -24594,7 +27895,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -24633,7 +27942,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ]
       }
     },
     "/api/ext/caegroup/dt/staff/summary": {
@@ -24683,7 +28000,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/caegroup/dt/staff/sheet": {
@@ -24710,7 +28035,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/caegroup/dt/staff/sheet/export": {
@@ -24753,7 +28086,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/caegroup/dt/staff/bulk": {
@@ -24799,7 +28140,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ]
       }
     },
     "/api/ext/caegroup/dt/staff/{staff_id}": {
@@ -24852,7 +28201,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ]
       },
       "delete": {
         "tags": [
@@ -24886,7 +28243,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ]
       }
     },
     "/api/ext/caegroup/dt/capacity": {
@@ -24929,7 +28294,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "put": {
         "tags": [
@@ -24980,7 +28353,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ]
       }
     },
     "/api/ext/caegroup/dt/capacity/sheet": {
@@ -25002,7 +28383,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/caegroup/dt/capacity/bulk": {
@@ -25048,7 +28437,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ]
       }
     },
     "/api/ext/caegroup/dt/capacity/summary": {
@@ -25070,7 +28467,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/caegroup/dt/assessments/sheet": {
@@ -25123,7 +28528,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/caegroup/dt/assessments/sheet/export": {
@@ -25185,7 +28598,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/caegroup/dt/assessments/bulk": {
@@ -25231,7 +28652,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "caegroup:write"
+        ]
       }
     },
     "/api/ext/caegroup/dt/capacity/sheet/export": {
@@ -25279,7 +28708,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/jajuverify/meetings": {
@@ -25368,7 +28805,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "post": {
         "tags": [
@@ -25408,7 +28853,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       }
     },
     "/api/ext/jajuverify/meetings/{meeting_id}": {
@@ -25452,7 +28905,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       },
       "patch": {
         "tags": [
@@ -25504,7 +28965,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       },
       "delete": {
         "tags": [
@@ -25539,7 +29008,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       }
     },
     "/api/ext/jajuverify/meetings/{meeting_id}/pulse": {
@@ -25583,7 +29060,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     },
     "/api/ext/jajuverify/meetings/{meeting_id}/confirm": {
@@ -25627,7 +29112,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       },
       "delete": {
         "tags": [
@@ -25669,7 +29162,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       }
     },
     "/api/ext/jajuverify/meetings/{meeting_id}/presence": {
@@ -25716,7 +29217,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       },
       "delete": {
         "tags": [
@@ -25751,7 +29260,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       }
     },
     "/api/ext/jajuverify/meetings/{meeting_id}/rows": {
@@ -25805,7 +29322,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       }
     },
     "/api/ext/jajuverify/meetings/{meeting_id}/move": {
@@ -25859,7 +29384,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       }
     },
     "/api/ext/jajuverify/meetings/{meeting_id}/groups": {
@@ -25913,7 +29446,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       }
     },
     "/api/ext/jajuverify/groups/{group_id}": {
@@ -25967,7 +29508,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       },
       "delete": {
         "tags": [
@@ -26021,7 +29570,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       }
     },
     "/api/ext/jajuverify/rows/{row_id}": {
@@ -26075,7 +29632,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       },
       "delete": {
         "tags": [
@@ -26110,7 +29675,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       }
     },
     "/api/ext/jajuverify/rows/{row_id}/done": {
@@ -26164,7 +29737,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "jajuverify:write"
+        ]
       }
     },
     "/api/ext/sample/ping": {
@@ -26189,7 +29770,15 @@
               }
             }
           }
-        }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
       }
     }
   },
@@ -42285,6 +45874,11 @@
             "type": "array",
             "title": "Columns"
           },
+          "suggested_key_policy": {
+            "type": "string",
+            "title": "Suggested Key Policy",
+            "default": ""
+          },
           "raw_rows": {
             "items": {
               "additionalProperties": true,
@@ -48515,6 +52109,21 @@
             },
             "type": "object",
             "title": "External Ids"
+          },
+          "external_seen_at": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "External Seen At"
           },
           "status": {
             "type": "string",
@@ -68544,6 +72153,13 @@
           "matched_text"
         ],
         "title": "SearchHitOut"
+      }
+    },
+    "securitySchemes": {
+      "bearer": {
+        "type": "http",
+        "scheme": "bearer",
+        "description": "로그인 세션의 접근 토큰 또는 개인 토큰 — 토큰이면 연산의 `x-sp-scope`"
       }
     }
   }

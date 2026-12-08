@@ -842,6 +842,12 @@ class ObjectAlias(Base):
     """**사람이 확인했나.** 비어 있으면 검수 대기다 — 기계가 붙인 이름과 사람이 본 이름을
     가르는 칸이 없으면, 자동으로 붙은 오타까지 정본처럼 쓰인다."""
 
+    seen_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    """**그 원천이 이 식별자를 마지막으로 보낸 때** — 외부 식별자(`source:<slug>`)에만 쓴다
+    (ADR 0116). 동기화가 받을 때마다(안 바뀐 행도) 적는다. 두 플랫폼의 답을 합치는 AI 가
+    「받는 쪽 값은 언제 것인가」 를 객체마다 말하게. 객체의 `updated_at` 은 밀지 않는다 — 안
+    바뀐 행이 코어 창구 · 지표 증분에 다시 나간다. 비면 모른다(0.4.118 전에 받은 것)."""
+
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.clock_timestamp(), nullable=False
     )

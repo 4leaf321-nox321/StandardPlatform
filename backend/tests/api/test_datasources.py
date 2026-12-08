@@ -15,11 +15,12 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.datasources import odata, services
 from app.modules.datasources.models import DataSource
+from app.modules.objects.models import ObjectAlias
 from tests.api.conftest import (
     Signed,
     bundle_import,
@@ -1930,3 +1931,34 @@ def test_인터페이스를_타입으로_좁히면_그_타입의_원천만_싣�
         narrowed = client.get(path, params={"types": tester}, headers=admin.headers)
         assert narrowed.status_code == 200, narrowed.text
         assert [one["slug"] for one in narrowed.json()["freshness"]] == [mine["slug"]]
+
+
+def test_받은_외부_식별자마다_받은_때를_적고_안_바뀐_행도_민다(
+    client: TestClient, admin: Signed, plm: FakeOData, db: Session
+) -> None:
+    """ADR 0116 — 두 플랫폼의 답을 합치는 AI 가 「받는 쪽 값은 언제 받은 것인가」 를 객체마다
+    말한다. 값이 안 바뀐 행도 받을 때마다 밀리고, 객체의 `updated_at` 은 그대로다."""
+    vendor = _vendor_type(client, admin)
+    source = _source(client, admin, vendor)
+    assert _sync(client, admin, source["slug"], apply=True).json()["applied"] is True
+    first = {
+        one["key"]: one
+        for one in client.get(f"/api/objects/{vendor}", headers=admin.headers).json()["items"]
+    }["V-001"]
+    seen = first["external_seen_at"][source["slug"]]
+    assert seen is not None and set(first["external_seen_at"]) == set(first["external_ids"])
+
+    # 어제 받은 것으로 돌려 두고 다시 받는다 — 값은 그대로(「그대로」 행).
+    db.execute(
+        update(ObjectAlias)
+        .where(ObjectAlias.object_id == uuid.UUID(first["id"]))
+        .values(seen_at=func.now() - timedelta(days=1))
+    )
+    db.commit()
+    again = _sync(client, admin, source["slug"], apply=True).json()
+    assert again["counts"]["unchanged"] == 3, again
+    after = client.get(f"/api/objects/{vendor}/{first['id']}", headers=admin.headers).json()
+    moved = datetime.fromisoformat(after["object"]["external_seen_at"][source["slug"]])
+    assert moved > datetime.fromisoformat(seen) - timedelta(seconds=1)
+    assert moved > datetime.now(UTC) - timedelta(hours=1)
+    assert after["object"]["updated_at"] == first["updated_at"]

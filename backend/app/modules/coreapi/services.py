@@ -81,6 +81,7 @@ from sqlalchemy import (
 from sqlalchemy.orm import Session, aliased
 from sqlalchemy.sql.elements import ColumnElement
 
+from app import api_reference, version
 from app.config import get_settings
 from app.modules.accounts.models import User
 from app.modules.audit.models import AuditEntry
@@ -1673,6 +1674,32 @@ KIT_FILES = (
 )
 
 
+#: 키트에 함께 넣는 **한 파일 API 문서** — 그 설치의 명세에서 코어 창구만 추린다(ADR 0116).
+#: 파일로 두지 않고 그때 만든다: 서버가 칸을 더하면 다음에 받는 키트의 문서가 저절로 따라온다.
+KIT_API_DOC = "API-문서.html"
+
+
+def _core_path(path: str) -> bool:
+    return path in ("/api/health", "/api/core") or path.startswith("/api/core/")
+
+
+def kit_api_doc(spec: dict[str, Any], *, api_root: str, system_name: str) -> str:
+    """코어 창구의 연산 · 칸 · 토큰 범위 — 키트의 수신 스크립트가 부르는 것만."""
+    lead = (
+        "이 키트의 수신 스크립트(`sp_core_pull.py`)가 부르는 연산이다. 주소는 "
+        f"`{api_root}` 아래다 — 아래 경로의 `/api` 가 그 자리. 토큰은 `core:read` 하나면 "
+        "된다(공개 측 관리자가 시스템마다 발급한다). 받는 규칙(쪽 넘기기 · `since` · 지운 "
+        "행)은 `01-AI-GUIDE.md` §5 가 정본이다."
+    )
+    return api_reference.render(
+        spec,
+        title=f"{system_name} 코어 API",
+        version=version.current(),
+        keep=_core_path,
+        lead=lead,
+    )
+
+
 def kit_version() -> str:
     """키트의 판 — **수신 스크립트가 정본이다.** 안내서에 따로 적으면 둘이 어긋난다."""
     text = (KIT_DIR / "sp_core_pull.py").read_text(encoding="utf-8")
@@ -1680,11 +1707,14 @@ def kit_version() -> str:
     return found.group(1) if found else "unknown"
 
 
-def kit_zip(db: Session, user: User, *, base: str) -> bytes:
+def kit_zip(
+    db: Session, user: User, *, base: str, spec: dict[str, Any] | None = None
+) -> bytes:
     """연동 키트 한 벌 — **주소와 공개 타입이 이미 채워진 상태로.**
 
     비워 두고 「여기에 주소를 적으십시오」 라고 하면, 수신 측은 그 주소를 메일에서 찾아
-    옮겨 적다가 오타를 낸다. 우리가 아는 값은 우리가 채운다.
+    옮겨 적다가 오타를 낸다. 우리가 아는 값은 우리가 채운다. `spec`(그 설치의 명세)을 주면
+    코어 창구만 추린 API 문서(`KIT_API_DOC`)를 함께 넣는다.
     """
     catalog_out = catalog(db, user, base=base)
     slugs = [one.slug for one in catalog_out.types]
@@ -1720,4 +1750,10 @@ def kit_zip(db: Session, user: User, *, base: str) -> bytes:
             # 실행 권한을 살려 둔다 — 풀자마자 `./check.sh` 가 되게.
             info.external_attr = (0o755 if name.endswith(".sh") else 0o644) << 16
             bundle.writestr(info, text)
+        if spec is not None:
+            # 자리표시를 채우지 않는다 — 명세의 글(`{type_slug}` 같은 경로 틀)이 겹친다.
+            page = kit_api_doc(spec, api_root=api_root, system_name=fill["{SYSTEM_NAME}"])
+            info = zipfile.ZipInfo(f"sp-core-client/{KIT_API_DOC}")
+            info.external_attr = 0o644 << 16
+            bundle.writestr(info, page)
     return buffer.getvalue()

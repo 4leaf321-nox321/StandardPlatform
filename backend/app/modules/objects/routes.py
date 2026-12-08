@@ -445,11 +445,9 @@ def _out(
     if hidden:
         values = {key: value for key, value in values.items() if key not in hidden}
     names = [one.value for one in (alias_rows or []) if one.kind == aliases.HUMAN]
-    external = {
-        one.kind.split(":", 1)[1]: one.value
-        for one in (alias_rows or [])
-        if one.kind.startswith("source:")
-    }
+    sourced = [one for one in (alias_rows or []) if one.kind.startswith("source:")]
+    external = {one.kind.split(":", 1)[1]: one.value for one in sourced}
+    seen = {one.kind.split(":", 1)[1]: one.seen_at for one in sourced}
     owner_workspace = (
         workspaces.get(row.owner_workspace_id) if row.owner_workspace_id else None
     )
@@ -466,6 +464,7 @@ def _out(
         ref_display_labels=_own_ref_labels(values, ref_labels.shown if ref_labels else None),
         aliases=names,
         external_ids=external,
+        external_seen_at=seen,
         status=row.status,
         owner_workspace_slug=(owner_workspace.slug if owner_workspace else None),
         owner_workspace_name=(owner_workspace.name if owner_workspace else None),

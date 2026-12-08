@@ -255,6 +255,21 @@ def token_admin_only_rules() -> tuple[AdminOnly, ...]:
     return tuple(_token_admin_only)
 
 
+def accepted(method: str, path: str) -> tuple[str, ...]:
+    """이 요청을 **토큰으로** 부를 때 그중 하나가 있어야 하는 범위 — 빈 것이면 어떤 범위로도
+    못 한다(화면에서만). `shared/auth.py` 의 판정과 같은 차례(읽기면 `read` 또는 그 자리의 좁은
+    범위, 쓰기면 그 앞머리의 범위)다 — API 문서의 `x-sp-scope` 가 이것을 싣는다(ADR 0116).
+    문서가 판정을 따로 적으면 둘이 어긋난 날 바깥 개발자는 문서를 믿고 403 을 받는다.
+
+    `path` 는 경로 틀(`/api/objects/{type_slug}`)이어도 된다 — 앞머리 · `*` 마디로만 보므로
+    변수 자리는 아무 값과 같다."""
+    if is_reading(method.upper(), path):
+        narrow = (scope for prefix, scope in _narrow_reads if _under(path, prefix))
+        return tuple(dict.fromkeys((READ, *narrow)))
+    needed = needed_scope(path)
+    return (needed,) if needed else ()
+
+
 def needed_scope(path: str) -> str | None:
     """이 경로의 쓰기에 필요한 범위. 없으면 None (= 아무 범위로도 못 쓴다).
 

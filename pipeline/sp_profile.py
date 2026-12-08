@@ -143,6 +143,140 @@ def _fanout(a: Column, b: Column) -> dict[str, Any]:
     }
 
 
+class KeySet:
+    """견줄 식별자들 — 코어 타입의 식별자 · 다른 원천의 키 열. 맞추는 차례는 키트의 참조
+    대조(`match`)와 같다: 그대로 → 대소문자만 다름 → 앞부분만(줄여 씀) → 뒤에 더 붙음."""
+
+    def __init__(self, origin: str, keys: set[str]) -> None:
+        self.origin = origin
+        self.exact = set(keys)
+        self.upper = {key.upper() for key in keys}
+        self.fronts = {
+            key[:index].upper()
+            for key in keys
+            for index, char in enumerate(key)
+            if index and char in BOUNDARIES
+        }
+
+    def kind(self, value: str) -> str:
+        """`exact` · `case` · `shorter` · `longer` · `none`."""
+        upper = value.upper()
+        if value in self.exact:
+            return "exact"
+        if upper in self.upper:
+            return "case"
+        if upper in self.fronts:
+            return "shorter"
+        if any(
+            upper[:index] in self.upper
+            for index, char in enumerate(upper)
+            if index and char in BOUNDARIES
+        ):
+            return "longer"
+        return "none"
+
+    def tally(self, counts: Counter[str]) -> tuple[Counter[str], Counter[str]]:
+        """(갈래마다 행 수, 못 맞춘 값 → 행 수)."""
+        tally: Counter[str] = Counter()
+        missing: Counter[str] = Counter()
+        for value, count in counts.items():
+            kind = self.kind(value)
+            tally[kind] += count
+            if kind == "none":
+                missing[value] += count
+        return tally, missing
+
+
+_DIGITS = re.compile(r"^\d+$")
+_NUMERIC = re.compile(r"^[-+]?\d+(?:\.\d+)?$")
+#: 짝 찾기에서 함께 셀 열의 수 — 쌍마다 행 전체를 한 번씩 훑는다.
+PAIR_COLUMNS = 12
+#: 찾아 적는 짝의 수.
+PAIRS = 10
+
+
+def columns_of(table: sp_table.Table) -> list[Column]:
+    """표의 열들 — 값은 앞뒤 공백을 뗀다. 원천 사이 키(`sp_links`)도 이것을 쓴다."""
+    return [
+        _column(name, [row[name].strip() for _, row in table.rows])
+        for name in table.header
+        if name
+    ]
+
+
+def serial(column: Column) -> bool:
+    """줄 번호 같은 열 — 빈 칸 없이 행마다 다르고 값이 모두 숫자다. 유일해도 식별자가 아니라
+    줄의 차례일 수 있다(BOM 내보내기의 `No`)."""
+    return (
+        column.blank == 0
+        and column.distinct == len(column.values)
+        and all(_DIGITS.match(value) for value in column.counts)
+    )
+
+
+def uniqueness(columns: list[Column], total: int) -> dict[str, Any]:
+    """행을 유일하게 하는 것 — 한 열(`columns`) · 두 열(`pairs`)과 잇는 표(`bridge`).
+
+    **짝 찾기는 값 종류가 적은 열도 본다.** 예전에는 식별자 후보(행의 1% 넘는 종류)만 짝을
+    지어, 「모델 14종과 부품」 표의 모델 열이 빠졌다 — 짝을 세지도 않고 「두 열로 유일하지
+    않다」 고 적었다(오보). 유일한 열이 있어도 찾는다 — 줄 번호가 붙은 잇는 표가 흔하다.
+
+    잇는 표는 두 열이 함께 유일하고 서로 N:M 인 것 — 한 열로 유일한 것이 없거나 줄 번호
+    뿐일 때만 말한다(로트 번호처럼 진짜 식별자가 있는 표는 그 열의 타입이다).
+    """
+    unique_columns = [one.name for one in columns if one.blank == 0 and one.distinct == total]
+    serials = [one.name for one in columns if one.name in unique_columns and serial(one)]
+    order = {one.name: index for index, one in enumerate(columns)}
+    candidates = [
+        one
+        for one in columns
+        if one.name not in unique_columns
+        and one.distinct >= 2
+        and one.dates < DATE_SHARE * max(one.filled, 1)
+        and one.blank < total / 2
+    ]
+    # 식별자 단서가 있는 열 → 글 → 숫자, 같으면 종류가 많은 것부터. 짝의 차례는 표의 차례로
+    # 되돌린다 — 「상위품번 → 하위품번」 이 종류 수 때문에 뒤집히지 않게.
+    candidates.sort(
+        key=lambda one: (
+            not _hinted(one.name, KEY_HINTS),
+            all(_NUMERIC.match(value.replace(",", "")) for value in one.counts),
+            -one.distinct,
+        )
+    )
+    paired, left_out = candidates[:PAIR_COLUMNS], candidates[PAIR_COLUMNS:]
+    pairs: list[list[str]] = []
+    for a, b in combinations(paired, 2):
+        if len(set(zip(a.values, b.values, strict=True))) == total:
+            pairs.append(sorted([a.name, b.name], key=order.__getitem__))
+        if len(pairs) >= PAIRS:
+            break
+    bridge = None
+    if total >= 2 and set(unique_columns) <= set(serials):
+        by_name = {one.name: one for one in columns}
+        for a, b in pairs:
+            if (
+                _fanout(by_name[a], by_name[b])["max"]
+                > 1
+                < _fanout(by_name[b], by_name[a])["max"]
+            ):
+                bridge = {
+                    "src": a,
+                    "dst": b,
+                    "edge_fields": [
+                        one.name for one in columns if one.name not in (a, b, *serials)
+                    ],
+                }
+                break
+    return {
+        "columns": unique_columns,
+        "serial": serials,
+        "pairs": pairs,
+        "not_paired": [one.name for one in left_out],
+        "bridge": bridge,
+    }
+
+
 def profile(
     table: sp_table.Table,
     *,
@@ -163,11 +297,7 @@ def profile(
             merged[show(value)] += count
         return [[value, count] for value, count in merged.most_common(limit)]
 
-    columns = [
-        _column(name, [row[name].strip() for _, row in table.rows])
-        for name in table.header
-        if name
-    ]
+    columns = columns_of(table)
     by_name = {one.name: one for one in columns}
     out: dict[str, Any] = {
         "format": FORMAT,
@@ -204,6 +334,7 @@ def profile(
     # ── 2. 행을 유일하게 만드는 열 ─────────────────────────────────────────
     # 식별자 후보 — 날짜 모양이 섞인 열(날짜 · 주차)과 너무 거친 열(행의 1% 미만 종류)은 뺀다.
     # 넣으면 「몇 대 몇」 이 뜻 없는 쌍으로 차고, 정작 봐야 할 쌍이 묻힌다(리허설에서 겪었다).
+    # **짝 찾기는 따로 고른다**(`uniqueness`) — 거친 열도 짝의 한쪽은 된다.
     floor = max(enum_limit, total // 100)
     ids = [
         one
@@ -212,15 +343,13 @@ def profile(
         and one.dates < DATE_SHARE * max(one.filled, 1)
         and one.blank < total / 2
     ][:ID_COLUMNS]
-    unique_columns = [one.name for one in columns if one.blank == 0 and one.distinct == total]
-    unique_pairs: list[list[str]] = []
-    if not unique_columns:
-        for a, b in combinations(ids, 2):
-            if len(set(zip(a.values, b.values, strict=True))) == total:
-                unique_pairs.append([a.name, b.name])
-            if len(unique_pairs) >= 10:
-                break
-    out["unique"] = {"columns": unique_columns, "pairs": unique_pairs}
+    unique = uniqueness(columns, total)
+    out["unique"] = {
+        "columns": unique["columns"],
+        "pairs": unique["pairs"],
+        "not_paired": unique["not_paired"],
+    }
+    out["bridge"] = unique["bridge"]
 
     # ── 3. 몇 대 몇 ────────────────────────────────────────────────────────
     cardinality = []
@@ -387,33 +516,7 @@ def profile(
                 f"--match 의 열 {name!r} 가 원천에 없습니다"
                 f" — 원천의 열: {', '.join(table.header)}"
             )
-        exact_keys = set(keys)
-        upper_keys = {key.upper() for key in keys}
-        fronts = {
-            key[:index].upper()
-            for key in keys
-            for index, char in enumerate(key)
-            if index and char in BOUNDARIES
-        }
-        tally: Counter[str] = Counter()
-        missing: Counter[str] = Counter()
-        for value, count in column.counts.items():
-            upper = value.upper()
-            if value in exact_keys:
-                tally["exact"] += count
-            elif upper in upper_keys:
-                tally["case"] += count
-            elif upper in fronts:
-                tally["shorter"] += count
-            elif any(
-                upper[:index] in upper_keys
-                for index, char in enumerate(upper)
-                if index and char in BOUNDARIES
-            ):
-                tally["longer"] += count
-            else:
-                tally["none"] += count
-                missing[value] += count
+        tally, missing = KeySet(origin, keys).tally(column.counts)
         matches.append(
             {
                 "column": name,
@@ -630,7 +733,10 @@ def draft(
 
 
 def _bridge(result: dict[str, Any], header: list[str]) -> dict[str, Any] | None:
-    """BOM 같은 잇는 표 — 한 열로는 유일하지 않고, 두 열이 함께 유일하며 서로 N:M."""
+    """BOM 같은 잇는 표 — 한 열로는 유일한 것이 없거나 줄 번호뿐이고, 두 열이 함께 유일하며
+    서로 N:M(`uniqueness`). 옛 조사 결과(`bridge` 칸이 없던 것)는 몇 대 몇에서 찾는다."""
+    if "bridge" in result:
+        return dict(result["bridge"]) if result["bridge"] else None
     if result["unique"]["columns"] or not result["unique"]["pairs"]:
         return None
     many = {(one["a"], one["b"]) for one in result["cardinality"] if one["kind"] == "N:M"}
@@ -680,6 +786,8 @@ def brief(result: dict[str, Any]) -> str:
         )
     else:
         lines.append("한 열 · 두 열로 유일하지 않음")
+    if result.get("bridge"):
+        lines.append(f"잇는 표 후보: {result['bridge']['src']}+{result['bridge']['dst']}")
     for one in result["cardinality"][:8]:
         lines.append(f"{one['a']} ↔ {one['b']}: {one['kind']}")
     for one in result["varying"]:
@@ -728,10 +836,20 @@ def render(result: dict[str, Any]) -> str:
     unique = result["unique"]
     if unique["columns"]:
         lines.append("- 한 열로: " + ", ".join(unique["columns"]))
-    elif unique["pairs"]:
+    if unique["pairs"]:
         lines.append("- 두 열로: " + " / ".join(" + ".join(pair) for pair in unique["pairs"]))
-    else:
+    if not unique["columns"] and not unique["pairs"]:
         lines.append("- 한 열 · 두 열로는 유일하지 않다")
+    if unique.get("not_paired"):
+        lines.append(
+            "- 짝 찾기에서 뺀 열(열이 많아 앞의 것만 셌다): " + ", ".join(unique["not_paired"])
+        )
+    if result.get("bridge"):
+        bridge = result["bridge"]
+        lines.append(
+            f"- 잇는 표 후보: {bridge['src']} + {bridge['dst']} 이 함께 유일하고 서로 N:M — "
+            "선의 칸 후보: " + (", ".join(bridge["edge_fields"]) or "없음")
+        )
 
     lines += ["", "## 3. 몇 대 몇 (식별자 후보 열끼리)"]
     for one in result["cardinality"]:

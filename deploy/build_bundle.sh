@@ -183,6 +183,10 @@ cp deploy/env-check.sh               "$STAGE/"
 # 라이선스(무단 사용 금지) — 번들만 받은 서버에서도 쓸 수 있는 범위가 보이게.
 cp LICENSE                           "$STAGE/LICENSE"
 cp THIRD_PARTY_NOTICES.md            "$STAGE/THIRD_PARTY_NOTICES.md"
+# **한 파일 API 문서**(ADR 0116) — 연산마다 받는 것 · 주는 것 · 토큰에 있어야 하는 범위. 연동을 시작하는 바깥
+# 개발자는 대개 아직 서버에 못 닿는다(방화벽 · 계정 승인 전) — 문서 화면(`/api/docs`) 대신 이 파일을 건넨다.
+# 커밋된 명세에서 만든다(CI 가 그 명세가 코드와 같은지 본다) — 이 기계에는 앱의 의존성이 없다.
+python3 backend/scripts/api_reference.py --out "$STAGE/API-문서.html" --version "$VERSION"
 # **판 기록** — 앞 릴리스 이후 바뀐 것 · DB 마이그레이션(데이터를 지우는 것 표시) · 새 .env 값 · 되돌리기.
 # 운영자가 갱신 **전에** 「이번 판은 DB 가 바뀌나 · 되돌릴 수 있나」 를 볼 자리다. 릴리스 본문도 이 글이다.
 # 앞 릴리스는 RELEASE_SINCE(릴리스 워크플로가 게시된 마지막 릴리스를 넘긴다), 없으면 이 커밋 앞의 마지막

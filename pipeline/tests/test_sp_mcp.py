@@ -32,6 +32,7 @@ TOOLS = {
     "work_write",
     "decision_record",
     "source_profile",
+    "source_links",
     "source_head",
     "docx_extract",
     "document_push",

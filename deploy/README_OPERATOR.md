@@ -37,6 +37,7 @@ ls
 #  app.service.template  worker.service.template  mcp.service.template  sync.service.template  sync.timer.template
 #  metrics.service.template  metrics.timer.template  backup.service.template  backup.timer.template
 #  .env.example  BUILD_INFO  README.md  CHANGES.md(판 기록)  쉬운-설치.md  HWAX-연동요청서.template.md(9절 — hwax-request 가 채운다)
+#  API-문서.html  (한 파일 API 문서 — 연산마다 토큰 범위, 바깥 개발자에게 건넨다)
 #  mcp_server/   (Claude 연동 MCP 서버 + 오프라인 설치용 휠)
 #  apptainer_debs/  (폐쇄망용 apptainer .deb — prepare 가 먼저 본다)
 #  pgvector_debs/   (폐쇄망용 pgvector .deb — 뜻으로 찾기의 확장, 5d-3)

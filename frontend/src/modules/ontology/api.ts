@@ -383,6 +383,8 @@ export interface InferResult {
   rows: number
   columns: InferColumn[]
   raw_rows: Record<string, unknown>[]
+  /** 식별자 열이 견본에서 빈 칸 없이 모두 다르면 `required` — 식별자 정책의 기본값. */
+  suggested_key_policy?: '' | 'required'
 }
 
 export interface InferBuildRequest {

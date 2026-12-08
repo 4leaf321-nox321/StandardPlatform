@@ -33,7 +33,14 @@ router = APIRouter(prefix="/bundles", tags=["bundles"])
 ONTOLOGY_SCOPE = "ontology:write"
 
 
-@router.post("/import", response_model=JobOut, status_code=202)
+@router.post(
+    "/import",
+    response_model=JobOut,
+    status_code=202,
+    openapi_extra={
+        "x-sp-scope-note": "본문에 `ontology` 가 있으면 `ontology:write` 도 있어야 한다"
+    },
+)
 def import_bundle(
     payload: BundleIn,
     request: Request,

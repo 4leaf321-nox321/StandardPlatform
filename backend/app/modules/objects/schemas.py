@@ -39,6 +39,12 @@ class ObjectOut(BaseModel):
     """사람이 붙인 다른 이름. 찾기·참조 풀이·파일이 이것으로도 찾는다."""
     external_ids: dict[str, str] = Field(default_factory=dict)
     """{데이터 소스 slug: 그쪽 식별자}. 동기화가 남긴다 — 화면에서는 보기만."""
+    external_seen_at: dict[str, datetime | None] = Field(default_factory=dict)
+    """{데이터 소스 slug: 그 소스가 이 객체를 **마지막으로 보낸 때**}(ADR 0116) —
+    `external_ids` 와 같은 키. 안 바뀐 행도 받을 때마다 밀린다(`updated_at` 은 값이 바뀔
+    때만). 두 플랫폼의 답을 합칠 때 「받는 쪽 값은 언제 받은 것인가」 를 객체마다 말한다 —
+    소스 전체의 마지막 성공은 `freshness`. `null` 은 모른다(0.4.118 전에 받고 그 뒤로 안
+    받음). 오래됐으면 그 소스가 더는 이 객체를 안 보낸다는 뜻일 수 있다."""
     """`object_ref` 속성이 가리키는 객체의 **이름**(id -> 이름).
 
     **값에는 id 만 있다.** 그대로 그리면 목록에 UUID 가 뜨고, 그 열은 아무것도

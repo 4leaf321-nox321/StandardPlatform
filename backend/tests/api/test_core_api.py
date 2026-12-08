@@ -523,6 +523,8 @@ def test_연동_키트에_주소와_공개_타입이_채워진다(client: TestCl
             "testbed/fake_sp.py",
             "testbed/compare.py",
             "testbed/dump_reference.py",
+            # 그 설치의 명세에서 그때 만든다(ADR 0116) — 파일로 두지 않는다.
+            "API-문서.html",
         )
     }
     # 사람이 처음 여는 안내에도 이 설치의 주소 · 타입이 채워져 있다.

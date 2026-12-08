@@ -169,6 +169,9 @@ export function InferFromTablePanel({ groups, types, interfaces, onChanged }: Pr
       const got = await ontologyApi.infer(file)
       setResult(got)
       setColumns(got.columns)
+      // 품번 · 사번처럼 견본에서 모두 다른 식별자 열을 찾았으면 「필수」 를 기본으로 —
+      // 사람이 바꿀 수 있다(ADR 0116).
+      setKeyPolicy(got.suggested_key_policy === 'required' ? 'required' : 'optional')
       setFileName(file.name)
       if (!label) setLabel(file.name.replace(/\.[^.]+$/, ''))
     } catch (caught) {

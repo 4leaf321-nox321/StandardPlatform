@@ -1,65 +1,46 @@
-"""정답 셋(`golden/sp-golden-1.jsonl`)의 정답 호출을 지금 서버에서 돌려 본다 — 읽기만.
+"""정답 셋의 정답 호출을 지금 서버에서 돌려 본다 — 읽기만.
 
     PLATFORM_API_BASE=http://127.0.0.1:8041 SP_TOKEN=<토큰> \\
         python mcp_server/eval/golden_probe.py [g01,g02]
 
+    # 두 플랫폼 문항 — 허브의 주소 · 토큰을 더 준다
+    PLATFORM_API_BASE=<받는 쪽> SP_TOKEN=<토큰> \\
+    PLATFORM_API_BASE_HUB=<허브> SP_TOKEN_HUB=<허브 토큰> \\
+        python mcp_server/eval/golden_probe.py --set twin
+
 MCP 도구 함수를 그대로 부른다(도구가 하는 HTTP 변환까지 같게). `{"$ref": "<타입>:<이름>"}`
-은 이름 풀이로 id 를 넣고, 하나로 안 풀리면 멈춘다. 문항마다 결과를 한 줄로 찍는다 — 채점이
-아니라 「정답 호출이 돌고 무엇을 내나」.
+은 그 쪽 플랫폼에서 이름 풀이로 id 를 넣고, 하나로 안 풀리면 멈춘다. 문항마다 결과를 한 줄로
+찍는다 — 채점이 아니라 「정답 호출이 돌고 무엇을 내나」. 부르는 길은 `golden.py` 와 같다.
 """
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import json
-import os
 import sys
 from pathlib import Path
-from types import SimpleNamespace
-from typing import Any
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
 
 import server  # noqa: E402
-
-SET = HERE / "golden" / "sp-golden-1.jsonl"
-
-
-def _ctx(token: str) -> Any:
-    request = SimpleNamespace(headers={"authorization": f"Bearer {token}"})
-    return SimpleNamespace(request_context=SimpleNamespace(request=request))
+from eval import golden  # noqa: E402
 
 
-async def _fill(ctx: Any, value: Any) -> Any:
-    if isinstance(value, dict) and set(value) == {"$ref"}:
-        type_slug, name = str(value["$ref"]).split(":", 1)
-        got = await server.object_resolve(ctx, type_slug, name)
-        if got.get("match") != "exact":
-            raise SystemExit(f"$ref {value['$ref']} 이 하나로 안 풀립니다: {got.get('match')}")
-        return got["object"]["id"]
-    if isinstance(value, dict):
-        return {key: await _fill(ctx, one) for key, one in value.items()}
-    if isinstance(value, list):
-        return [await _fill(ctx, one) for one in value]
-    return value
-
-
-async def main() -> None:
-    token = os.environ.get("SP_TOKEN", "").strip()
-    if not token:
-        raise SystemExit("SP_TOKEN(그 서버의 개인 토큰 · 접근 토큰)을 주세요.")
-    ctx = _ctx(token)
-    only = set(sys.argv[1].split(",")) if len(sys.argv) > 1 else None
-    for line in SET.read_text(encoding="utf-8").splitlines():
-        item = json.loads(line)
-        if only and item["id"] not in only:
-            continue
-        args = await _fill(ctx, item["gold"]["args"])
-        out = await getattr(server, item["gold"]["tool"])(ctx, **args)
+async def main(argv: list[str]) -> None:
+    parser = argparse.ArgumentParser(description="정답 호출만 돌려 본다(읽기만)")
+    parser.add_argument("only", nargs="?", default="", help="문항 id — 쉼표로(없으면 전부)")
+    parser.add_argument("--set", default="main", help="main(15문항) · twin(두 플랫폼) · 파일")
+    args = parser.parse_args(argv)
+    only = set(args.only.split(",")) if args.only else None
+    items = [one for one in golden.load(args.set) if not only or one["id"] in only]
+    sides = golden.platforms(server, items)
+    for item in items:
+        out = await golden.run_item(server, sides, item)
         said = json.dumps(out, ensure_ascii=False, default=str)
         print(f"{item['id']} {item['q']}\n  {said[:400]}")
 
 
 if __name__ == "__main__":
-    asyncio.run(main())
+    asyncio.run(main(sys.argv[1:]))

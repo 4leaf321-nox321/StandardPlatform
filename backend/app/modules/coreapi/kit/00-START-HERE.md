@@ -60,4 +60,5 @@ Code · Cursor 등)에게 맡겨 만드는 것을 전제로 했습니다 — AI 
 | `01-AI-GUIDE.md` | AI | 구현 지시서 — 무엇을 만들고 무엇을 지키나 |
 | `sp_core_pull.py` · `README.md` · `config.example.ini` · `check.sh` | AI · 사람 | 정답 구현과 그 사용법, 연결 점검 |
 | `testbed/` | AI | 시험장(가짜 SP) · 채점기 |
+| `API-문서.html` | AI · 사람 | 이 설치의 코어 API — 연산마다 받는 것 · 주는 것 · 토큰 범위(브라우저로 연다, 받을 때마다 그 서버의 것) |
 | `CHANGES.md` | 사람 · AI | 키트 판마다 바뀐 것 |

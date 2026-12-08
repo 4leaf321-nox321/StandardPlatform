@@ -257,7 +257,12 @@ _REFUSED: dict[int | str, dict[str, Any]] = {
 }
 
 
-@router.post("/sso", response_model=DelegatedTokenOut, responses=_REFUSED)
+@router.post(
+    "/sso",
+    response_model=DelegatedTokenOut,
+    responses=_REFUSED,
+    openapi_extra={"x-sp-auth": "게이트웨이 비밀 머리 `X-Heax-Gateway-Secret`(ADR 0028)"},
+)
 def gateway_sso(request: Request, db: Session = Depends(get_db)) -> DelegatedTokenOut:
     """**HWAX 게이트웨이의 사람별 위임 발급** — 그 사람 명의의 개인 토큰(하루)을 내준다.
 
@@ -268,7 +273,12 @@ def gateway_sso(request: Request, db: Session = Depends(get_db)) -> DelegatedTok
     return delegation.issue(db, request, get_settings())
 
 
-@router.post("/sso/revoke", response_model=DelegationRevokeOut, responses=_REFUSED)
+@router.post(
+    "/sso/revoke",
+    response_model=DelegationRevokeOut,
+    responses=_REFUSED,
+    openapi_extra={"x-sp-auth": "게이트웨이 비밀 머리 `X-Heax-Gateway-Secret`(ADR 0028)"},
+)
 def gateway_sso_revoke(request: Request, db: Session = Depends(get_db)) -> DelegationRevokeOut:
     """그 사람의 그 client 위임 토큰을 끊는다(같은 머리). 모르는 사람이면 0."""
     return delegation.revoke(db, request, get_settings())
@@ -282,7 +292,12 @@ _VERIFY_REFUSED: dict[int | str, dict[str, Any]] = {
 }
 
 
-@router.post("/sso/verify", status_code=204, responses=_VERIFY_REFUSED)
+@router.post(
+    "/sso/verify",
+    status_code=204,
+    responses=_VERIFY_REFUSED,
+    openapi_extra={"x-sp-auth": "게이트웨이 비밀 머리 `X-Heax-Gateway-Secret`(ADR 0028)"},
+)
 def gateway_sso_verify(request: Request) -> None:
     """**연결 점검** — 게이트웨이가 위임 설정(주소 · 비밀)이 맞는지만 본다. 맞으면 본문 없는
     204.

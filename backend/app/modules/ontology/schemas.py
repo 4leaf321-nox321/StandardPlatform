@@ -929,6 +929,9 @@ class InferColumnOut(BaseModel):
 class InferOut(BaseModel):
     rows: int
     columns: list[InferColumnOut]
+    suggested_key_policy: str = ""
+    """식별자 열이 견본에서 빈 칸 없이 모두 다르면 `required`(ADR 0116) — `build` 의
+    `key_policy` 기본값으로 쓴다. 비면 제안하지 않는다."""
     raw_rows: list[dict[str, Any]]
     """읽은 행 그대로 — 화면이 역할·종류를 고친 뒤 `build` 로 다시 보낸다."""
 

@@ -213,6 +213,7 @@ python sp_setup.py --platform qings --server http://<새 주소>/qings --move   
 | `pipeline_guide` | 절차 · 형식의 정본(이 폴더의 AGENTS.md, 모델링 규약) |
 | `work_list` · `work_init` · `work_status` | 작업 폴더 — **어디까지 했고 다음이 무엇인지** |
 | `source_profile` · `source_head` | 원천 표 조사(계산) · 앞부분 보기 — 정의 초안(`01-조사/<이름>.draft.json`: 식별자 · 숫자와 단위 · 날짜 · 고를 값 · 잇는 표 후보, 칸마다 근거)도 낸다 |
+| `source_links` | 원천 사이 키 후보(계산) — 열이 어느 원천의 키 · 플랫폼 축 타입을 가리키는지 몫으로 세고, 참조 후보는 대응 초안(`match`), 잇는 표(BOM)는 관계 종류 · 관계 대응 초안까지. 명령은 `python sp_links.py <원천…> --out 01-조사` |
 | `docx_extract` | Word 원천 → `docs/<이름>/` 에 그림 자리가 든 초안 · 그림 파일(위 「Word 를 문서 속성으로」) |
 | `document_push` · `document_apply` · `document_check` | 초안 · 그림을 파일 그대로 올려 계획 → 사람이 「좋다」 하면 적용 + 대조 · sha256 대조만(ADR 0099) |
 | `work_read` · `work_write` | 정의 · 판단표 · 대응 · 실행 폴더 행 파일(쓸 수 있는 자리가 정해져 있다) |
@@ -231,8 +232,8 @@ python sp_setup.py --platform qings --server http://<새 주소>/qings --move   
 **결과를 밖으로 못 들고 나오는 자리** — `source_profile` 의 끝과 `table_convert` 의 `brief` 에 **「말로
 전할 요약」**(수와 열 이름만, 값 없음)이 있다. 그것을 읽어 전하면 규칙을 고칠 수 있다.
 
-도구는 19개다. MCP 없이 명령으로도 같은 일을 한다 — `sp_work.py init|status|record`, `sp_profile.py`,
-`sp_table.py`, `sp_pipeline.py`(Word 꺼내기는 `sp_pipeline.py docx`).
+도구는 27개다. MCP 없이 명령으로도 같은 일을 한다 — `sp_work.py init|status|record`, `sp_profile.py`,
+`sp_links.py`, `sp_table.py`, `sp_pipeline.py`(Word 꺼내기는 `sp_pipeline.py docx`).
 
 ## 그룹을 시작할 때
 

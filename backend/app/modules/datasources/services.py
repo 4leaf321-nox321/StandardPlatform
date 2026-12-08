@@ -619,8 +619,12 @@ def _remember_externals(
     이미 그 값을 쥔 객체면 그대로. 이 소스의 다른 값을 **하나** 쥐었으면 갈아 끼운다(바깥이
     식별자를 바꿨고, 우리 식별자 · 이름으로 다시 찾았다). **둘 이상이면 더한다** — 사람이 합친
     객체다. 갈아 끼우면 합친 짝의 식별자가 사라져 그 행이 다음에 새 객체를 만든다.
+
+    받은 식별자마다 **받은 때**(`seen_at`)를 적는다 — 안 바뀐 행도(ADR 0116). 객체의
+    `updated_at` 은 건드리지 않는다(별칭 줄만 고친다).
     """
     kind = aliases.source_kind(slug)
+    seen: set[str] = set()
     for one, row_plan in zip(sent, row_plans, strict=True):
         object_id = row_plan.object_id
         if object_id is None:
@@ -629,6 +633,8 @@ def _remember_externals(
         holder = known.by_external.get(norm)
         if holder is not None:
             # 이미 이 객체의 것이거나, 다른 객체가 쥐었다(고르지 않는다 — 유일 제약에 걸린다).
+            if holder == object_id:
+                seen.add(norm)
             continue
         mine = known.held.get(object_id, [])
         if len(mine) == 1:
@@ -642,6 +648,7 @@ def _remember_externals(
             if old is not None:
                 old.value = one.external_id[: aliases.MAX_VALUE]
                 old.norm = norm
+                old.seen_at = func.now()
                 known.by_external.pop(mine[0], None)
                 known.by_external[norm] = object_id
                 known.held[object_id] = [norm]
@@ -653,10 +660,24 @@ def _remember_externals(
                 kind=kind,
                 value=one.external_id[: aliases.MAX_VALUE],
                 norm=norm,
+                seen_at=func.now(),
             )
         )
         known.by_external[norm] = object_id
         known.held.setdefault(object_id, []).append(norm)
+    # 한 차례에 5만 줄이면 갈아 쓰는 문장 다섯 — 같은 차례에 그 줄을 계획하고 넣는 일에
+    # 견주면 작다(`_touch_seen` 과 같은 셈).
+    for batch in id_batches(sorted(seen)):
+        db.execute(
+            update(ObjectAlias)
+            .where(
+                ObjectAlias.type_id == object_type.id,
+                ObjectAlias.kind == kind,
+                ObjectAlias.norm.in_(batch),
+            )
+            .values(seen_at=func.now())
+            .execution_options(synchronize_session=False)
+        )
 
 
 #: 참조 대기를 몇 번 연속(동기화 차례)으로 못 풀면 오류로 올리나(ADR 0089).

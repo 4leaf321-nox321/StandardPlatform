@@ -765,6 +765,7 @@ def create_app() -> FastAPI:
     _register_extensions()
     app.include_router(_api_router(settings))
     api_docs.mount(app, f"{API_PREFIX}/docs")
+    api_docs.install(app)
 
     # SPA catch-all 은 반드시 API 라우터 · 문서 화면 뒤에 등록한다.
     _mount_spa(app, settings)

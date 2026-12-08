@@ -26,6 +26,14 @@
    도구 자취(`{"q", "tool"}` 줄)로 **꼭 불러야 할 도구**(`must_call` — 목록 안의 목록은 「그중
    하나」)를 불렀나를 따로 본다(정답률에는 안 섞는다).
 
+## 두 플랫폼 문항(`--set twin`)
+
+`golden/sp-golden-twin-1.jsonl` 은 **허브**(코어를 내는 플랫폼)와 **받는 쪽**(구독해 받고
+기록이 쌓이는 플랫폼)에 함께 묻는 문항이다 — 정답 호출이 쪽마다(`gold.on.hub` · `gold.on.twin`)
+있다.
+받는 쪽은 위와 같은 `PLATFORM_API_BASE` · `SP_TOKEN`, 허브는 `PLATFORM_API_BASE_HUB` ·
+`SP_TOKEN_HUB` 로 준다. 따로 둔 셋이라 15문항의 지문 · 정답률을 흔들지 않는다.
+
 **CI 에 넣지 않는다**(AI 의 답은 같은 물음에도 흔들린다) — 추세를 보는 자다. 합성 자료(`--data
 synthetic`)의 정답률은 「고친 뒤 깨졌나」 를 보는 수이지 성과가 아니다.
 """
@@ -34,13 +42,14 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import contextlib
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -48,6 +57,17 @@ from typing import Any
 
 HERE = Path(__file__).resolve().parent
 SET = HERE / "golden" / "sp-golden-1.jsonl"
+TWIN = HERE / "golden" / "sp-golden-twin-1.jsonl"
+SETS = {"main": SET, "twin": TWIN}
+
+#: 두 플랫폼 문항의 쪽 → (주소, 토큰) 환경 변수. 받는 쪽(`twin`)은 한 플랫폼 셋과 같은 변수다 —
+#: 기록이 쌓이는 쪽이 지금 셋을 돌리던 그 플랫폼이고, 허브만 더 준다.
+SIDES: dict[str, tuple[str, str]] = {
+    "twin": ("PLATFORM_API_BASE", "SP_TOKEN"),
+    "hub": ("PLATFORM_API_BASE_HUB", "SP_TOKEN_HUB"),
+}
+#: 한 플랫폼 문항(`gold` 에 `on` 이 없다)이 묻는 쪽.
+HOME = "twin"
 
 #: 답 끝에 붙일 json 의 꼴 — 견주는 법(`check.how`)마다. 문제지가 질문 뒤에 싣는다.
 FORMS: dict[str, str] = {
@@ -65,6 +85,11 @@ FORMS: dict[str, str] = {
     "logit_top": '{"top": "<가장 많은 값>"}',
     "data_through": '{"data_through": "YYYY-MM"}',
     "search_first": '{"found": "<찾은 것의 이름>"}',
+    # 두 플랫폼 문항 — 「허브」 는 코어를 내는 쪽, 「받는 쪽」 은 구독해 받은 쪽.
+    "only_first": '{"only": ["<한쪽에만 있는 것의 식별자 또는 이름>", ...]}',
+    "total_on": '{"total": <건수>}',
+    "same_both": '{"hub": "<허브의 값>", "twin": "<받는 쪽의 값>", "same": true 또는 false}',
+    "type_on": '{"exists": true 또는 false}',
 }
 TAIL = (
     "\n\n(정답 셋 시험) 답을 다 한 뒤 **맨 끝에** 아래 꼴의 json 블록을 붙여 주세요 — 확인 "
@@ -72,7 +97,9 @@ TAIL = (
 )
 
 
-def load(path: Path = SET) -> list[dict[str, Any]]:
+def load(path: Path | str = SET) -> list[dict[str, Any]]:
+    """질문 셋 한 벌 — `path` 는 파일 또는 `SETS` 의 이름(`main` · `twin`)."""
+    path = SETS.get(str(path)) or Path(path)
     return [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
 
 
@@ -165,6 +192,28 @@ def _month_gap(a: str, b: str) -> int:
     return abs((ya * 12 + ma) - (yb * 12 + mb))
 
 
+def _listed(out: Any) -> dict[str, str] | None:
+    """목록 결과의 {식별자: 이름} — 식별자가 없는 객체는 이름이 그 자리. 한 쪽에 다 안 담겼으면
+    None(일부로 「한쪽에만」 을 셈하면 틀린 정답이 된다)."""
+    items = (out or {}).get("items") or []
+    if int((out or {}).get("total") or 0) > len(items):
+        return None
+    return {
+        str(one.get("key") or one.get("label")): str(one.get("label") or "") for one in items
+    }
+
+
+def _value(out: Any, field: str) -> Any:
+    """객체 하나의 칸 — `object_get` 은 상세의 `object`, 이름 풀이(`object_resolve`)는 하나로
+    풀렸을 때의 `object`(이름 · 식별자만 있다). 없으면 None."""
+    if not isinstance(out, dict) or out.get("match", "exact") != "exact":
+        return None
+    out = out.get("object") if isinstance(out.get("object"), dict) else out
+    if field in ("label", "key", "status"):
+        return out.get(field)
+    return (out.get("properties") or {}).get(field)
+
+
 Verdict = tuple[bool, str]
 
 
@@ -174,6 +223,11 @@ def judge(item: dict[str, Any], out: Any, got: dict[str, Any] | None) -> Verdict
         return False, "답 끝에 json 블록이 없다"
     if isinstance(out, dict) and out.get("error"):
         return False, f"정답 호출이 실패했다: {str(out['error'])[:120]}"
+    for side in (item.get("gold") or {}).get("on") or {}:
+        one = out.get(side) if isinstance(out, dict) else None
+        if not isinstance(one, dict) or one.get("error"):
+            why = str((one or {}).get("error") or "결과 없음")[:120]
+            return False, f"정답 호출이 실패했다({side}): {why}"
     check = item["check"]
     how = check["how"]
     rules: dict[str, Callable[[], Verdict]] = {
@@ -205,6 +259,22 @@ def judge(item: dict[str, Any], out: Any, got: dict[str, Any] | None) -> Verdict
         ),
         "search_first": lambda: _same_text(
             ((out.get("items") or [{}])[0]).get("label"), got.get("found")
+        ),
+        "only_first": lambda: _only_first(
+            out.get(check.get("first", "hub")), out.get(check.get("second", "twin")), got
+        ),
+        "total_on": lambda: _same(
+            (out.get(check["side"]) or {}).get("total"), got.get("total")
+        ),
+        "same_both": lambda: _same_both(
+            _value(out.get("hub"), check["field"]),
+            _value(out.get("twin"), check["field"]),
+            got,
+        ),
+        "type_on": lambda: _same(
+            check["type"]
+            in {t.get("slug") for t in (out.get(check["side"]) or {}).get("types") or []},
+            got.get("exists"),
         ),
     }
     rule = rules.get(how)
@@ -286,6 +356,40 @@ def _same_set(want: set[str], said: Any) -> Verdict:
     return (got == want, f"정답 {sorted(want)} · 답 {sorted(got)}")
 
 
+def _only_first(first: Any, second: Any, got: dict[str, Any]) -> Verdict:
+    """앞쪽에만 있는 것 — 식별자로 견준다(이름은 시스템마다 다르다). 답은 식별자든 앞쪽의
+    이름이든 되고, 빠짐도 더함도 없어야 맞다."""
+    a, b = _listed(first), _listed(second)
+    if a is None or b is None:
+        return False, "정답 호출의 목록이 한 쪽에 다 안 담겼다 — 문항의 limit 를 늘린다"
+    want = {key: label for key, label in a.items() if key not in b}
+    said = got.get("only")
+    if not isinstance(said, list):
+        return False, "only 가 없다"
+    names = {_norm(one) for one in said}
+    found = {key for key, label in want.items() if {_norm(key), _norm(label)} & names}
+    known = {_norm(key) for key in want} | {_norm(label) for label in want.values() if label}
+    extra = sorted(names - known)
+    ok = len(found) == len(want) and not extra
+    shown = sorted(
+        f"{label}({key})" if label and label != key else key for key, label in want.items()
+    )
+    return ok, f"정답 {shown} · 답 {sorted(names)}" + (f" (없는 것 {extra})" if extra else "")
+
+
+def _same_both(hub: Any, twin: Any, got: dict[str, Any]) -> Verdict:
+    """두 쪽의 값과 「같다 · 다르다」 가 모두 맞아야 — 한쪽만 옮기고 「같다」 면 틀린다."""
+    if hub is None or twin is None:
+        return False, f"정답 호출에 그 객체가 한쪽에 없다(허브 {hub} · 받는 쪽 {twin})"
+    ok = (
+        _norm(hub) == _norm(got.get("hub"))
+        and _norm(twin) == _norm(got.get("twin"))
+        and got.get("same") is (_norm(hub) == _norm(twin))
+    )
+    said = f"{got.get('hub')} · {got.get('twin')} · same={got.get('same')}"
+    return ok, f"정답 허브 {hub} · 받는 쪽 {twin} · 답 {said}"
+
+
 def _mentions(keywords: list[str], said: Any) -> Verdict:
     text = " ".join(str(one) for one in said or []) if isinstance(said, list) else ""
     hit = [k for k in keywords if _norm(k) in _norm(text)]
@@ -314,12 +418,59 @@ async def _fill(server: Any, ctx: Any, value: Any) -> Any:
     return value
 
 
-async def run_gold(server: Any, ctx: Any, item: dict[str, Any]) -> Any:
-    args = await _fill(server, ctx, item["gold"]["args"])
+async def run_gold(server: Any, ctx: Any, call: dict[str, Any]) -> Any:
+    """정답 호출 하나(`{"tool", "args"}`) — 지금 `server.API_BASE` 의 플랫폼에."""
     try:
-        return await getattr(server, item["gold"]["tool"])(ctx, **args)
+        args = await _fill(server, ctx, call["args"])
+        return await getattr(server, call["tool"])(ctx, **args)
     except Exception as caught:
         return {"error": f"{type(caught).__name__}: {caught}"}
+
+
+@contextlib.contextmanager
+def _on(server: Any, base: str) -> Iterator[None]:
+    """도구가 부르는 플랫폼을 잠시 `base` 로 — 클라이언트가 부를 때마다 `API_BASE` 를 읽는다.
+    붙들어 둔 `/api/health`(화면 주소 · 접두어)도 그 플랫폼의 것이 아니므로 비운다."""
+    before = (server.API_BASE, server._health_held)
+    server.API_BASE, server._health_held = base.rstrip("/"), None
+    try:
+        yield
+    finally:
+        server.API_BASE, server._health_held = before
+
+
+Platforms = dict[str, tuple[str, Any]]
+
+
+def platforms(server: Any, items: list[dict[str, Any]]) -> Platforms:
+    """문항들이 묻는 쪽마다 (주소, ctx) — 환경 변수에서. 빠진 것이 있으면 멈춘다."""
+    need = {HOME} | {side for one in items for side in (one["gold"].get("on") or {})}
+    out: Platforms = {}
+    for side in sorted(need):
+        base_env, token_env = SIDES[side]
+        base = os.environ.get(base_env, "").strip() or (
+            server.API_BASE if side == HOME else ""
+        )
+        token = os.environ.get(token_env, "").strip()
+        if not base or not token:
+            raise SystemExit(f"{side} 쪽의 {base_env} · {token_env}(개인 토큰)을 주세요.")
+        out[side] = (base, _ctx(token))
+    return out
+
+
+async def run_item(server: Any, sides: Platforms, item: dict[str, Any]) -> Any:
+    """문항의 정답 호출 — 한 플랫폼 문항이면 그 결과, 두 플랫폼 문항이면 {쪽: 결과}."""
+    on = item["gold"].get("on")
+    if not on:
+        base, ctx = sides[HOME]
+        with _on(server, base):
+            return await run_gold(server, ctx, item["gold"])
+    out: dict[str, Any] = {}
+    for side, call in on.items():
+        base, ctx = sides[side]
+        with _on(server, base):
+            out[side] = await run_gold(server, ctx, call)
+    return out
 
 
 # --- 지문 ---------------------------------------------------------------------------------
@@ -329,7 +480,9 @@ def _sha(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()[:12]
 
 
-async def fingerprint(server: Any, ctx: Any, client: str, data: str) -> dict[str, Any]:
+async def fingerprint(
+    server: Any, ctx: Any, client: str, data: str, path: Path = SET
+) -> dict[str, Any]:
     """견줄 수 있는 실행인가를 가르는 것 — 다르면 정답률을 나란히 놓지 않는다."""
     tools = await server.mcp.list_tools()
     listing = "\n".join(
@@ -351,8 +504,8 @@ async def fingerprint(server: Any, ctx: Any, client: str, data: str) -> dict[str
     except OSError:
         git = ""
     return {
-        "set": SET.name,
-        "set_sha": _sha(SET.read_text(encoding="utf-8")),
+        "set": path.name,
+        "set_sha": _sha(path.read_text(encoding="utf-8")),
         "app_version": (health or {}).get("version"),
         "git": git or None,
         "guide_version": version.group(1) if version else None,
@@ -434,24 +587,30 @@ async def grade(args: argparse.Namespace) -> int:
     sys.path.insert(0, str(HERE.parent))
     import server
 
-    token = os.environ.get("SP_TOKEN", "").strip()
-    if not token:
-        raise SystemExit("SP_TOKEN(그 서버의 개인 토큰 · 접근 토큰)을 주세요.")
-    ctx = _ctx(token)
-    items = load()
+    path = SETS.get(args.set) or Path(args.set)
+    items = load(path)
+    sides = platforms(server, items)
     answers = read_answers(args.answers)
     results: dict[str, Verdict] = {}
     for one in items:
         if one["id"] not in answers:
             continue
-        out = await run_gold(server, ctx, one)
+        out = await run_item(server, sides, one)
         results[one["id"]] = judge(one, out, answer_json(answers[one["id"]]))
     trace = read_trace(args.trace) if args.trace else None
     print(report(items, results, trace))
     if args.record:
+        base, ctx = sides[HOME]
+        with _on(server, base):
+            mark = await fingerprint(server, ctx, args.client, args.data, path)
+        if "hub" in sides:
+            hub_base, hub_ctx = sides["hub"]
+            with _on(server, hub_base):
+                hub = await fingerprint(server, hub_ctx, args.client, args.data, path)
+            mark["hub_version"] = hub["app_version"]
         row = {
             "at": datetime.now(UTC).isoformat(timespec="seconds"),
-            **await fingerprint(server, ctx, args.client, args.data),
+            **mark,
             "score": [sum(ok for ok, _ in results.values()), len(results)],
             "items": {key: ok for key, (ok, _) in results.items()},
             **(
@@ -474,8 +633,14 @@ async def grade(args: argparse.Namespace) -> int:
 def main(argv: list[str]) -> int:
     parser = argparse.ArgumentParser(description="한국어 정답 셋 — 문제지 뽑기 · 채점")
     sub = parser.add_subparsers(dest="command", required=True)
-    sub.add_parser("prompts", help="문제지(질문 + 답 끝의 json 꼴)")
+    sheet = sub.add_parser("prompts", help="문제지(질문 + 답 끝의 json 꼴)")
     graded = sub.add_parser("grade", help="답을 정답 호출의 지금 결과와 견준다")
+    for one in (sheet, graded):
+        one.add_argument(
+            "--set",
+            default="main",
+            help="질문 셋 — main(15문항) · twin(두 플랫폼) · 파일 경로",
+        )
     graded.add_argument("answers", type=Path, help="answers.jsonl 또는 g01.md … 가 든 폴더")
     graded.add_argument("--record", type=Path, default=None, help="결과 한 줄을 덧붙일 JSONL")
     graded.add_argument("--client", default="", help="AI 클라이언트(Claude Desktop · 포털 …)")
@@ -485,7 +650,7 @@ def main(argv: list[str]) -> int:
     )
     args = parser.parse_args(argv)
     if args.command == "prompts":
-        print(prompts(load()))
+        print(prompts(load(args.set)))
         return 0
     return asyncio.run(grade(args))
 
