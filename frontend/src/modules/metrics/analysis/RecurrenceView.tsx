@@ -15,6 +15,7 @@ import {
   DrillLink,
   Stat,
   percent,
+  useAnalysisFetch,
 } from '@/modules/metrics/analysis/common'
 import type { RecurrenceResult } from '@/modules/metrics/analysis/types'
 import { shownNumber } from '@/modules/metrics/metricDrill'
@@ -42,6 +43,8 @@ const AXIS_KINDS = ['object_ref', 'related']
 const MAX_SIGNATURE = 3
 
 export function RecurrenceView({ metric, read, initial = {} }: AnalysisViewProps) {
+  // 남긴 결과(ADR 0119)를 열면 서버에 묻지 않고 그것을 그린다.
+  const analysis = useAnalysisFetch()
   const axes = metric.dims.filter((one) => AXIS_KINDS.includes(one.kind))
   const [generation, setGeneration] = useState(initial.generation ?? axes[0]?.name ?? '')
   const [signature, setSignature] = useState<string[]>(
@@ -65,7 +68,7 @@ export function RecurrenceView({ metric, read, initial = {} }: AnalysisViewProps
   const result = useResource<RecurrenceResult | null>(
     () =>
       generation && chosen.length > 0
-        ? metricsApi.analysis<RecurrenceResult>(metric.slug, 'recurrence', asked, read)
+        ? analysis<RecurrenceResult>(metric.slug, 'recurrence', asked, read)
         : Promise.resolve(null),
     [metric.slug, key],
   )

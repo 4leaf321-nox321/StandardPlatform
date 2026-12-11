@@ -365,14 +365,14 @@ def slide_pptx(
     db: Session = Depends(get_db),
 ) -> Response:
     """장표를 pptx 로 — **지금** 센 값으로(살아 있는 값). 파일은 그때의 사본이라 이름 · 바닥에
-    기준
-    시각을 찍는다. 영역마다 PPT 표 하나(짝 영역은 표 하나)."""
+    기준 시각을 찍는다. 영역마다 PPT 표 하나(짝 영역은 표 하나), 지표 그림 영역은 PowerPoint
+    에서 고칠 수 있는 차트(ADR 0119)."""
     shown = _slide_out(db, user, _slide(db, slide_id))
     stamp = shown.rendered_at.astimezone().strftime("%Y%m%d-%H%M")
     name = f"{_UNSAFE.sub('_', shown.title).strip() or '장표'}_{stamp}.pptx"
     ascii_name = name.encode("ascii", "replace").decode().replace('"', "")
     return Response(
-        content=pptx.build(shown),
+        content=pptx.build(shown, services.chart_series(db, user, shown.areas)),
         media_type=PPTX,
         headers={
             "Content-Disposition": f'attachment; filename="{ascii_name}"; '

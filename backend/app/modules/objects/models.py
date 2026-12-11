@@ -1034,6 +1034,13 @@ class SearchMiss(Base):
     """셈한 때 — 비면 아직 안 셈했다(화면이 시간 안에서 그 자리에서 센다)."""
     suggest_note: Mapped[str] = mapped_column(String(300), default="", server_default="")
     """셈할 때 제안을 못 낸 까닭 — 「기록 타입」 · 「객체가 많아 건너뜀」."""
+    origins: Mapped[dict[str, int]] = mapped_column(JSONB, default=dict, server_default="{}")
+    """**어느 원천이 이 코드를 보냈나**(ADR 0119) — `{원천: 지금 이 코드를 가리키는 줄 수}`.
+    원천은 `datasource:<slug>`(데이터 소스의 참조 대기) · `bundle:<출처>`(못 찾으면 비우는 묶음
+    입력). 사람이 친 말과 달리 **횟수를 쌓지 않고 지금의 줄 수로 덮는다** — 5분마다 도는
+    동기화가 같은 코드를 288번 세면 그 수는 아무것도 말하지 않는다. 풀리면 그 원천이 빠진다."""
+    source_rows: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    """`origins` 의 줄 수 합 — 검토함의 차례(사람이 찾은 횟수와 더한 무게)와 문턱에 쓴다."""
 
 
 class IdempotencyKey(Base):

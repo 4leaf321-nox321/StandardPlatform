@@ -39,7 +39,9 @@ from app.modules.jobs import routes as jobs_routes
 from app.modules.jobs import services as job_services
 from app.modules.jobs.schemas import JobOut
 from app.modules.metrics import access as metric_access
-from app.modules.metrics.models import MetricDef
+from app.modules.metrics import links as metric_links
+from app.modules.metrics import saved as metric_saved
+from app.modules.metrics.models import MetricDef, MetricSavedAnalysis
 from app.modules.objects import (
     access,
     aiusage,
@@ -109,6 +111,7 @@ from app.modules.objects.schemas import (
     AliasCandidateOut,
     AliasCandidatePage,
     AliasesRequest,
+    AliasOriginOut,
     AliasReviewOut,
     AliasReviewPage,
     AliasReviewRequest,
@@ -142,6 +145,7 @@ from app.modules.objects.schemas import (
     HistoryBatchOut,
     HistoryEntryOut,
     HistoryRunOut,
+    HomeAnalysisOut,
     HomeMetricOut,
     HomeWidgetOut,
     ImportPlanOut,
@@ -657,6 +661,8 @@ def _candidate_out(found: misses.Candidate) -> AliasCandidateOut:
         hits=row.hits,
         people=len(row.askers or []),
         vias=list(row.vias or []),
+        source_rows=row.source_rows,
+        origins=[AliasOriginOut(**vars(one)) for one in found.origins],
         status=row.status,
         object_id=row.object_id,
         object_label=found.object_label,
@@ -2112,7 +2118,7 @@ def home_widgets(
     limits = viewlimits.limits_of(user)
     out: list[HomeWidgetOut] = []
     for space in spaces:
-        # **뷰와 지표가 한 줄**이다 — 자리 값을 함께 매긴다(`objects/home.py`).
+        # **뷰 · 지표 · 저장한 분석이 한 줄**이다 — 자리 값을 함께 매긴다(`objects/home.py`).
         for row in home.items(db, space.id):
             if isinstance(row, SavedView):
                 object_type = types.get(row.type_id)
@@ -2132,6 +2138,36 @@ def home_widgets(
             metric = metrics.get(row.metric_id)
             source = types.get(metric.source_type_id) if metric is not None else None
             if metric is None or source is None:
+                continue
+            if isinstance(row, MetricSavedAnalysis):
+                values = {key: str(value) for key, value in (row.params or {}).items()}
+                link, _ = metric_links.screen_link(
+                    metric.slug,
+                    "analysis",
+                    values.items(),
+                    recipe=metric_saved.route_of(row.recipe, values),
+                )
+                out.append(
+                    HomeWidgetOut(
+                        kind="analysis",
+                        analysis=HomeAnalysisOut(
+                            id=row.id,
+                            metric_slug=metric.slug,
+                            metric_label=metric.label,
+                            name=row.name,
+                            description=row.description,
+                            recipe=row.recipe,
+                            recipe_label=metric_saved.label_of(row.recipe),
+                            params=values,
+                            link=link,
+                            home_order=row.home_order or 0,
+                        ),
+                        type_label=source.label,
+                        icon=source.icon,
+                        workspace_slug=space.slug,
+                        workspace_name=space.name,
+                    )
+                )
                 continue
             out.append(
                 HomeWidgetOut(

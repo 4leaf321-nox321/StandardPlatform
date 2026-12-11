@@ -4,7 +4,6 @@
 
 import { useState } from 'react'
 
-import { metricsApi } from '@/modules/metrics/api'
 import type { AnalysisViewProps } from '@/modules/metrics/analysis/SprtView'
 import {
   AnalysisMeta,
@@ -12,6 +11,7 @@ import {
   DrillLink,
   Stat,
   percent,
+  useAnalysisFetch,
 } from '@/modules/metrics/analysis/common'
 import type { ParetoResult } from '@/modules/metrics/analysis/types'
 import { shownNumber } from '@/modules/metrics/metricDrill'
@@ -37,6 +37,8 @@ import {
 import { useResource } from '@/shared/hooks/useResource'
 
 export function ParetoView({ metric, read, initial = {} }: AnalysisViewProps) {
+  // 남긴 결과(ADR 0119)를 열면 서버에 묻지 않고 그것을 그린다.
+  const analysis = useAnalysisFetch()
   // 주소가 연 인자(지표 응답의 `link`) — 고르는 자리가 없는 `top` · `include_empty` 는 안 읽는다
   // (서버 `metrics/links.py` 가 그것을 「빠진 인자」 로 말한다).
   const [dim, setDim] = useState(initial.dim ?? metric.dims[0]?.name ?? '')
@@ -48,7 +50,7 @@ export function ParetoView({ metric, read, initial = {} }: AnalysisViewProps) {
   const result = useResource<ParetoResult | null>(
     () =>
       dim
-        ? metricsApi.analysis<ParetoResult>(
+        ? analysis<ParetoResult>(
             metric.slug,
             'pareto',
             {

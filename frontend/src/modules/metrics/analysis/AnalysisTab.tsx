@@ -11,22 +11,9 @@
 import { useState } from 'react'
 
 import type { Metric, ReadOptions } from '@/modules/metrics/api'
-import { AssocView } from '@/modules/metrics/analysis/AssocView'
-import { ChangesView } from '@/modules/metrics/analysis/ChangesView'
 import { AnalysisLinkContext } from '@/modules/metrics/analysis/common'
-import { ControlView } from '@/modules/metrics/analysis/ControlView'
-import { CoverageView } from '@/modules/metrics/analysis/CoverageView'
-import { CutinView } from '@/modules/metrics/analysis/CutinView'
-import { ForecastView } from '@/modules/metrics/analysis/ForecastView'
-import { GroupsView } from '@/modules/metrics/analysis/GroupsView'
-import { LifeView } from '@/modules/metrics/analysis/LifeView'
-import { LogitView } from '@/modules/metrics/analysis/LogitView'
-import { ParetoView } from '@/modules/metrics/analysis/ParetoView'
-import { ProfileView } from '@/modules/metrics/analysis/ProfileView'
-import { RatioView } from '@/modules/metrics/analysis/RatioView'
-import { RecurrenceView } from '@/modules/metrics/analysis/RecurrenceView'
+import { RecipeView } from '@/modules/metrics/analysis/RecipeView'
 import { SavedAnalyses } from '@/modules/metrics/analysis/SavedAnalyses'
-import { SprtView } from '@/modules/metrics/analysis/SprtView'
 import { Button } from '@/shared/components/ui/button'
 
 /** 화면에 늘어놓는 차례 — 물음 번호(②③④⑤⑥⑦⑨⑩)대로. */
@@ -112,20 +99,10 @@ export default function AnalysisTab({ metric, read, initial = null }: AnalysisTa
         </p>
       )}
       <AnalysisLinkContext.Provider value={setLink}>
-        {recipe === 'pareto' && <ParetoView metric={metric} read={read} initial={given} />}
-        {recipe === 'life' && <LifeView metric={metric} read={read} initial={given} />}
-        {recipe === 'forecast' && <ForecastView metric={metric} read={read} initial={given} />}
-        {recipe === 'control' && <ControlView metric={metric} read={read} initial={given} />}
-        {recipe === 'changes' && <ChangesView metric={metric} read={read} initial={given} />}
-        {recipe === 'sprt' && <SprtView metric={metric} read={read} initial={given} />}
-        {recipe === 'ratio' && <RatioView metric={metric} read={read} initial={given} />}
-        {recipe === 'groups' && <GroupsView metric={metric} read={read} initial={given} />}
-        {recipe === 'cutin' && <CutinView metric={metric} read={read} initial={given} />}
-        {recipe === 'coverage' && <CoverageView metric={metric} read={read} initial={given} />}
-        {recipe === 'recurrence' && <RecurrenceView metric={metric} read={read} initial={given} />}
-        {recipe === 'profile' && <ProfileView metric={metric} read={read} initial={given} />}
-        {recipe === 'logit' && <LogitView metric={metric} read={read} initial={given} />}
-        {recipe === 'assoc' && <AssocView metric={metric} read={read} initial={given} />}
+        {recipe !== null && (
+          // 분석마다 따로 세운다 — 다른 분석으로 옮기면 그 분석의 기본값으로 연다.
+          <RecipeView key={recipe} recipe={recipe} metric={metric} read={read} initial={given} />
+        )}
       </AnalysisLinkContext.Provider>
     </div>
   )

@@ -32,6 +32,7 @@ import hashlib
 import logging
 import math
 import re
+import time
 import uuid
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -81,6 +82,13 @@ NEAR_LIMIT = 8
 #: HNSW 가 훑는 후보 수(기본 40). pgvector 0.6 은 걸러 찾을 때 색인을 이어 훑지 못해, 부서 ·
 #: 타입으로 걸러지면 덜 나온다 — 이 질의에서만 키운다(ADR 0050 「다음」).
 EF_SEARCH = 400
+#: 넓혀 다시 받는 수 — pgvector 0.6 의 ef_search 상한. 400 으로 받은 줄이 **덜 나왔을 때만**
+#: 이만큼 한 번 더 묻는다(ADR 0119). 늘 넓히지 않는 까닭은 실측(1024차원 20만 개 · 개발 PC,
+#: 2026-12-12): 범위 전부를 고를 때 400 이 22ms · 재현율 0.99 인데 1,000 은 55ms 로 얻는 것이
+#: 없다. 좁은 범위(5% · 1.5%)에서는 받는 줄이 18 → 50 · 6 → 17 로 는다.
+EF_SEARCH_WIDE = 1_000
+#: 넓혀 다시 묻는 데 남은 시간이 이보다 짧으면 묻지 않는다 — 첫 줄을 그대로 낸다.
+WIDEN_MIN_SECONDS = 0.2
 #: 고른 범위의 조각이 이만큼 이하면 색인을 안 쓰고 정확히 잰다 — 작은 타입으로 좁혀도 덜 나오지
 #: 않는다. 개발 PC 실측(1024차원 · 캐시에 든 표, 2026-11-07): 2,000개 15ms · 5,200개 27ms ·
 #: 1만 개 130ms. 뜻으로 바꾸는 데 드는 Ollama 한 번(CPU 수백 ms)보다 작다.
@@ -1153,8 +1161,10 @@ class Nearest(NamedTuple):
     글자(뜻으로 못 찾았다)."""
 
 
-def _bounded[T](db: Session, run: Callable[[], T]) -> T | None:
-    """`run` 을 저장점 안에서 `NEAR_SECONDS` 상한으로 — 끊기면 None.
+def _bounded[T](
+    db: Session, run: Callable[[], T], *, seconds: float | None = None
+) -> T | None:
+    """`run` 을 저장점 안에서 `NEAR_SECONDS`(또는 `seconds`) 상한으로 — 끊기면 None.
 
     상한은 `set_config(..., true)`(그 트랜잭션에만)라 끝나면 앞 값으로 되돌린다 — 그대로 두면
     같은 요청의 뒤 질의(글자 찾기의 다음 걸음)까지 3초에 묶인다. 끊기면 저장점을 되돌리며
@@ -1163,7 +1173,7 @@ def _bounded[T](db: Session, run: Callable[[], T]) -> T | None:
     current = db.scalar(
         text("select setting::bigint from pg_settings where name = 'statement_timeout'")
     )
-    limit = round(NEAR_SECONDS * 1000)
+    limit = max(round((NEAR_SECONDS if seconds is None else seconds) * 1000), 1)
     if current and 0 < int(current) < limit:
         limit = int(current)
     try:
@@ -1174,9 +1184,7 @@ def _bounded[T](db: Session, run: Callable[[], T]) -> T | None:
         return out
     except DBAPIError as caught:
         if querycap.cancelled(caught):
-            log.warning(
-                "뜻으로 찾기가 %.1f초를 넘어 끊었습니다 — 글자 결과만 냅니다", limit / 1000
-            )
+            log.warning("뜻으로 찾는 질의가 %.1f초를 넘어 끊었습니다", limit / 1000)
             return None
         raise
 
@@ -1209,7 +1217,8 @@ def nearest(
 
     고른 범위(대상 타입 ∩ `among`)의 조각이 `EXACT_MAX` 이하면 정확히 잰다. 넘으면 HNSW
     색인으로 받는데, pgvector 0.6 은 가까운 조각 `EF_SEARCH` 개를 먼저 받고 그 뒤에 타입 ·
-    부서 · 지운 것을 거른다.
+    부서 · 지운 것을 거른다. 그래서 덜 나왔으면 `EF_SEARCH_WIDE` 개로 넓혀 한 번 더 묻는다
+    (ADR 0119 — 남은 시간이 있을 때만).
 
     **narrowed** — 받을 수를 못 채웠는데, 받은 줄이 끝까지 바닥 안이고 범위를 다 봤다고 할 수
     없을 때 참이다. 그러면 **안 본 것 중에 가까운 것이 있을 수 있다**(ADR 0052 「추가」).
@@ -1258,29 +1267,33 @@ def nearest(
     exact = int(in_range or 0) <= EXACT_MAX
     if not exact:
         db.execute(text(f"SET LOCAL hnsw.ef_search = {EF_SEARCH}"))
-    # 기준은 질의에 안 건다 — 받은 줄의 수와 끝 줄의 거리로 「덜 나왔나」 를 알아야 한다.
-    query = (
-        select(
-            ObjectEmbedding.object_id,
-            ObjectEmbedding.heading,
-            ObjectEmbedding.anchor,
-            ObjectEmbedding.text_hash,
-            ObjectEmbedding.part,
-            distance,
+
+    def ask(width: int) -> Any:
+        # 기준은 질의에 안 건다 — 받은 줄의 수와 끝 줄의 거리로 「덜 나왔나」 를 알아야 한다.
+        return (
+            select(
+                ObjectEmbedding.object_id,
+                ObjectEmbedding.heading,
+                ObjectEmbedding.anchor,
+                ObjectEmbedding.text_hash,
+                ObjectEmbedding.part,
+                distance,
+            )
+            .join(ObjectInstance, ObjectInstance.id == ObjectEmbedding.object_id)
+            .where(*scope)
+            # 정확히 잴 때는 색인 차례를 못 쓰게 한다(`+ 0`) — 쓰면 HNSW 가 가까운 것을 받은
+            # 뒤에 걸러 덜 나온다.
+            .order_by(distance + 0 if exact else distance)
+            # 한 객체의 조각이 여럿 · 같은 글의 기록이 수백 걸릴 수 있다 — 넉넉히 받아 객체마다
+            # 가장 가까운 조각 하나, 같은 글은 하나만 남긴다.
+            .limit(width)
         )
-        .join(ObjectInstance, ObjectInstance.id == ObjectEmbedding.object_id)
-        .where(*scope)
-        # 정확히 잴 때는 색인 차례를 못 쓰게 한다(`+ 0`) — 쓰면 HNSW 가 가까운 것을 받은
-        # 뒤에 걸러 덜 나온다.
-        .order_by(distance + 0 if exact else distance)
-        # 한 객체의 조각이 여럿 · 같은 글의 기록이 수백 걸릴 수 있다 — 넉넉히 받아 객체마다
-        # 가장 가까운 조각 하나, 같은 글은 하나만 남긴다.
-        .limit(EF_SEARCH)
-    )
-    got = _bounded(db, lambda: list(db.execute(query).tuples()))
+
+    started = time.monotonic()
+    got = _bounded(db, lambda: list(db.execute(ask(EF_SEARCH)).tuples()))
     if got is None:
         return Nearest("slow", [], True, "")
-    found = got
+    found, took = got, EF_SEARCH
 
     def collect(bottom: float, want: int) -> tuple[dict[uuid.UUID, _Hit], bool]:
         """가까운 것부터 `bottom` 이상을 객체마다 하나, 같은 글은 하나만, `want` 개까지 —
@@ -1303,14 +1316,37 @@ def nearest(
         narrowed = (
             len(best) < want
             and (not found or 1 - float(found[-1][5]) >= bottom)
-            and not (exact and len(found) < EF_SEARCH)
+            and not (exact and len(found) < took)
         )
         return best, narrowed
 
     settings = get_settings()
+    reranking = rerank.enabled()
+    first = (
+        (CANDIDATE_FLOOR, max(limit, settings.rerank_candidates))
+        if reranking
+        else (MIN_SIMILARITY, limit)
+    )
+    # **덜 나왔으면 넓혀 한 번 더**(ADR 0119) — 색인이 가까운 400개를 받은 뒤 범위로 걸러
+    # 모자랐거나 같은 글로 찼다. 상한까지 받아 본다. 시간은 첫 질의와 합쳐 `NEAR_SECONDS`
+    # 안이고, 넘으면 첫 줄을 그대로 낸다(여전히 narrowed). 넓힌 ef 는 이 질의에서만 —
+    # 끊겨 저장점을 되돌리면 SET LOCAL 도 함께 되돌아간다.
+    left = NEAR_SECONDS - (time.monotonic() - started)
+    if not exact and left >= WIDEN_MIN_SECONDS and collect(*first)[1]:
+
+        def wide() -> Any:
+            db.execute(text(f"SET LOCAL hnsw.ef_search = {EF_SEARCH_WIDE}"))
+            out = list(db.execute(ask(EF_SEARCH_WIDE)).tuples())
+            db.execute(text(f"SET LOCAL hnsw.ef_search = {EF_SEARCH}"))
+            return out
+
+        wider = _bounded(db, wide, seconds=left)
+        if wider is not None:
+            found, took = wider, EF_SEARCH_WIDE
+
     reranked = "off"
     relevance: dict[uuid.UUID, float] = {}
-    if rerank.enabled():
+    if reranking:
         best, narrowed = collect(CANDIDATE_FLOOR, max(limit, settings.rerank_candidates))
         rows = _rows(db, list(best))
         order = [one for one in best if one in rows]

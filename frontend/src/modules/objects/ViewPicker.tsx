@@ -7,9 +7,10 @@
  */
 
 import { useState } from 'react'
-import { Bookmark, BookmarkPlus, Check, House, Trash2, Users } from 'lucide-react'
+import { Bookmark, BookmarkPlus, Check, ClipboardCopy, House, Trash2, Users } from 'lucide-react'
 
 import { viewApi } from '@/modules/objects/api'
+import { CopiedMarker, embedMarker, useMarkerCopy } from '@/modules/objects/DocEmbeds'
 import type { SavedView, SavedViewQuery, SavedViewSummary } from '@/modules/objects/api'
 import { useAuth } from '@/shared/auth/AuthContext'
 import { OwnerWorkspacePicker } from '@/modules/workspaces/OwnerWorkspacePicker'
@@ -61,6 +62,7 @@ export function ViewPicker({
   const views = useResource(() => viewApi.list(typeSlug), [typeSlug])
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<Error | null>(null)
+  const marker = useMarkerCopy()
   const list = views.data ?? []
   const shared = list.filter((one) => one.workspace_slug)
   const mine = list.filter((one) => !one.workspace_slug)
@@ -136,6 +138,20 @@ export function ViewPicker({
               {active.home_order === null ? '부서 홈 게시' : '부서 홈 게시 해제'}
             </DropdownMenuItem>
           )}
+          {/* 보고 문서에 이 뷰를 지금 값으로 넣는 줄(ADR 0119) — 개인 뷰는 만든 사람만 본다. */}
+          {active && (
+            <DropdownMenuItem
+              onSelect={() =>
+                marker.copy(
+                  embedMarker('view', active.name, typeSlug, active.id),
+                  !active.workspace_slug,
+                )
+              }
+            >
+              <ClipboardCopy className="mr-1 size-3.5" />
+              문서용 표시 복사
+            </DropdownMenuItem>
+          )}
           {active?.can_edit && (
             <DropdownMenuItem
               className="text-destructive"
@@ -159,6 +175,16 @@ export function ViewPicker({
       </DropdownMenu>
 
       {error && <ErrorNotice error={error} className="basis-full" />}
+      {marker.shown && (
+        <span className="basis-full">
+          <CopiedMarker
+            marker={marker.shown.marker}
+            copied={marker.shown.copied}
+            kind="view"
+            personal={marker.shown.personal}
+          />
+        </span>
+      )}
       {saving && (
         <SaveViewDialog
           typeSlug={typeSlug}

@@ -4,10 +4,15 @@
 
 import { useState } from 'react'
 
-import { analysisQuery, metricsApi } from '@/modules/metrics/api'
+import { analysisQuery } from '@/modules/metrics/api'
 import { AlertSave } from '@/modules/metrics/analysis/AlertSave'
 import type { AnalysisViewProps } from '@/modules/metrics/analysis/SprtView'
-import { AnalysisMeta, CaveatList, DrillLink } from '@/modules/metrics/analysis/common'
+import {
+  AnalysisMeta,
+  CaveatList,
+  DrillLink,
+  useAnalysisFetch,
+} from '@/modules/metrics/analysis/common'
 import type { ControlChart, ControlResult } from '@/modules/metrics/analysis/types'
 import { shownNumber } from '@/modules/metrics/metricDrill'
 import { LazyPlot } from '@/shared/charts/LazyPlot'
@@ -35,6 +40,8 @@ const NONE = '__none__'
 const AUTO = '__auto__'
 
 export function ControlView({ metric, read, initial = {} }: AnalysisViewProps) {
+  // 남긴 결과(ADR 0119)를 열면 서버에 묻지 않고 그것을 그린다.
+  const analysis = useAnalysisFetch()
   const [axis, setAxis] = useState(initial.axis ?? AUTO)
   const [span, setSpan] = useState(initial.window ?? '3')
   const [split, setSplit] = useState(initial.split ?? NONE)
@@ -48,7 +55,7 @@ export function ControlView({ metric, read, initial = {} }: AnalysisViewProps) {
   }
   const key = JSON.stringify([axis, span, split, baselineTo, read])
   const result = useResource<ControlResult>(
-    () => metricsApi.analysis<ControlResult>(metric.slug, 'control', asked, read),
+    () => analysis<ControlResult>(metric.slug, 'control', asked, read),
     [metric.slug, key],
   )
   const data = result.data

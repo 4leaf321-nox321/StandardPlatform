@@ -8,7 +8,6 @@
 
 import { useState } from 'react'
 
-import { metricsApi } from '@/modules/metrics/api'
 import type { AnalysisViewProps } from '@/modules/metrics/analysis/SprtView'
 import {
   AnalysisMeta,
@@ -17,6 +16,7 @@ import {
   Stat,
   interval,
   percent,
+  useAnalysisFetch,
 } from '@/modules/metrics/analysis/common'
 import type { CutinResult, CutinSide } from '@/modules/metrics/analysis/types'
 import { shownNumber } from '@/modules/metrics/metricDrill'
@@ -50,6 +50,8 @@ const DECISIONS: Record<CutinResult['decision'], string> = {
 }
 
 export function CutinView({ metric, read, initial = {} }: AnalysisViewProps) {
+  // 남긴 결과(ADR 0119)를 열면 서버에 묻지 않고 그것을 그린다.
+  const analysis = useAnalysisFetch()
   const [at, setAt] = useState(initial.at ?? '')
   const [axis, setAxis] = useState(initial.axis ?? AUTO)
   const [span, setSpan] = useState(initial.window ?? '3')
@@ -68,7 +70,7 @@ export function CutinView({ metric, read, initial = {} }: AnalysisViewProps) {
   const result = useResource<CutinResult | null>(
     () =>
       at
-        ? metricsApi.analysis<CutinResult>(metric.slug, 'cutin', asked, read)
+        ? analysis<CutinResult>(metric.slug, 'cutin', asked, read)
         : Promise.resolve(null),
     [metric.slug, key],
   )

@@ -7,7 +7,6 @@
 
 import { useMemo, useState } from 'react'
 
-import { metricsApi } from '@/modules/metrics/api'
 import type { AnalysisViewProps } from '@/modules/metrics/analysis/SprtView'
 import {
   AnalysisMeta,
@@ -16,6 +15,7 @@ import {
   Stat,
   interval,
   percent,
+  useAnalysisFetch,
 } from '@/modules/metrics/analysis/common'
 import type { BLife, LifeFit, LifeResult, LifeStatus } from '@/modules/metrics/analysis/types'
 import { GRAIN_LABELS, shownNumber } from '@/modules/metrics/metricDrill'
@@ -71,6 +71,8 @@ export function lifeText(life: BLife, fit: LifeFit | undefined, unit: string): s
 }
 
 export function LifeView({ metric, read, initial = {} }: AnalysisViewProps) {
+  // 남긴 결과(ADR 0119)를 열면 서버에 묻지 않고 그것을 그린다.
+  const analysis = useAnalysisFetch()
   const [model, setModel] = useState(initial.model ?? 'auto')
   const [maxAge, setMaxAge] = useState(initial.max_age ?? '')
   // 방문 차례 기준이 있으면 시리얼마다 첫 방문만 셀 수 있다 — 기록 수가 곧 고장 난 대수.
@@ -85,7 +87,7 @@ export function LifeView({ metric, read, initial = {} }: AnalysisViewProps) {
   const key = JSON.stringify([model, maxAge, basis, filters])
   const result = useResource<LifeResult>(
     () =>
-      metricsApi.analysis<LifeResult>(
+      analysis<LifeResult>(
         metric.slug,
         'life',
         { model, max_age: maxAge || undefined, basis },

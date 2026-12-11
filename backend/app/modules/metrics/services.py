@@ -31,7 +31,13 @@ from app.modules.jobs import services as job_services
 from app.modules.jobs.models import Job
 from app.modules.metrics import access, alerts, compute, query, recipes, schemas
 from app.modules.metrics import spec as spec_module
-from app.modules.metrics.models import HomeMetric, MetricDef, MetricRun, MetricValue
+from app.modules.metrics.models import (
+    HomeMetric,
+    MetricDef,
+    MetricRun,
+    MetricSavedAnalysis,
+    MetricValue,
+)
 from app.modules.objects import home
 from app.modules.objects.summary import METRIC_LABELS
 from app.modules.ontology.models import ObjectType
@@ -725,11 +731,36 @@ def _move_home_pins(db: Session, source: uuid.UUID, target: uuid.UUID) -> int:
     return moved
 
 
+def _move_saved_analyses(db: Session, source: uuid.UUID, target: uuid.UUID) -> int:
+    """부서 통폐합 — 부서와 함께 쓰는 저장한 분석을 받는 부서로(ADR 0119). 홈에 있던 것은 받는
+    쪽 홈 끝에 붙인다. 이름은 만든 사람마다 유일하므로 부서가 바뀌어도 부딪치지 않는다."""
+    moved = 0
+    for row in list(
+        db.scalars(
+            select(MetricSavedAnalysis)
+            .where(MetricSavedAnalysis.workspace_id == source)
+            .order_by(
+                MetricSavedAnalysis.home_order.asc().nulls_last(), MetricSavedAnalysis.name
+            )
+        )
+    ):
+        on_home = row.home_order is not None
+        row.workspace_id = target
+        row.home_order = None
+        db.flush()
+        if on_home:
+            row.home_order = home.next_order(db, target)
+            db.flush()
+        moved += 1
+    return moved
+
+
 def workspace_content(
     db: Session, workspace_id: uuid.UUID
 ) -> list[extensions.WorkspaceContent]:
-    """부서 통폐합 때 옮길 것 — **홈에 올린 지표.** 빠뜨리면 원본 부서를 지울 때 그 홈의
-    지표가 말없이 사라진다(외래키가 CASCADE 다)."""
+    """부서 통폐합 때 옮길 것 — **홈에 올린 지표**와 **부서와 함께 쓰는 저장한 분석**(ADR
+    0119 — 0118 에서 빠졌었다). 빠뜨리면 원본 부서를 지울 때 말없이 사라진다(외래키가 CASCADE
+    다)."""
     count = (
         db.scalar(
             select(func.count())
@@ -741,7 +772,20 @@ def workspace_content(
     return [
         extensions.WorkspaceContent(
             kind="home_metrics", label="홈의 지표", count=int(count), move=_move_home_pins
-        )
+        ),
+        extensions.WorkspaceContent(
+            kind="saved_analyses",
+            label="함께 쓰는 저장한 분석",
+            count=int(
+                db.scalar(
+                    select(func.count())
+                    .select_from(MetricSavedAnalysis)
+                    .where(MetricSavedAnalysis.workspace_id == workspace_id)
+                )
+                or 0
+            ),
+            move=_move_saved_analyses,
+        ),
     ]
 
 

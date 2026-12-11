@@ -1,12 +1,19 @@
 /**
  * 장표 그리기(ADR 0037) — 짝 영역(AS-IS / TO-BE)은 한 덩이라 기록마다 연결 항목 줄이 한 번이고
  * 좌우 칸이 같은 줄에 선다. 고장 난 영역만 까닭을 말하고, 글 영역은 「작성한 글」 로 갈린다.
+ * 지표 그림 영역(ADR 0119)은 서버가 실은 물음으로 그 지표의 추이를 읽어 그린다.
  */
 
-import { render, screen, within } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
+
+const metricsApi = vi.hoisted(() => ({ series: vi.fn() }))
+vi.mock('@/modules/metrics/api', () => ({ metricsApi }))
+vi.mock('@/shared/charts', () => ({
+  Chart: ({ data }: { data: unknown[] }) => <div>그림 {data.length}기간</div>,
+}))
 
 import type { RenderedArea, SlideRecord } from '@/modules/slides/api'
 import { SlideGrid, blocksOf, canUnlink, columnsOf, primaryOf } from '@/modules/slides/SlideGrid'
@@ -290,5 +297,69 @@ describe('장표 그리기', () => {
     draw([pair, primary], { editable: true, onPick })
     await userEvent.click(screen.getByRole('button', { name: /기록 선택/ }))
     expect(onPick).toHaveBeenCalledWith(primary)
+  })
+
+  it('지표 그림 영역은 주제로 거른 물음으로 추이를 읽어 그리고, 못 그리면 까닭을 말한다', async () => {
+    metricsApi.series.mockResolvedValue({
+      slug: 'cases',
+      label: '월 접수',
+      measure: 'count',
+      denominator: null,
+      computed_at: '2026-12-12T02:30:00+09:00',
+      link: '/metrics/cases?tab=series&split=symptom&d.model=s1',
+      lines: [
+        {
+          key: '소음',
+          label: '소음',
+          points: [
+            { period: '2026-11-01', label: '2026-11', count: 3, value: 3, ratio: null },
+            { period: '2026-12-01', label: '2026-12', count: 1, value: 1, ratio: null },
+          ],
+        },
+      ],
+    })
+    const trend = area({
+      key: 'trend',
+      title: '월 접수 추이',
+      kind: 'metric',
+      type_slug: null,
+      type_label: null,
+      chart: {
+        metric_slug: 'cases',
+        metric_label: '월 접수',
+        split: 'symptom',
+        filters: { model: 's1' },
+        periods: 6,
+        link: '/metrics/cases?tab=series&split=symptom&d.model=s1',
+      },
+    })
+    const broken = area({
+      key: 'gone',
+      title: '지워진 지표',
+      col: 1,
+      kind: 'metric',
+      chart: null,
+      problem: '지표를 찾을 수 없거나 볼 수 없습니다: old',
+    })
+    draw([trend, broken])
+    const block = screen.getByRole('region', { name: '월 접수 추이' })
+    expect(within(block).getByText('지표 그림')).toBeInTheDocument()
+    expect(await within(block).findByText('그림 2기간')).toBeInTheDocument()
+    expect(metricsApi.series).toHaveBeenCalledWith(
+      'cases',
+      expect.objectContaining({ split: 'symptom', filters: { model: 's1' } }),
+    )
+    await waitFor(() =>
+      expect(within(block).getByRole('link', { name: '지표 열기' })).toHaveAttribute(
+        'href',
+        '/metrics/cases?tab=series&split=symptom&d.model=s1',
+      ),
+    )
+    // 표는 없다 — 기록 영역과 갈린다.
+    expect(within(block).queryByRole('table')).toBeNull()
+    const gone = screen.getByRole('region', { name: '지워진 지표' })
+    expect(within(gone).getByRole('alert')).toHaveTextContent(
+      '지표를 찾을 수 없거나 볼 수 없습니다',
+    )
   })
 })

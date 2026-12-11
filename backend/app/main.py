@@ -262,8 +262,9 @@ def _register_extensions() -> None:
     # 데이터 품질 — 필수값 빈 것·고아·깨진 참조·이름 같은 것을 홈 「남은 일」 에.
     extensions.register_maintenance(objects_quality.maintenance)
     extensions.register_stats(objects_quality.stats)
-    # **여러 번 찾았는데 못 찾은 이름**(별칭 후보) — 한 번 친 오타는 세지 않는다. 별칭으로
-    # 붙이면 다음부터 찾히는데, 그 목록을 여는 사람이 없으면 같은 것이 계속 새로 만들어진다.
+    # **여러 번 찾았는데 못 찾은 이름 · 원천이 보낸 코드**(별칭 후보) — 한 번 친 오타는 세지
+    # 않는다. 별칭으로 붙이면 다음부터 찾히는데, 그 목록을 여는 사람이 없으면 같은 것이 계속
+    # 새로 만들어진다.
     extensions.register_maintenance(objects_misses.maintenance)
     # **검토함의 종류** — 사람의 판단을 기다리는 일을 원래 자리에서 읽어 모으는 제공자(ADR
     # 0027). 안 걸면 그 종류는 검토함에 안 뜨고, 홈 「남은 일」 의 그 줄도 원래 화면으로 간다.

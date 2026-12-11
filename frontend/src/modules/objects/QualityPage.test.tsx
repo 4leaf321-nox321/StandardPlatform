@@ -158,6 +158,8 @@ describe('데이터 품질', () => {
           hits: 5,
           people: 3,
           vias: ['resolve'],
+          source_rows: 0,
+          origins: [],
           status: 'pending',
           suggestions: [],
           suggest_note: '',

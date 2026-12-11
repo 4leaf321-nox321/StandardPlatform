@@ -23,7 +23,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import uuid
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -36,7 +38,7 @@ from app.modules.accounts.models import User
 from app.modules.bundles import evidence, journal
 from app.modules.bundles import tombstones as graves
 from app.modules.bundles.schemas import BatchOut, BundleIn, BundleOut, DocumentPlanOut
-from app.modules.objects import access, bulk, keylock
+from app.modules.objects import access, bulk, keylock, misses
 from app.modules.objects import documents as object_documents
 from app.modules.objects.models import ObjectDocument, ObjectInstance
 from app.modules.objects.schemas import ImportPlanOut as RowsPlanOut
@@ -50,6 +52,8 @@ from app.modules.workspaces.models import Workspace
 from app.shared import audit, events
 from app.shared.errors import AppError, code
 from app.shared.permissions import resolve_owner_workspace
+
+log = logging.getLogger(__name__)
 
 
 @dataclass
@@ -65,6 +69,37 @@ class Batch:
 
 #: 묶음이 쓴 문서 판의 「어디서」 — 판 목록에서 사람이 쓴 판과 가른다.
 BUNDLE_VIA = "묶음 가져오기"
+
+
+def _note_unfound(
+    db: Session, bundle: BundleIn, batches: list[Batch], types: dict[str, ObjectType]
+) -> None:
+    """**못 찾아 비운 참조 칸의 코드를 별칭 후보로**(ADR 0119) — 적용할 때만
+    (`missing_refs=blank`). 코드마다 이 묶음에서 그것을 가리킨 줄 수로 덮는다 — 같은 파일을
+    매일 다시 올려도 수가 불지 않는다. 이 원천이 전에 남긴 코드는 **이제 찾히는 것만** 뺀다
+    (묶음은 한 번에 일부만 보낸다). 실패해도 묶음은 그대로 간다(세이브포인트)."""
+    codes: Counter[tuple[str, str]] = Counter()
+    for one in batches:
+        object_type = types.get(one.type_slug)
+        if one.plan is None or object_type is None or not one.plan.missed:
+            continue
+        # 타입마다 따로 센다 — 속성 키는 타입마다라 같은 키가 다른 것을 가리킬 수 있다.
+        codes.update(
+            misses.unfound_codes(properties_of(db, object_type.id), one.plan.missed.values())
+        )
+    origin = bundle.origin
+    name = misses.bundle_origin(
+        bundle.source,
+        origin.system if origin is not None else "",
+        origin.pipeline if origin is not None else "",
+    )
+    try:
+        with db.begin_nested():
+            misses.remember_sources(db, name, codes, settle="known")
+    except Exception:
+        log.warning(
+            "못 찾은 참조 코드를 별칭 후보로 남기지 못했습니다(%s)", name, exc_info=True
+        )
 
 
 @dataclass
@@ -407,6 +442,9 @@ def _stages(
             out.objects.append(Batch(batch.type_slug, None, caught.message))
             continue
         out.objects.append(Batch(batch.type_slug, planned_rows))
+
+    if bundle.apply and bundle.missing_refs == "blank":
+        _note_unfound(db, bundle, out.objects, types)
 
     for links in bundle.relations:
         source_type = types.get(links.type_slug)

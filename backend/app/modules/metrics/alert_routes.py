@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.modules.accounts.models import User
-from app.modules.metrics import alerts, query, services
+from app.modules.metrics import alerts, query, saved, services
 from app.modules.metrics.models import MetricAlert, MetricAlertEvent, MetricDef
 from app.modules.metrics.schemas import (
     AlertCheckOut,
@@ -50,6 +50,7 @@ def _out(alert: MetricAlert, metric: MetricDef, events: int) -> AlertOut:
         events=events,
         created_at=alert.created_at,
         link=alerts.link_of(metric.slug, alert.recipe, alert.params or {}),
+        saved_id=alert.saved_id,
     )
 
 
@@ -141,7 +142,11 @@ def create_alert(
     않는다). 다음 계산부터 처음 보는 결론이 알림이 된다."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    values = alerts.clean(payload.recipe, payload.params)
+    given = payload.params
+    if payload.saved_id is not None:
+        source = saved.get(db, user, metric, payload.saved_id)
+        given = saved.alert_params(source, payload.recipe, given)
+    values = alerts.clean(payload.recipe, given)
     outcome = alerts.evaluate(db, user, metric, payload.recipe, values)
     alert = MetricAlert(
         metric_id=metric.id,
@@ -149,6 +154,7 @@ def create_alert(
         name=payload.name.strip(),
         recipe=payload.recipe,
         params=values,
+        saved_id=payload.saved_id,
     )
     db.add(alert)
     db.flush()

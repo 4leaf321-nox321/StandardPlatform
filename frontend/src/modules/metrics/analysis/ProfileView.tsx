@@ -7,6 +7,7 @@ import { useMemo, useState } from 'react'
 import { metricsApi } from '@/modules/metrics/api'
 import type { AnalysisViewProps } from '@/modules/metrics/analysis/SprtView'
 import { ProfileSummary } from '@/modules/metrics/analysis/ProfileSummary'
+import { useAnalysisFetch } from '@/modules/metrics/analysis/common'
 import type { ProfileResult } from '@/modules/metrics/analysis/types'
 import { shownNumber } from '@/modules/metrics/metricDrill'
 import { SearchablePicker } from '@/shared/components/SearchablePicker'
@@ -22,6 +23,8 @@ import {
 import { useResource } from '@/shared/hooks/useResource'
 
 export function ProfileView({ metric, read, initial = {} }: AnalysisViewProps) {
+  // 남긴 결과(ADR 0119)를 열면 서버에 묻지 않고 그것을 그린다.
+  const analysis = useAnalysisFetch()
   const choices = metric.dims.filter((one) => !one.grain)
   const [dim, setDim] = useState(initial.dim ?? choices[0]?.name ?? '')
   const [value, setValue] = useState(initial.value ?? '')
@@ -48,7 +51,7 @@ export function ProfileView({ metric, read, initial = {} }: AnalysisViewProps) {
   const result = useResource<ProfileResult | null>(
     () =>
       dim && value
-        ? metricsApi.analysis<ProfileResult>(
+        ? analysis<ProfileResult>(
             metric.slug,
             'profile',
             { dim, value },

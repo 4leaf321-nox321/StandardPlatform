@@ -24,7 +24,8 @@ export interface AreaDef {
   col: number
   row_span: number
   col_span: number
-  kind: 'records' | 'text'
+  /** 기록 · 글 · 지표 그림(ADR 0119 — 그 지표의 추이를 열 때마다 보는 사람의 범위로). */
+  kind: AreaKind
   type_slug: string | null
   fields: string[]
   /** 조건에 맞는 것 전부 · 장표마다 선택(후보는 조건으로 좁힘) · 다른 영역을 따라옴. */
@@ -40,7 +41,19 @@ export interface AreaDef {
   /** 표시할 건수 — 선택 영역이면 선택할 수 있는 건수(1 이면 기록 하나). */
   limit: number
   order: 'newest' | 'oldest' | 'label'
+  /** 지표 그림 영역의 지표. */
+  metric_slug?: string | null
+  /** 주제로 거를 기준 — 주제 타입을 가리키는 참조 기준. 비우면 주제와 상관없이 그 지표 전체. */
+  metric_subject?: string | null
+  /** 선을 나눌 기준 — 비우면 합계 한 줄. */
+  metric_split?: string | null
+  /** 고정 거르기 — `{기준 이름: 값}`(빈 값은 「(비어 있음)」). */
+  metric_filters?: Record<string, string>
+  /** 끝에서 몇 기간을 그리나(1 ~ 120). */
+  metric_periods?: number
 }
+
+export type AreaKind = 'records' | 'text' | 'metric'
 
 export interface TemplateBody {
   name: string
@@ -106,6 +119,18 @@ export interface AreaLink {
   can_link: boolean
 }
 
+/** 지표 그림 영역의 물음 — 화면이 이것으로 그 지표의 추이를 보는 사람의 범위로 읽는다. */
+export interface AreaChart {
+  metric_slug: string
+  metric_label: string
+  split: string | null
+  /** 주제로 거르는 것(주제 객체의 id)과 고정 거르기를 합친 것. */
+  filters: Record<string, string | null>
+  periods: number
+  /** 지표의 추이 탭을 이 물음으로 연다. */
+  link: string
+}
+
 export interface RenderedArea {
   key: string
   title: string
@@ -113,7 +138,7 @@ export interface RenderedArea {
   col: number
   row_span: number
   col_span: number
-  kind: 'records' | 'text'
+  kind: AreaKind
   fill: 'condition' | 'pick' | 'follow'
   pair_of: string | null
   type_slug: string | null
@@ -133,6 +158,8 @@ export interface RenderedArea {
   total: number
   /** 「목록에서 보기」 — 같은 조건의 목록 주소. */
   list_params: Record<string, string>
+  /** 지표 그림 영역의 물음 — 다른 영역은 없다. */
+  chart?: AreaChart | null
   /** 이 영역만 못 그린 이유. */
   problem: string | null
 }

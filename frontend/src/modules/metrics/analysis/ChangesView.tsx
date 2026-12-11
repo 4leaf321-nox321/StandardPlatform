@@ -4,10 +4,15 @@
 
 import { useState } from 'react'
 
-import { analysisQuery, metricsApi } from '@/modules/metrics/api'
+import { analysisQuery } from '@/modules/metrics/api'
 import { AlertSave } from '@/modules/metrics/analysis/AlertSave'
 import type { AnalysisViewProps } from '@/modules/metrics/analysis/SprtView'
-import { AnalysisMeta, CaveatList, interval } from '@/modules/metrics/analysis/common'
+import {
+  AnalysisMeta,
+  CaveatList,
+  interval,
+  useAnalysisFetch,
+} from '@/modules/metrics/analysis/common'
 import { ByPicker, ChangesScanTable, FocusNote } from '@/modules/metrics/analysis/Scan'
 import type { Focus } from '@/modules/metrics/analysis/Scan'
 import type { ChangesResult, ChangesScanResult } from '@/modules/metrics/analysis/types'
@@ -37,6 +42,8 @@ import { useResource } from '@/shared/hooks/useResource'
 const AUTO = '__auto__'
 
 export function ChangesView({ metric, read, initial = {} }: AnalysisViewProps) {
+  // 남긴 결과(ADR 0119)를 열면 서버에 묻지 않고 그것을 그린다.
+  const analysis = useAnalysisFetch()
   const [axis, setAxis] = useState(initial.axis ?? AUTO)
   const [span, setSpan] = useState(initial.window ?? '3')
   // 값마다 훑기(증상마다) — 고르면 표로, 표의 「이 값만 보기」 는 그 값으로 거른 단건으로.
@@ -52,14 +59,14 @@ export function ChangesView({ metric, read, initial = {} }: AnalysisViewProps) {
     () =>
       scanning
         ? Promise.resolve(null)
-        : metricsApi.analysis<ChangesResult>(metric.slug, 'changes', asked, single),
+        : analysis<ChangesResult>(metric.slug, 'changes', asked, single),
     [metric.slug, key],
   )
   const scanKey = JSON.stringify([axis, span, read, by, scanning])
   const scan = useResource<ChangesScanResult | null>(
     () =>
       scanning
-        ? metricsApi.analysis<ChangesScanResult>(
+        ? analysis<ChangesScanResult>(
             metric.slug,
             'changes/scan',
             { ...asked, by },

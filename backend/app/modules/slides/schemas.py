@@ -9,6 +9,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from app.modules.objects.schemas import ConditionOut
+from app.modules.ontology.models import SLUG_MAX
 
 #: 격자의 한 변 — 조직의 정형 장표는 2 ~ 3행 · 2 ~ 3열 안이다(사용자, 2026-10-23).
 GRID_MAX = 3
@@ -17,6 +18,8 @@ AREA_LIMIT = 10
 AREA_LIMIT_MAX = 50
 #: 영역이 보이는 칸 · 연결 항목 줄의 칸 수 상한.
 FIELDS_MAX = 12
+#: 지표 그림 영역이 그리는 기간 수의 상한(문서 속 지표 그림과 같다).
+METRIC_PERIODS_MAX = 120
 
 
 class AreaIn(BaseModel):
@@ -32,7 +35,9 @@ class AreaIn(BaseModel):
     col: int = Field(ge=0, lt=GRID_MAX)
     row_span: int = Field(default=1, ge=1, le=GRID_MAX)
     col_span: int = Field(default=1, ge=1, le=GRID_MAX)
-    kind: Literal["records", "text"] = "records"
+    kind: Literal["records", "text", "metric"] = "records"
+    """`records` 기록 · `text` 글 · `metric` 지표 그림(ADR 0119 — 그 지표의 추이를 열 때마다
+    보는 사람의 범위로, 주제로 걸러 그린다)."""
     type_slug: str | None = None
     """기록 영역의 타입. 짝 영역은 비워 둔다(짝의 것을 쓴다)."""
     fields: list[str] = Field(default_factory=list, max_length=FIELDS_MAX)
@@ -60,6 +65,17 @@ class AreaIn(BaseModel):
     limit: int = Field(default=AREA_LIMIT, ge=1, le=AREA_LIMIT_MAX)
     """표시할 건수 — 선택 영역이면 선택할 수 있는 건수(1 이면 「기록 하나」)."""
     order: Literal["newest", "oldest", "label"] = "newest"
+    metric_slug: str | None = Field(default=None, max_length=SLUG_MAX)
+    """지표 그림 영역의 지표."""
+    metric_subject: str | None = Field(default=None, max_length=100)
+    """주제로 거를 기준 — 그 지표의 기준 중 **주제 타입을 가리키는 것**. 비우면 주제와 상관없이
+    그 지표 전체(고정 거르기만)."""
+    metric_split: str | None = Field(default=None, max_length=100)
+    """선을 나눌 기준 — 비우면 합계 한 줄."""
+    metric_filters: dict[str, str] = Field(default_factory=dict, max_length=10)
+    """고정 거르기 — `{기준 이름: 값}`(빈 값은 「(비어 있음)」)."""
+    metric_periods: int = Field(default=12, ge=1, le=METRIC_PERIODS_MAX)
+    """끝에서 몇 기간을 그리나."""
 
 
 class TemplateIn(BaseModel):
@@ -179,6 +195,21 @@ class AreaLinkOut(BaseModel):
     쪽을 고치는 연결이면 참 — 기록마다 서버가 다시 판정한다."""
 
 
+class AreaChartOut(BaseModel):
+    """지표 그림 영역의 물음(ADR 0119) — 화면이 지표의 추이(`/metrics/<slug>/series`)를 이
+    거르기로 **보는 사람의 범위로** 읽어 그린다. pptx 는 서버가 같은 물음으로 세어 차트로
+    넣는다."""
+
+    metric_slug: str
+    metric_label: str
+    split: str | None
+    filters: dict[str, str | None]
+    """주제로 거르는 것(주제 객체의 id)과 고정 거르기를 합친 것."""
+    periods: int
+    link: str
+    """지표의 추이 탭을 이 물음으로 연다."""
+
+
 class AreaOut(BaseModel):
     key: str
     title: str
@@ -208,6 +239,8 @@ class AreaOut(BaseModel):
     ai_draft: bool = False
     """글 영역의 글이 AI 가 쓴 초안인가 — 사람이 아직 고치지 않았다."""
     limit: int = AREA_LIMIT
+    chart: AreaChartOut | None = None
+    """지표 그림 영역의 물음 — 다른 영역은 없다."""
     problem: str | None = None
     """이 영역만 못 그린 이유 — 칸이 지워졌거나 조건이 이제 안 맞을 때. 장표는 나머지를
     그린다."""

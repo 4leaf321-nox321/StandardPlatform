@@ -2566,6 +2566,32 @@ def test_쓰인_장표는_객체로_찾는다() -> None:
     assert seen[-1].url.path == "/api/slides/used-in/o1" and not seen[-1].url.params
 
 
+def test_장표의_지표_그림_영역은_물음과_읽는_법을_싣는다() -> None:
+    chart = {
+        "metric_slug": "cases",
+        "metric_label": "월 접수",
+        "split": "symptom",
+        "filters": {"model": "s1"},
+        "periods": 12,
+        "link": "/metrics/cases?tab=series",
+    }
+    [brief] = server._areas_brief(
+        [{"key": "trend", "title": "추이", "kind": "metric", "chart": chart, "records": []}]
+    )
+    assert brief["chart"] == chart and "records" not in brief
+    assert brief["read_with"] == {
+        "tool": "metric_query",
+        "slug": "cases",
+        "shape": "series",
+        "split": "symptom",
+        "filters": {"model": "s1"},
+    }
+    [broken] = server._areas_brief(
+        [{"key": "trend", "kind": "metric", "chart": None, "problem": "지표를 볼 수 없습니다"}]
+    )
+    assert "read_with" not in broken and broken["problem"] == "지표를 볼 수 없습니다"
+
+
 def test_게시판은_목록과_글_하나를_읽는다() -> None:
     ctx = _ctx("Bearer t")
     seen = _route(
@@ -2762,6 +2788,79 @@ def test_저장한_분석은_그_인자로_다시_돌리고_준_인자를_위에
     assert sent["workspace_slug"] == "qa" and sent["recipe"] == "changes"
     assert "error" in asyncio.run(
         server.metric_analysis_save(ctx, "svc", "x", "changes", options={"nope": 1})
+    )
+
+
+def test_남긴_결과를_읽고_저장한_분석에서_경보를_건다() -> None:
+    """ADR 0119 — 남긴 결과는 그때 센 답 그대로 읽고(지금 값이 아니라고 붙인다), 저장한 분석의
+    인자 그대로 경보를 건다(경보만의 인자만 더한다)."""
+    ctx = _ctx("Bearer t")
+    saved = {
+        "id": "s1",
+        "name": "팀 관리도",
+        "recipe": "control",
+        "params": {"window": "6", "d.base_model": "A60"},
+    }
+    kept = {
+        "id": "k1",
+        "created_at": "2026-11-20T01:00:00Z",
+        "created_by_label": "품질 김",
+        "mine": False,
+        "note": "11월 대책 회의",
+        "recipe": "control",
+        "params": {"window": "6"},
+    }
+    seen = _route(
+        {
+            ("GET", "/api/metrics/svc/saved-analyses/s1/results"): {
+                "items": [kept],
+                "hidden": 1,
+                "limit": 100,
+            },
+            ("GET", "/api/metrics/svc/saved-analyses/s1/results/k1"): {
+                **kept,
+                "result": {"charts": [1, 2]},
+            },
+            ("GET", "/api/metrics/svc/saved-analyses/s1/results/k2"): {
+                **kept,
+                "id": "k2",
+                "result": {"rows": "x" * 70_000},
+            },
+            ("GET", "/api/metrics/svc/saved-analyses/s1"): saved,
+            ("GET", "/api/metrics/svc/analysis/control"): {"charts": []},
+            ("POST", "/api/metrics/svc/alerts"): {"id": "a1"},
+        }
+    )
+    assert "saved=" in asyncio.run(server.metric_analyze(ctx, "svc", kept="list"))["error"]
+    listed = asyncio.run(server.metric_analyze(ctx, "svc", saved="s1", kept="list"))
+    assert listed["hidden"] == 1
+    (one,) = listed["kept"]
+    assert one["note"] == "11월 대책 회의" and one["created_by"] == "품질 김"
+    got = asyncio.run(server.metric_analyze(ctx, "svc", saved="s1", kept="k1"))
+    assert got["result"] == {"charts": [1, 2]} and "지금 값이 아니다" in got["note"]
+    big = asyncio.run(server.metric_analyze(ctx, "svc", saved="s1", kept="k2"))
+    assert "result" not in big and "남긴 결과 보기" in big["note"]
+
+    preview = asyncio.run(
+        server.metric_alert_save(ctx, "svc", saved="s1", params={"recent": 2})
+    )
+    assert preview["applied"] is False and preview["now"] == {"charts": []}
+    query = seen[-1].url.params
+    assert query["window"] == "6" and query["d.base_model"] == "A60" and query["recent"] == "2"
+    asyncio.run(
+        server.metric_alert_save(ctx, "svc", saved="s1", params={"recent": 2}, apply=True)
+    )
+    sent = json.loads(seen[-1].content)
+    assert sent == {
+        "name": "팀 관리도",
+        "recipe": "control",
+        "params": {"recent": "2"},
+        "saved_id": "s1",
+    }
+    wrong = asyncio.run(server.metric_alert_save(ctx, "svc", saved="s1", recipe="sprt"))
+    assert "control" in wrong["error"]
+    assert "error" in asyncio.run(
+        server.metric_alert_save(ctx, "svc", alert_id="a1", saved="s1")
     )
 
 

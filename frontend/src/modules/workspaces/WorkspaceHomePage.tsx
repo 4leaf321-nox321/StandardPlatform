@@ -26,6 +26,7 @@ import { Plus } from 'lucide-react'
 import { InsightList } from '@/modules/insights/InsightList'
 import { insightsApi } from '@/modules/insights/api'
 import { MetricHomeWidget } from '@/modules/metrics/MetricHomeWidget'
+import { SavedAnalysisHomeWidget } from '@/modules/metrics/SavedAnalysisHomeWidget'
 import { HomeWidget } from '@/modules/objects/HomeWidget'
 import { AddWidgetDialog } from '@/modules/workspaces/AddWidgetDialog'
 import { objectApi, viewApi } from '@/modules/objects/api'
@@ -190,8 +191,16 @@ function WorkspaceHome() {
           </div>
           <div className="grid gap-4 lg:grid-cols-2">
             {shown.map((one) =>
-              // **뷰와 지표가 한 줄**이다 — 자리는 서버가 함께 매긴다.
-              one.metric ? (
+              // **뷰 · 지표 · 저장한 분석이 한 줄**이다 — 자리는 서버가 함께 매긴다.
+              one.analysis ? (
+                <SavedAnalysisHomeWidget
+                  key={`analysis:${one.analysis.id}`}
+                  widget={{ ...one, analysis: one.analysis }}
+                  showWorkspace={everywhere}
+                  {...place(one)}
+                  onChanged={() => widgets.reload()}
+                />
+              ) : one.metric ? (
                 <MetricHomeWidget
                   key={`metric:${one.metric.id}`}
                   widget={{ ...one, metric: one.metric }}

@@ -49,7 +49,7 @@ from app.modules.datasources.schemas import (
 from app.modules.jobs import services as job_services
 from app.modules.jobs.models import Job
 from app.modules.notifications import services as notifications
-from app.modules.objects import aliases, bulk
+from app.modules.objects import aliases, bulk, misses
 from app.modules.objects import edges as edge_rule
 from app.modules.objects.models import ObjectAlias, ObjectInstance, ObjectRelation
 from app.modules.objects.schemas import ImportRowOut
@@ -886,6 +886,37 @@ def _waits_after(
                 )
             )
     return out
+
+
+def _note_unfound(
+    db: Session, source: DataSource, defs: list[PropertyDef], entries: list[dict[str, Any]]
+) -> None:
+    """**끝내 못 찾은 참조의 코드를 별칭 후보로**(ADR 0119) — `REF_WAIT_LIMIT` 번 연속 못 찾은
+    것(참조 오류)만 센다. 갓 기다리기 시작한 것은 다음 차례에 상대가 올 수 있다(다른 소스가
+    넣는다). 코드마다 **지금 기다리는 줄 수로 덮어** 5분마다 도는 소스도 수가 불지 않고, 풀린
+    코드는 이 소스의 원천에서 빠진다.
+
+    별칭을 붙이면 다음 차례의 참조 대기 풀이(`_fill_refs`)가 그 별칭으로 찾아 비운 칸을
+    채운다. **실패해도 동기화는 그대로 간다**(세이브포인트) — 후보를 쌓는 일 때문에 받기가
+    멈추면 그것이 고치려던 일보다 큰 고장이다."""
+    late = [one for one in entries if int(one.get("waits") or 0) >= REF_WAIT_LIMIT]
+    by_row: dict[str, list[tuple[str, Any]]] = {}
+    for one in late:
+        by_row.setdefault(compare_key(str(one.get("external") or "")), []).append(
+            (str(one.get("field") or ""), one.get("value"))
+        )
+    codes = misses.unfound_codes(defs, by_row.values())
+    try:
+        with db.begin_nested():
+            misses.remember_sources(
+                db, misses.datasource_origin(source.slug), codes, settle="drop"
+            )
+    except Exception:
+        log.warning(
+            "못 찾은 참조 코드를 별칭 후보로 남기지 못했습니다(%s) — 동기화와는 무관합니다",
+            source.slug,
+            exc_info=True,
+        )
 
 
 def _deferred_count(plans: list[bulk.Plan]) -> int:
@@ -1781,6 +1812,7 @@ def _sync_body(
     ref_late = bool(ref_counts.get("refs_error"))
     if together_tx is not None:
         together_tx.commit()
+    _note_unfound(db, source, defs, entries)
 
     # 이번에 온 것 — 바깥 식별자로도, 객체로도(합친 객체는 식별자 하나만 와도 온 것이다).
     seen_norms = {compare_key(one.external_id) for one in mapped if not one.error}

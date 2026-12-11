@@ -86,8 +86,50 @@ class SavedAnalysisOut(BaseModel):
     problem: str | None
     """지금 지표 정의로 이 인자가 안 맞으면 그 까닭 — 기준이 사라졌거나 그 분석이 이제 안
     된다."""
+    on_home: bool = False
+    """그 부서 홈에 올라가 있나(ADR 0119) — 부서와 함께 쓰는 것만 오른다."""
+    can_pin: bool = False
+    """홈에 올리거나 내릴 수 있나 — 부서와 함께 쓰는 것이고 그 부서의 관리자일 때."""
+    kept: int = 0
+    """남긴 결과 수(ADR 0119) — 여는지는 열 때 본다(남긴 사람이 보던 범위)."""
+    alerts: int = 0
+    """이 분석에서 만든 **내** 경보 수(ADR 0119)."""
     created_at: datetime
     updated_at: datetime
+
+
+class KeptResultIn(BaseModel):
+    note: str = Field(
+        default="", max_length=1_000, description="무엇에 쓴 답인가 — 「11월 대책 회의」 처럼"
+    )
+
+
+class KeptResultOut(BaseModel):
+    """남긴 결과 하나(ADR 0119) — 그때 그 사람의 눈으로 센 답 그대로. 목록에서는 `result` 가
+    비고, 하나를 열면 분석 경로의 응답 그대로 실린다."""
+
+    id: uuid.UUID
+    saved_id: uuid.UUID
+    note: str
+    recipe: str
+    recipe_label: str
+    params: dict[str, str]
+    created_by_label: str
+    mine: bool
+    can_delete: bool
+    created_at: datetime
+    result: dict[str, Any] | None = None
+
+
+class KeptResultsOut(BaseModel):
+    items: list[KeptResultOut]
+    hidden: int = 0
+    """남긴 사람이 보던 부서를 내가 다 못 봐서 못 여는 결과 수."""
+    limit: int
+
+
+class SavedHomeIn(BaseModel):
+    position: int | None = Field(default=None, ge=0, description="홈의 몇 번째에(0부터)")
 
 
 class AnalysisAvailOut(BaseModel):
@@ -520,6 +562,11 @@ class AlertIn(BaseModel):
         description="분석 경로의 쿼리 그대로 — 거르기는 `d.<기준>`, 경보만의 것은 `recent` · "
         "`launched_within` · `notify_not_worse`",
     )
+    saved_id: uuid.UUID | None = Field(
+        default=None,
+        description="저장한 분석에서 만든다(ADR 0119) — 그 분석의 인자를 그대로 쓰고 "
+        "`params` 로는 경보만의 것만 더한다. `recipe` 는 그 분석과 같아야 한다",
+    )
 
 
 class AlertPatch(BaseModel):
@@ -563,6 +610,9 @@ class AlertOut(BaseModel):
     created_at: datetime
     link: str
     """분석 탭을 이 인자로 연다 — 알림의 링크와 같다."""
+    saved_id: uuid.UUID | None = None
+    """저장한 분석에서 만들었으면 그 분석(ADR 0119) — 그 분석을 지우면 비워진다(경보는
+    돈다)."""
 
 
 class AlertSavedOut(AlertOut):

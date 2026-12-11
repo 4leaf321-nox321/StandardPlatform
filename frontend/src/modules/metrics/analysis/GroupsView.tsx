@@ -8,7 +8,6 @@
 
 import { useState } from 'react'
 
-import { metricsApi } from '@/modules/metrics/api'
 import type { AnalysisViewProps } from '@/modules/metrics/analysis/SprtView'
 import {
   AnalysisMeta,
@@ -16,6 +15,7 @@ import {
   DrillLink,
   interval,
   percent,
+  useAnalysisFetch,
 } from '@/modules/metrics/analysis/common'
 import type { GroupsResult } from '@/modules/metrics/analysis/types'
 import { shownNumber } from '@/modules/metrics/metricDrill'
@@ -45,6 +45,8 @@ const AUTO = '__auto__'
 const PLOT_ROWS = 40
 
 export function GroupsView({ metric, read, initial = {} }: AnalysisViewProps) {
+  // 남긴 결과(ADR 0119)를 열면 서버에 묻지 않고 그것을 그린다.
+  const analysis = useAnalysisFetch()
   // 집단마다 대수를 알아야 견준다 — 분모 짝(on)의 기준만.
   const paired = metric.spec.denominator?.on ?? []
   // 조건 비율은 집단마다 분모(그 집단의 전체 건수)를 스스로 든다 — 어느 기준으로도 견준다.
@@ -62,7 +64,7 @@ export function GroupsView({ metric, read, initial = {} }: AnalysisViewProps) {
   const result = useResource<GroupsResult | null>(
     () =>
       dim
-        ? metricsApi.analysis<GroupsResult>(metric.slug, 'groups', asked, { ...read, filters })
+        ? analysis<GroupsResult>(metric.slug, 'groups', asked, { ...read, filters })
         : Promise.resolve(null),
     [metric.slug, key],
   )

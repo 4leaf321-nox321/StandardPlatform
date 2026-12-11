@@ -8,9 +8,8 @@
 
 import { useState } from 'react'
 
-import { metricsApi } from '@/modules/metrics/api'
 import type { AnalysisViewProps } from '@/modules/metrics/analysis/SprtView'
-import { AnalysisMeta, CaveatList, Stat } from '@/modules/metrics/analysis/common'
+import { AnalysisMeta, CaveatList, Stat, useAnalysisFetch } from '@/modules/metrics/analysis/common'
 import type { ForecastResult, ForecastTotal } from '@/modules/metrics/analysis/types'
 import { shownNumber } from '@/modules/metrics/metricDrill'
 import { LazyPlot } from '@/shared/charts/LazyPlot'
@@ -20,6 +19,8 @@ import { Label } from '@/shared/components/ui/label'
 import { useResource } from '@/shared/hooks/useResource'
 
 export function ForecastView({ metric, read, initial = {} }: AnalysisViewProps) {
+  // 남긴 결과(ADR 0119)를 열면 서버에 묻지 않고 그것을 그린다.
+  const analysis = useAnalysisFetch()
   const [horizon, setHorizon] = useState(initial.horizon ?? '12')
   const [warranty, setWarranty] = useState(initial.warranty ?? '')
   const [cost, setCost] = useState(initial.cost ?? '')
@@ -30,7 +31,7 @@ export function ForecastView({ metric, read, initial = {} }: AnalysisViewProps) 
   }
   const key = JSON.stringify([asked, read])
   const result = useResource<ForecastResult>(
-    () => metricsApi.analysis<ForecastResult>(metric.slug, 'forecast', asked, read),
+    () => analysis<ForecastResult>(metric.slug, 'forecast', asked, read),
     [metric.slug, key],
   )
   const data = result.data

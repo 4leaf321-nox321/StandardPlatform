@@ -15,6 +15,7 @@ import { Loader2 } from 'lucide-react'
 
 import { aliasCandidateApi } from '@/modules/objects/api'
 import type { AliasAttachPlan, AliasCandidate } from '@/modules/objects/api'
+import { candidateSummary, searchedVias } from '@/modules/objects/aliasCandidateText'
 import { searchApi } from '@/modules/search/api'
 import type { SearchHit } from '@/modules/search/api'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
@@ -30,12 +31,6 @@ import {
 import { Input } from '@/shared/components/ui/input'
 import { useResource } from '@/shared/hooks/useResource'
 import { shownDateTime } from '@/shared/lib/datetime'
-
-const VIAS: Record<string, string> = {
-  resolve: '이름 풀이',
-  search: '통합 검색',
-  list: '목록 검색',
-}
 
 interface AliasCandidatesDialogProps {
   onClose: () => void
@@ -133,8 +128,7 @@ export function AliasCandidatesDialog({ onClose, onDone }: AliasCandidatesDialog
                   <span className="min-w-0">
                     <span className="font-medium">{one.text}</span>
                     <span className="text-muted-foreground ml-2 text-xs">
-                      {one.scope_label} · {one.hits}번 · {one.people}명 ·{' '}
-                      {one.vias.map((via) => VIAS[via] ?? via).join(' · ')}
+                      {[candidateSummary(one), searchedVias(one)].filter(Boolean).join(' · ')}
                     </span>
                   </span>
                   <Button

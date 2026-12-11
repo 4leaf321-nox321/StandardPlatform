@@ -54,6 +54,19 @@ def test_로컬처럼_보이지_않는_자리는_경고하지_않는다() -> Non
     assert found is not None and found[0] == 2, found
 
 
+def test_지금_그리는_줄은_올릴_그림으로_보지_않는다() -> None:
+    """지표 그림(ADR 0118) · 뷰 · 저장한 분석(ADR 0119)은 열 때 플랫폼이 그린다 — 그림 꼴로
+    읽혀도 로컬 파일로 찾지 않는다."""
+    for line in (
+        "![월 인입](metric:cases)",
+        "![미결](view:claim/0b6f7c1e-1111-4222-8333-944455556666)",
+        "![효과](analysis:cases/0b6f7c1e-1111-4222-8333-944455556666)",
+    ):
+        hit = docpush.IMAGE.search(line)
+        assert hit is not None and hit.group("target").startswith(docpush.REMOTE), line
+        assert docpush._leftover(line) is None, line
+
+
 def _archive(name: str, data: bytes) -> tuple[zipfile.ZipFile, photos._Entry]:
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:

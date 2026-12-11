@@ -16,6 +16,7 @@ import {
   DrillLink,
   Stat,
   percent,
+  useAnalysisFetch,
 } from '@/modules/metrics/analysis/common'
 import type { CoverageResult } from '@/modules/metrics/analysis/types'
 import { shownNumber } from '@/modules/metrics/metricDrill'
@@ -44,6 +45,8 @@ const SLOTS = 4
 const AXIS_KINDS = ['object_ref', 'related']
 
 export function CoverageView({ metric, read, initial = {} }: AnalysisViewProps) {
+  // 남긴 결과(ADR 0119)를 열면 서버에 묻지 않고 그것을 그린다.
+  const analysis = useAnalysisFetch()
   const choices = metric.dims.filter((one) => AXIS_KINDS.includes(one.kind))
   const given = (initial.levels ?? '').split(',').filter(Boolean)
   const [levels, setLevels] = useState<string[]>(
@@ -58,7 +61,7 @@ export function CoverageView({ metric, read, initial = {} }: AnalysisViewProps) 
   const result = useResource<CoverageResult | null>(
     () =>
       chosen.length >= 2
-        ? metricsApi.analysis<CoverageResult>(metric.slug, 'coverage', asked, read)
+        ? analysis<CoverageResult>(metric.slug, 'coverage', asked, read)
         : Promise.resolve(null),
     [metric.slug, key],
   )

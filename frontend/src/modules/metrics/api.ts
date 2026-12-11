@@ -165,8 +165,39 @@ export interface SavedAnalysis {
   link_missing: string[]
   /** 지금 지표 정의로 이 인자가 안 맞으면 그 까닭. */
   problem: string | null
+  /** 그 부서 홈에 올라가 있나(ADR 0119). */
+  on_home?: boolean
+  /** 홈에 올리고 내릴 수 있나 — 부서와 함께 쓰는 것이고 그 부서의 관리자일 때. */
+  can_pin?: boolean
+  /** 남긴 결과 수(ADR 0119). */
+  kept?: number
+  /** 이 분석에서 만든 내 경보 수(ADR 0119). */
+  alerts?: number
   created_at: string
   updated_at: string
+}
+
+/** 남긴 결과 — 저장한 분석을 그때 센 답 그대로(ADR 0119). 목록에서는 `result` 가 null. */
+export interface KeptResult {
+  id: string
+  saved_id: string
+  note: string
+  recipe: string
+  recipe_label: string
+  params: Record<string, string>
+  created_by_label: string
+  mine: boolean
+  can_delete: boolean
+  created_at: string
+  /** 분석 경로의 응답 그대로 — 같은 보기로 다시 그린다. */
+  result: unknown | null
+}
+
+export interface KeptResults {
+  items: KeptResult[]
+  /** 남긴 사람이 보던 부서를 내가 다 못 봐서 못 여는 결과 수. */
+  hidden: number
+  limit: number
 }
 
 export interface MetricWrite {
@@ -542,6 +573,8 @@ export interface MetricAlert {
   created_at: string
   /** 분석 탭을 이 인자로 연다. */
   link: string
+  /** 저장한 분석에서 만들었으면 그 분석(ADR 0119). */
+  saved_id?: string | null
 }
 
 export interface AlertFinding {
@@ -650,7 +683,13 @@ export const metricsApi = {
   /** 한 번 돌려 지금 있는 것을 「처음부터 있던 것」 으로 적는다 — 알리지 않는다. */
   createAlert: (
     slug: string,
-    body: { name: string; recipe: AlertRecipe; params: Record<string, string> },
+    body: {
+      name: string
+      recipe: AlertRecipe
+      params: Record<string, string>
+      /** 저장한 분석에서 만든다(ADR 0119) — 그 인자에 경보만의 것만 더한다. */
+      saved_id?: string
+    },
   ) => api.post<AlertSaved>(`/metrics/${slug}/alerts`, body),
   updateAlert: (slug: string, id: string, body: { name?: string; is_active?: boolean }) =>
     api.patch<MetricAlert>(`/metrics/${slug}/alerts/${id}`, body),
@@ -675,4 +714,25 @@ export const metricsApi = {
   ) => api.post<SavedAnalysis>(`/metrics/${slug}/saved-analyses`, body),
   removeSavedAnalysis: (slug: string, id: string) =>
     api.delete<void>(`/metrics/${slug}/saved-analyses/${id}`),
+  /** 저장한 분석 하나 — 문서 속 분석 줄(ADR 0119)이 읽는다. 못 보면 404. */
+  savedAnalysis: (slug: string, id: string) =>
+    api.get<SavedAnalysis>(`/metrics/${slug}/saved-analyses/${id}`),
+  /** 남긴 결과(ADR 0119) — 새것부터, 본문 없이. */
+  keptResults: (slug: string, id: string) =>
+    api.get<KeptResults>(`/metrics/${slug}/saved-analyses/${id}/results`),
+  keptResult: (slug: string, id: string, resultId: string) =>
+    api.get<KeptResult>(`/metrics/${slug}/saved-analyses/${id}/results/${resultId}`),
+  /** 지금 세어 남긴다 — 서버가 센다(내 범위로). */
+  keepResult: (slug: string, id: string, note: string) =>
+    api.post<KeptResult>(`/metrics/${slug}/saved-analyses/${id}/results`, { note }),
+  removeKeptResult: (slug: string, id: string, resultId: string) =>
+    api.delete<void>(`/metrics/${slug}/saved-analyses/${id}/results/${resultId}`),
+  /** 함께 쓰는 부서의 홈에 올린다 · 내린다(ADR 0119) — 그 부서의 관리자만. */
+  pinSavedAnalysis: (slug: string, id: string, position?: number) =>
+    api.put<SavedAnalysis>(
+      `/metrics/${slug}/saved-analyses/${id}/home`,
+      position === undefined ? {} : { position },
+    ),
+  unpinSavedAnalysis: (slug: string, id: string) =>
+    api.delete<void>(`/metrics/${slug}/saved-analyses/${id}/home`),
 }

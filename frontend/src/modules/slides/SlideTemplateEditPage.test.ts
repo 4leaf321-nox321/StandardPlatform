@@ -5,7 +5,9 @@
 
 import { describe, expect, it } from 'vitest'
 
+import type { Metric } from '@/modules/metrics/api'
 import { blankArea } from '@/modules/slides/api'
+import { subjectDefault } from '@/modules/slides/MetricAreaSource'
 import { withArea } from '@/modules/slides/SlideTemplateEditPage'
 
 const asis = blankArea('asis', 0, 0)
@@ -26,5 +28,31 @@ describe('영역 키 바꾸기', () => {
     const areas = withArea([asis, tobe, risks, typing], 3, { ...typing, key: 'asis2' })
     expect(areas[1].pair_of).toBe('asis')
     expect(areas[2].follow_area).toBe('asis')
+  })
+})
+
+describe('지표 그림 영역', () => {
+  const dim = (name: string, target: string | null) => ({
+    name,
+    address: `properties.${name}`,
+    label: name,
+    kind: target ? 'object_ref' : 'text',
+    multi: false,
+    grain: null,
+    target,
+  })
+  const metric = (slug: string, dims: ReturnType<typeof dim>[]) =>
+    ({ slug, label: slug, dims }) as unknown as Metric
+
+  it('주제 타입을 가리키는 기준이 하나뿐이면 그것을 미리 고르고, 여럿 · 없으면 비운다', () => {
+    const metrics = [
+      metric('one', [dim('model', 'sku'), dim('symptom', null)]),
+      metric('two', [dim('model', 'sku'), dim('replaced', 'sku')]),
+      metric('none', [dim('factory', null)]),
+    ]
+    expect(subjectDefault(metrics, 'one', 'sku')).toBe('model')
+    expect(subjectDefault(metrics, 'two', 'sku')).toBeNull()
+    expect(subjectDefault(metrics, 'none', 'sku')).toBeNull()
+    expect(subjectDefault(metrics, 'one', '')).toBeNull()
   })
 })

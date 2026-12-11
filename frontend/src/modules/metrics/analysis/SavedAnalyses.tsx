@@ -5,20 +5,34 @@
  * 물음에 회의마다 다른 인자로 답하게 된다. **결과는 저장하지 않는다** — 열면 분석 탭이 그 인자로
  * 지금 셀에서 다시 센다(보는 사람의 부서로). 저장하는 인자는 지금 결과의 화면 주소에서 읽는다 —
  * 서버가 화면이 다시 여는 이름으로만 지은 것이라, 저장한 것을 열면 지금 본 화면이 그대로 선다.
+ *
+ * 줄마다의 메뉴(ADR 0119) — 그때의 답이 필요하면 「결과 남기기」, 부서가 늘 보는 것이면 「홈
+ * 게시」, 순차 검정 · 관리도 · 변화점이면 그 인자 그대로 「경보 저장」, 보고 문서에 지금 값으로
+ * 넣으려면 「문서용 표시 복사」.
  */
 
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
-import { BookmarkPlus, Trash2, TriangleAlert } from 'lucide-react'
+import { BookmarkPlus, MoreHorizontal, TriangleAlert } from 'lucide-react'
 
-import type { Metric, SavedAnalysis } from '@/modules/metrics/api'
+import type { AlertRecipe, Metric, SavedAnalysis } from '@/modules/metrics/api'
 import { metricsApi } from '@/modules/metrics/api'
+import { AlertSave } from '@/modules/metrics/analysis/AlertSave'
+import { KeepResultDialog, KeptResultsDialog } from '@/modules/metrics/analysis/KeptResults'
+import { CopiedMarker, embedMarker, useMarkerCopy } from '@/modules/objects/DocEmbeds'
 import { OwnerWorkspacePicker } from '@/modules/workspaces/OwnerWorkspacePicker'
 import { useAuth } from '@/shared/auth/AuthContext'
 import { defaultOwnerWorkspace, isAnyManager } from '@/shared/auth/roles'
 import { ConfirmDialog } from '@/shared/components/ConfirmDialog'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { Button } from '@/shared/components/ui/button'
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from '@/shared/components/ui/dropdown-menu'
 import {
   Dialog,
   DialogContent,
@@ -47,6 +61,18 @@ export function analysisOf(
   return { recipe, params }
 }
 
+/** 경보를 걸 수 있는 분석(ADR 0016) — 「새로 나온 것」 의 뜻이 서는 셋. */
+const ALERT_RECIPES: readonly string[] = ['sprt', 'control', 'changes']
+
+/** 줄 아래의 작은 표시 — 홈 · 남긴 결과 · 내 경보. */
+export function savedBadges(row: SavedAnalysis): string[] {
+  const out: string[] = []
+  if (row.on_home) out.push('홈 게시')
+  if (row.kept) out.push(`남긴 결과 ${row.kept}`)
+  if (row.alerts) out.push(`내 경보 ${row.alerts}`)
+  return out
+}
+
 export interface SavedAnalysesProps {
   metric: Metric
   /** 지금 보는 분석 — 이름과, 그 결과가 알린 화면 주소(아직 결과가 없으면 null). */
@@ -57,6 +83,11 @@ export function SavedAnalyses({ metric, current }: SavedAnalysesProps) {
   const listed = useResource(() => metricsApi.savedAnalyses(metric.slug), [metric.slug])
   const [saving, setSaving] = useState(false)
   const [removing, setRemoving] = useState<SavedAnalysis | null>(null)
+  const [keeping, setKeeping] = useState<SavedAnalysis | null>(null)
+  const [viewing, setViewing] = useState<SavedAnalysis | null>(null)
+  const [alerting, setAlerting] = useState<SavedAnalysis | null>(null)
+  const [error, setError] = useState<Error | null>(null)
+  const marker = useMarkerCopy()
   const found = analysisOf(current?.link)
   // 다른 분석의 결과가 남긴 주소로는 저장하지 않는다 — 고르개를 옮긴 직후 한순간.
   const savable = found !== null && found.recipe === current?.recipe
@@ -77,7 +108,15 @@ export function SavedAnalyses({ metric, current }: SavedAnalysesProps) {
           분석 저장
         </Button>
       </div>
-      <ErrorNotice error={listed.error} />
+      <ErrorNotice error={listed.error ?? error} />
+      {marker.shown && (
+        <CopiedMarker
+          marker={marker.shown.marker}
+          copied={marker.shown.copied}
+          kind="analysis"
+          personal={marker.shown.personal}
+        />
+      )}
       {rows.length === 0 ? (
         <p className="text-muted-foreground text-xs">
           아직 없습니다. 분석 인자를 고른 뒤 「분석 저장」 을 클릭하면 다음에 같은 인자로 다시
@@ -99,17 +138,84 @@ export function SavedAnalyses({ metric, current }: SavedAnalysesProps) {
                   .filter(Boolean)
                   .join(' · ')}
               </span>
-              {row.can_edit && (
-                <Button
-                  size="icon"
-                  variant="ghost"
-                  className="size-5"
-                  aria-label={`「${row.name}」 삭제`}
-                  onClick={() => setRemoving(row)}
-                >
-                  <Trash2 className="size-3.5" aria-hidden />
-                </Button>
+              {savedBadges(row).length > 0 && (
+                <span className="text-xs leading-5 text-sky-700 dark:text-sky-400">
+                  {savedBadges(row).join(' · ')}
+                </span>
               )}
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button
+                    size="icon"
+                    variant="ghost"
+                    className="size-5"
+                    aria-label={`「${row.name}」 메뉴`}
+                  >
+                    <MoreHorizontal className="size-3.5" aria-hidden />
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start">
+                  <DropdownMenuItem
+                    disabled={row.problem !== null}
+                    onSelect={() => setKeeping(row)}
+                  >
+                    결과 남기기
+                  </DropdownMenuItem>
+                  <DropdownMenuItem disabled={!row.kept} onSelect={() => setViewing(row)}>
+                    남긴 결과 보기{row.kept ? ` (${row.kept})` : ''}
+                  </DropdownMenuItem>
+                  <DropdownMenuItem
+                    onSelect={() =>
+                      marker.copy(
+                        embedMarker('analysis', row.name, metric.slug, row.id),
+                        !row.workspace_slug,
+                      )
+                    }
+                  >
+                    문서용 표시 복사
+                  </DropdownMenuItem>
+                  {ALERT_RECIPES.includes(row.recipe) && (
+                    <DropdownMenuItem
+                      disabled={row.problem !== null}
+                      onSelect={() => setAlerting(row)}
+                    >
+                      경보 저장
+                    </DropdownMenuItem>
+                  )}
+                  {row.can_pin && (
+                    <DropdownMenuItem
+                      onSelect={() => {
+                        setError(null)
+                        const done = row.on_home
+                          ? metricsApi.unpinSavedAnalysis(metric.slug, row.id)
+                          : metricsApi.pinSavedAnalysis(metric.slug, row.id)
+                        done
+                          .then(() => listed.reload())
+                          .catch((caught: unknown) =>
+                            setError(
+                              caught instanceof Error ? caught : new Error('알 수 없는 오류'),
+                            ),
+                          )
+                      }}
+                    >
+                      {row.on_home
+                        ? `${row.workspace_label ?? '부서'} 홈 게시 해제`
+                        : `${row.workspace_label ?? '부서'} 홈 게시`}
+                    </DropdownMenuItem>
+                  )}
+                  {row.can_edit && (
+                    <>
+                      <DropdownMenuSeparator />
+                      <DropdownMenuItem
+                        className="text-destructive"
+                        onSelect={() => setRemoving(row)}
+                      >
+                        삭제
+                      </DropdownMenuItem>
+                    </>
+                  )}
+                </DropdownMenuContent>
+              </DropdownMenu>
               {row.description && (
                 <p className="text-muted-foreground w-full text-xs">{row.description}</p>
               )}
@@ -136,13 +242,44 @@ export function SavedAnalyses({ metric, current }: SavedAnalysesProps) {
           }}
         />
       )}
+      {keeping && (
+        <KeepResultDialog
+          metric={metric}
+          saved={keeping}
+          onClose={() => setKeeping(null)}
+          onKept={() => {
+            setKeeping(null)
+            listed.reload()
+          }}
+        />
+      )}
+      {viewing && (
+        <KeptResultsDialog
+          metric={metric}
+          saved={viewing}
+          onClose={() => setViewing(null)}
+          onChanged={() => listed.reload()}
+        />
+      )}
+      {alerting && (
+        <AlertSave
+          metric={metric}
+          recipe={alerting.recipe as AlertRecipe}
+          params={alerting.params}
+          saved={{ id: alerting.id, name: alerting.name }}
+          onClose={() => {
+            setAlerting(null)
+            listed.reload()
+          }}
+        />
+      )}
       <ConfirmDialog
         open={removing !== null}
         title="저장한 분석 삭제"
         description={
           removing?.workspace_label
-            ? `「${removing.name}」 을 삭제합니다 — ${removing.workspace_label} 사람 모두의 목록에서 사라집니다. 지표와 기록은 그대로입니다.`
-            : `「${removing?.name ?? ''}」 을 삭제합니다. 지표와 기록은 그대로입니다.`
+            ? `「${removing.name}」 을 삭제합니다 — ${removing.workspace_label} 사람 모두의 목록과 홈에서 사라지고, 남긴 결과도 함께 삭제됩니다. 이 분석에서 만든 경보는 그대로 돕니다.`
+            : `「${removing?.name ?? ''}」 을 삭제합니다. 남긴 결과도 함께 삭제됩니다. 이 분석에서 만든 경보는 그대로 돕니다.`
         }
         confirmLabel="삭제"
         destructive

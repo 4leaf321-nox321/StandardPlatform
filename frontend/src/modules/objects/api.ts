@@ -608,12 +608,29 @@ export interface HomeMetric {
   home_order: number
 }
 
-/** 부서 홈의 한 칸 — **저장된 뷰이거나 지표다**(`kind`). 둘은 한 줄에 선다. */
+/** 부서 홈에 올린 저장한 분석(ADR 0119) — 값은 그 인자로 보는 사람의 범위로 지금 센다. */
+export interface HomeAnalysis {
+  /** 저장한 분석의 id. */
+  id: string
+  metric_slug: string
+  metric_label: string
+  name: string
+  description: string
+  recipe: string
+  recipe_label: string
+  params: Record<string, string>
+  /** 분석 탭을 이 인자로 연다. */
+  link: string
+  home_order: number
+}
+
+/** 부서 홈의 한 칸 — **저장된 뷰 · 지표 · 저장한 분석**(`kind`). 셋은 한 줄에 선다. */
 export interface HomeWidget {
-  kind?: 'view' | 'metric'
+  kind?: 'view' | 'metric' | 'analysis'
   view?: SavedView | null
   metric?: HomeMetric | null
-  /** 뷰는 그 타입, 지표는 원천 기록 타입의 이름. */
+  analysis?: HomeAnalysis | null
+  /** 뷰는 그 타입, 지표 · 저장한 분석은 원천 기록 타입의 이름. */
   type_label: string
   icon: string
   /** 어느 부서의 것인가 — 여러 부서를 한 화면에 놓을 때 이것이 없으면 구별이 안 된다. */
@@ -1111,6 +1128,16 @@ export interface AliasSuggestion {
   scored_by: string
 }
 
+/** 이 코드를 보낸 원천 하나(ADR 0119) — 데이터 소스 · 묶음 입력. */
+export interface AliasOrigin {
+  /** `datasource:<slug>` · `bundle:<출처>` */
+  key: string
+  kind: string
+  label: string
+  /** 지금 이 코드를 가리키는 그 원천의 줄 수 — 차례마다 덮는다(쌓지 않는다). */
+  rows: number
+}
+
 export interface AliasCandidate {
   id: string
   text: string
@@ -1120,6 +1147,9 @@ export interface AliasCandidate {
   hits: number
   people: number
   vias: string[]
+  /** 원천이 보낸 코드면 지금 그것을 가리키는 줄 수의 합(ADR 0119). 사람만 찾은 말이면 0. */
+  source_rows: number
+  origins: AliasOrigin[]
   status: string
   object_id: string | null
   object_label: string | null

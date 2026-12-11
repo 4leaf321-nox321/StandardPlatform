@@ -22,6 +22,7 @@ import { Chart } from '@/shared/charts'
 import { Button } from '@/shared/components/ui/button'
 import { Input } from '@/shared/components/ui/input'
 import { useResource } from '@/shared/hooks/useResource'
+import { copyText } from '@/shared/lib/clipboard'
 import { shownDateTime } from '@/shared/lib/datetime'
 
 /** 문서 속 지표 그림이 끝에서 그리는 기간 수 — 홈 위젯과 같다. */
@@ -176,8 +177,8 @@ export function CopyFigureMarker({ marker }: { marker: string }) {
         size="sm"
         variant="outline"
         onClick={() => {
-          navigator.clipboard
-            .writeText(marker)
+          // http 로 직접 볼 때는 `navigator.clipboard` 가 없다 — 옛 방식까지 쓰는 공용 복사로.
+          copyText(marker)
             .then(() => setState('copied'))
             .catch(() => setState('manual'))
         }}

@@ -2294,6 +2294,10 @@ async def alias_candidates(
     안 들 수 있다, 없으면 `object_resolve` 로 찾는다). 별칭이 될 말이 아니면(오타 · 엉뚱한 말)
     `action="ignore"`.
 
+    **원천이 보낸 코드**도 선다(ADR 0119) — 데이터 소스 · 묶음 입력이 참조 칸에 보냈는데
+    가리키는 것을 못 찾은 값. 그 줄은 `origins`(원천마다 지금 그 코드를 가리키는 줄 수)와
+    `source_rows` 가 있고 `hits` · `people` 은 0 일 수 있다. 붙이면 다음 동기화부터 이어진다.
+
     `type_slug` 로 그 타입에서 못 찾은 것만(빈 글자 `""` 면 통합 검색에서 못 찾은 것).
     `status` 는 `pending`(기본) · `attached` · `ignored` · `all`. 부서 관리자 이상. 누가
     찾았는지는 남지 않는다 — 몇 사람인지만."""
@@ -3431,7 +3435,7 @@ async def fill_priorities(ctx: Context, type_slug: str | None = None, limit: int
 async def server_maintenance(ctx: Context) -> Any:
     """홈의 **「남은 일」** — 손이 가야 하는데 아무도 안 본 것들(승인 대기 계정 · 적용 안 한
     계획 · 실패한 작업 · 멈춘 워커 · 실패하거나 멎은 지표 · 동기화 실패 · 웹훅 실패 · 낡은
-    백업 · 데이터 품질 · 여러 번 찾았는데 못 찾은 이름 · 확장이 올린 것). 줄마다 `label` ·
+    백업 · 데이터 품질 · 못 찾은 이름 · 원천이 보낸 코드 · 확장이 올린 것). 줄마다 `label` ·
     `count` · `severity`(`warning` 이면 미루면 안 되는 것) · `link`(화면 주소). **보는 사람의
     권한대로** — 시스템 관리자에게만 보이는 줄이 있다. 「요즘 챙길 것이 뭐야」 에 먼저
     부른다."""
@@ -5014,6 +5018,7 @@ async def metric_analyze(
     filters: dict[str, str | None] | None = None,
     compact: bool = True,
     saved: str | None = None,
+    kept: str | None = None,
 ) -> Any:
     """**분석** — 세어 둔 지표의 셀 위에서 통계까지 **플랫폼이** 한다(ADR 0014). 셀을 받아
     직접 계산하지 않는다 — 같은 물음에 같은 방법 · 같은 답 · 같은 주의가 나와야 한다.
@@ -5083,6 +5088,13 @@ async def metric_analyze(
     것**이다. 그 이름으로 묻는 사람에게는 저장한 분석을 먼저 쓴다 — 인자를 새로 고르면 회의마다
     다른 답이 된다. 답에 `saved`(이름)가 붙는다.
 
+    **남긴 결과**(ADR 0119) — 사람이 회의 등에서 「결과 남기기」 로 남긴, 그때 센 답 그대로다.
+    `saved=<id>` 와 함께 `kept="list"` 면 남긴 것들(언제 · 누가 · 메모, 새것부터), `kept=<결과
+    id>` 면 그 답 하나(분석 경로의 응답 그대로 — 줄이지 않은 것). 「11월 회의 때 효과는
+    얼마였나」 는 이것으로 답하고, **지금 값이 아니라 그때(`kept.created_at`) 센 것**이라고
+    함께 말한다 — 지금 값과 견주려면 `kept` 없이 한 번 더 돌린다. 남긴 사람이 보던 부서를 네
+    사람이 다 못 보면 열리지 않는다(`hidden` 은 그 수). 남기는 것은 사람이 화면에서 한다.
+
     **옮길 때 규칙.**
     - `caveats[]` 의 `message` 를 **그대로** 전한다. `warn` 은 결과보다 먼저.
     - 수명: `status="unreachable"` 인 B수명은 **값이 없다** — 외삽으로 지어 말하지 않는다.
@@ -5113,6 +5125,12 @@ async def metric_analyze(
       `link_missing` 이 있으면 화면이 그 인자 없이 연다고 말한다."""
     picked: dict[str, Any] | None = None
     given = dict(options or {})
+    if kept:
+        if not saved:
+            return {
+                "error": "남긴 결과는 저장한 분석에 달려 있습니다 — saved=<id> 와 함께 줍니다."
+            }
+        return await _kept(ctx, slug, saved, kept)
     if saved:
         found = await _get(ctx, f"/api/metrics/{_seg(slug)}/saved-analyses/{_seg(saved)}")
         if _failed(found):
@@ -5181,6 +5199,54 @@ def _analysis_request(
     return name, name in ("sprt", "changes") and bool((options or {}).get("by")), params
 
 
+#: 남긴 결과 하나를 대화에 싣는 상한(글자) — 넘으면 머리만 싣고 화면으로 안내한다.
+KEPT_INLINE_MAX = 60_000
+
+
+def _kept_brief(row: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "id": row.get("id"),
+        "created_at": row.get("created_at"),
+        "created_by": row.get("created_by_label"),
+        "mine": row.get("mine"),
+        "note": row.get("note") or "",
+        "recipe": row.get("recipe"),
+        "params": row.get("params") or {},
+    }
+
+
+async def _kept(ctx: Context, slug: str, saved: str, kept: str) -> Any:
+    """남긴 결과 — `list` 면 목록, 아니면 그 하나(ADR 0119)."""
+    base = f"/api/metrics/{_seg(slug)}/saved-analyses/{_seg(saved)}/results"
+    if kept.strip().lower() == "list":
+        found = await _get(ctx, base)
+        if _failed(found):
+            return found
+        return {
+            "kept": [_kept_brief(one) for one in found.get("items") or []],
+            "hidden": found.get("hidden", 0),
+            "note": "그때 센 답들이다 — 하나를 보려면 kept=<id>. hidden 은 남긴 사람이 보던 "
+            "부서를 네 사람이 다 못 봐서 못 여는 수다.",
+        }
+    found = await _get(ctx, f"{base}/{_seg(kept)}")
+    if _failed(found):
+        return found
+    head = _kept_brief(found)
+    result = found.get("result")
+    size = len(json.dumps(result, ensure_ascii=False))
+    if size > KEPT_INLINE_MAX:
+        return {
+            "kept": head,
+            "note": f"남긴 결과가 커서({size:,}자) 싣지 않았다 — 사람에게 분석 탭의 저장한 "
+            "분석 메뉴 「남긴 결과 보기」 를 안내한다.",
+        }
+    return {
+        "kept": head,
+        "note": "그때(kept.created_at) 센 답 그대로다 — 지금 값이 아니다.",
+        "result": result,
+    }
+
+
 def _saved_brief(row: dict[str, Any]) -> dict[str, Any]:
     """저장한 분석 한 줄 — `metric_analyze` 의 `options` · `filters` 모양으로 갈라 싣는다."""
     stored = row.get("params") or {}
@@ -5201,6 +5267,9 @@ def _saved_brief(row: dict[str, Any]) -> dict[str, Any]:
         "workspace": row.get("workspace_slug"),
         "problem": row.get("problem"),
         "link": row.get("link"),
+        "on_home": row.get("on_home", False),
+        "kept": row.get("kept", 0),
+        "alerts": row.get("alerts", 0),
     }
 
 
@@ -5646,6 +5715,7 @@ async def metric_alert_save(
     alert_id: str | None = None,
     is_active: bool | None = None,
     apply: bool = False,
+    saved: str | None = None,
 ) -> Any:
     """**경보를 건다 · 고친다** — 저장한 분석을 지표를 다시 셀 때마다 **내 눈으로** 돌려, 처음
     보는 결론만 나에게 알린다(ADR 0016). 「A60 이 전작보다 나빠지면 알려 줘」.
@@ -5657,6 +5727,11 @@ async def metric_alert_save(
       `launched_within` · `notify_not_worse`. 미리 보기(`apply=False`)는 그 인자로 **지금
       분석을 한 번 돌려** 무엇이 보일지 보여 준다 — 저장하면 지금 있는 결론은 「처음부터 있던
       것」 으로 적고 알리지 않는다(새로 생기는 것만 알린다).
+    - **저장한 분석에서 걸기**(ADR 0119) — `saved=<id>`(`metric_list` 의 `saved_analyses[].id`,
+      순차 검정 · 관리도 · 변화점만)면 그 분석의 인자를 그대로 쓴다. `recipe` 는 비우고,
+      `params` 에는 경보만의 것(`recent` · `launched_within` · `notify_not_worse`)만 준다 —
+      다른 인자를 바꾸면 거절된다(그 분석의 경보가 아니게 된다). `name` 을 비우면 그 분석의
+      이름. 「대책 회의에서 보는 그 관리도, 신호 나면 알려 줘」.
     - **고치기** — `alert_id` 와 `name` · `is_active`(끄기 · 켜기)만. **인자는 못 바꾼다** —
       바꾸면 지난 발생이 다른 물음의 것이 된다. 새로 걸고 옛 것은
       `config_delete(kind="metric_alert")`.
@@ -5664,10 +5739,10 @@ async def metric_alert_save(
     경보는 그것을 건 사람의 것이다(알림도 그 사람에게). 지금 건 경보와 발생은
     `metric_alerts`."""
     if alert_id is not None:
-        if recipe is not None or params is not None:
+        if recipe is not None or params is not None or saved is not None:
             return {
-                "error": "경보의 인자(recipe · params)는 못 바꿉니다 — 새로 걸고 옛 경보는 "
-                "config_delete(kind='metric_alert') 로 지웁니다."
+                "error": "경보의 인자(recipe · params · saved)는 못 바꿉니다 — 새로 걸고 옛 "
+                "경보는 config_delete(kind='metric_alert') 로 지웁니다."
             }
         body = {key: value for key, value in (("name", name), ("is_active", is_active))}
         body = {key: value for key, value in body.items() if value is not None}
@@ -5679,16 +5754,39 @@ async def metric_alert_save(
             )
             return current if _failed(current) else _preview(body, current=current)
         return await _patch(ctx, f"/api/metrics/{_seg(slug)}/alerts/{_seg(alert_id)}", body)
-    if not name or not recipe:
-        return {"error": "새 경보에는 name 과 recipe(sprt · control · changes)가 필요합니다."}
-    body = {"name": name, "recipe": recipe, "params": dict(params or {})}
+    extra = {key: "" if value is None else str(value) for key, value in (params or {}).items()}
+    preview_params: dict[str, str] = dict(extra)
+    body: dict[str, Any]
+    if saved:
+        found = await _get(ctx, f"/api/metrics/{_seg(slug)}/saved-analyses/{_seg(saved)}")
+        if _failed(found):
+            return found
+        if recipe and recipe.strip().lower() != found.get("recipe"):
+            return {
+                "error": f"저장한 분석 「{found.get('name')}」 은 {found.get('recipe')} "
+                f"분석입니다 — recipe 를 비우거나 그것으로 줍니다: {recipe!r}"
+            }
+        recipe = str(found.get("recipe") or "")
+        name = name or str(found.get("name") or "")
+        stored = {key: str(value) for key, value in (found.get("params") or {}).items()}
+        if extra.get("launched_within"):
+            stored.pop("target", None)
+        preview_params = {**stored, **extra}
+        body = {"name": name, "recipe": recipe, "params": extra, "saved_id": saved}
+    else:
+        if not name or not recipe:
+            return {
+                "error": "새 경보에는 name 과 recipe(sprt · control · changes)가 필요합니다 — "
+                "저장한 분석에서 걸면 saved=<id>."
+            }
+        body = {"name": name, "recipe": recipe, "params": dict(params or {})}
     if not apply:
-        query = [
-            (key, "" if value is None else str(value)) for key, value in body["params"].items()
-        ]
+        query = list(preview_params.items())
+        # 값마다 훑기(`by`)는 경로가 따로다 — 홑 경로는 `by` 를 모른다.
+        scan = "/scan" if recipe in ("changes", "sprt") and preview_params.get("by") else ""
         now = await _get(
             ctx,
-            f"/api/metrics/{_seg(slug)}/analysis/{_seg(recipe)}",
+            f"/api/metrics/{_seg(slug)}/analysis/{_seg(recipe)}{scan}",
             params=[*query, ("compact", "true")],
         )
         return _preview(
@@ -6318,6 +6416,18 @@ def _areas_brief(rendered: list[Any]) -> list[dict[str, Any]]:
             one_area["ai_draft"] = bool(area.get("ai_draft"))
             if area.get("made"):
                 one_area["made"] = area["made"]
+        elif area.get("kind") == "metric":
+            # 지표 그림(ADR 0119) — 장표는 물음만 싣는다. 값은 그 물음으로 지표를 읽는다.
+            chart = area.get("chart")
+            if chart:
+                one_area["chart"] = chart
+                one_area["read_with"] = {
+                    "tool": "metric_query",
+                    "slug": chart.get("metric_slug"),
+                    "shape": "series",
+                    "split": chart.get("split"),
+                    "filters": chart.get("filters") or {},
+                }
         else:
             one_area["records"] = [
                 {
@@ -6447,7 +6557,8 @@ async def slide_template_save(
 
     - `key`(영문 소문자 · 숫자 · `_`) · `title`(머리글) · `row` · `col`(0 부터) · `row_span` ·
       `col_span`
-    - `kind`: `records`(기록 표) · `text`(사람이 쓰는 글 — 「종합 의견」)
+    - `kind`: `records`(기록 표) · `text`(사람이 쓰는 글 — 「종합 의견」) · `metric`(지표
+      그림 — 아래)
     - `type_slug`(기록 타입) · `fields`(보일 칸 — 속성 키 · `label` · `key`) · `ref_line`(기록
       위 한 줄에 실을 참조 칸) · `limit` · `order`(`newest` · `oldest` · `label`)
     - `fill`: `condition`(조건에 맞는 것 전부) · `pick`(장표마다 사람이 선택 — `limit` 1 이면
@@ -6458,6 +6569,11 @@ async def slide_template_save(
     - `conditions` — 고정 조건(`objects_list` 의 `conditions` 와 같은 꼴)
     - `pair_of` — 짝(AS-IS / TO-BE): 그 영역의 기록을 같은 차례로 보이고 `fields` 만 다르다
       (`type_slug` 는 비운다)
+    - `kind: metric`(지표 그림, ADR 0119) — `metric_slug` 의 추이를 열 때마다 **보는 사람의
+      범위로** 그린다. `metric_subject` 는 그 지표의 기준 중 **주제 타입을 가리키는 것**
+      (`metric_list` 의 `dims[].target` 이 주제 타입) — 장표마다 주제로 거른다, 비우면 지표
+      전체. `metric_split`(선 나누기) · `metric_filters`(`{기준: 값}` 고정 거르기 — 참조는
+      id) · `metric_periods`(끝에서 몇 기간, 기본 12). pptx 에는 PowerPoint 차트로 들어간다.
 
     `apply=False`(기본)면 **저장하지 않고** `subject_id`(주제 타입의 객체 하나)로 세워 본다 —
     영역마다 실릴 기록과 `problem`(틀린 칸 · 주소)을 사람에게 보인다. 고칠 때 빠지는 영역
@@ -6549,7 +6665,8 @@ async def slide_get(ctx: Context, slide_id: str, compact: bool = True) -> Any:
     전할 때: 기록의 값은 플랫폼이 읽은 것이라 **그대로 옮긴다** — 바꿔 말하거나 지어내지
     않는다. 글 영역(`kind=text`)은 사람이 쓴 글이고, `ai_draft` 면 AI 가 쓴 초안이다(사람이
     아직 안 고침). `problem` 이 있는 영역은 그 까닭을 말한다. `total` 이 `records` 보다
-    많으면 「외 N건」 이다.
+    많으면 「외 N건」 이다. 지표 그림 영역(`kind=metric`)은 **물음만** 싣는다 — 값은
+    `read_with` 그대로 `metric_query` 로 읽는다(네 범위로 센 지금 값 — 계산 시각과 함께).
     `compact`(기본)면 기록마다 칸 이름 → 값(`values`)과 연결 항목 줄(`line`)만, 아니면 화면이
     받는 모양 그대로. pptx 는 사람이 장표 화면의 「pptx 다운로드」 로 받는다(파일은 MCP 로 안
     넘긴다)."""

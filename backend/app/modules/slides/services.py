@@ -33,6 +33,7 @@ from app.modules.ontology.models import DETACHED_KINDS, ObjectType, PropertyDef,
 from app.modules.ontology.services import InvalidValue
 from app.modules.slides.models import Slide, SlideRef
 from app.modules.slides.schemas import (
+    AreaChartOut,
     AreaIn,
     AreaLinkOut,
     AreaOut,
@@ -86,6 +87,53 @@ def validate(db: Session, payload: TemplateIn) -> ObjectType:
     return subject_type
 
 
+def _check_metric(db: Session, area: AreaIn, subject_type: ObjectType) -> None:
+    """지표 그림 영역(ADR 0119) — 지표가 있고 지금 지어지며, 기준 이름이 그 지표에 있고, 주제로
+    거를 기준은 **주제 타입을 가리키는 참조 기준**이어야 한다(그 기준의 값이 객체 id 다)."""
+    from app.modules.metrics import compute
+    from app.modules.metrics.models import MetricDef
+
+    if not area.metric_slug:
+        raise InvalidValue(
+            code("SLIDES", 41), f"지표 그림 영역 「{area.title}」 에 지표가 없습니다."
+        )
+    if area.pair_of is not None:
+        raise InvalidValue(
+            code("SLIDES", 46),
+            f"지표 그림 영역 「{area.title}」 은 짝을 둘 수 없습니다 — 짝은 기록 영역끼리"
+            "입니다.",
+        )
+    metric = db.scalar(select(MetricDef).where(MetricDef.slug == area.metric_slug))
+    if metric is None:
+        raise NotFound(code("SLIDES", 42), f"지표를 찾을 수 없습니다: {area.metric_slug}")
+    try:
+        built = compute.built_of(db, metric)
+    except AppError as caught:
+        raise InvalidValue(
+            code("SLIDES", 43),
+            f"지표 「{metric.label}」 의 정의가 지금 안 지어집니다 — {caught.message}",
+        ) from caught
+    dims = {one.name: one for one in built.dims}
+    asked = [area.metric_subject, area.metric_split, *area.metric_filters]
+    missing = sorted({name for name in asked if name and name not in dims})
+    if missing:
+        raise InvalidValue(
+            code("SLIDES", 44),
+            f"영역 「{area.title}」: 지표 「{metric.label}」 에 없는 기준입니다: "
+            f"{', '.join(missing)} — 있는 기준: {', '.join(sorted(dims)) or '없음'}",
+        )
+    if area.metric_subject and dims[area.metric_subject].signature != (
+        "ref",
+        subject_type.slug,
+    ):
+        raise InvalidValue(
+            code("SLIDES", 45),
+            f"영역 「{area.title}」: 기준 「{area.metric_subject}」 은 주제 타입"
+            f"({subject_type.label})을 가리키지 않아 주제로 거를 수 없습니다 — 그 타입을 "
+            "가리키는 참조 기준을 고르거나 비웁니다.",
+        )
+
+
 def _check_grid(payload: TemplateIn) -> None:
     taken: dict[tuple[int, int], str] = {}
     for area in payload.areas:
@@ -110,6 +158,9 @@ def _check_area(
     db: Session, area: AreaIn, areas: dict[str, AreaIn], subject_type: ObjectType
 ) -> None:
     if area.kind == "text":
+        return
+    if area.kind == "metric":
+        _check_metric(db, area, subject_type)
         return
     if area.pair_of is not None:
         primary = _check_pair(area, areas)
@@ -295,6 +346,9 @@ def render(
             pending.remove(one)
     out: list[AreaOut] = []
     for area in parsed:
+        if area.kind == "metric":
+            out.append(_metric_area(db, user, area, subject))
+            continue
         if area.kind == "text":
             filled = content.get(area.key) or {}
             text_area = _shell(area, None, [], text=str(filled.get("text") or ""))
@@ -314,6 +368,72 @@ def render(
                 for record in drawn.records:
                     record.ties = ties.get(record.id, [])
         out.append(drawn)
+    return out
+
+
+def _metric_area(
+    db: Session, user: User, area: AreaIn, subject: ObjectInstance | None
+) -> AreaOut:
+    """지표 그림 영역 — 물음만 싣는다(값은 화면이 보는 사람의 범위로 읽는다). 주제로 거르면 그
+    기준의 값으로 주제 객체의 id 를 건다."""
+    from app.modules.metrics import access as metric_access
+    from app.modules.metrics import links as metric_links
+    from app.modules.metrics.models import MetricDef
+
+    shell = _shell(area, None, [])
+    metric = (
+        db.scalar(select(MetricDef).where(MetricDef.slug == area.metric_slug))
+        if area.metric_slug
+        else None
+    )
+    if metric is None or not metric_access.open_to(user, [metric]):
+        shell.problem = f"지표를 찾을 수 없거나 볼 수 없습니다: {area.metric_slug or '(없음)'}"
+        return shell
+    filters: dict[str, str | None] = {
+        name: (value if value != "" else None) for name, value in area.metric_filters.items()
+    }
+    if area.metric_subject:
+        if subject is None:
+            shell.problem = "주제가 없어 주제로 거를 수 없습니다."
+            return shell
+        filters[area.metric_subject] = str(subject.id)
+    values = [("split", area.metric_split)] if area.metric_split else []
+    values += [(f"d.{name}", value or "") for name, value in filters.items()]
+    link, _ = metric_links.screen_link(metric.slug, "series", values)
+    shell.chart = AreaChartOut(
+        metric_slug=metric.slug,
+        metric_label=metric.label,
+        split=area.metric_split,
+        filters=filters,
+        periods=area.metric_periods,
+        link=link,
+    )
+    return shell
+
+
+def chart_series(db: Session, user: User, areas: Iterable[AreaOut]) -> dict[str, Any]:
+    """pptx 의 지표 그림 — 영역마다 그 물음으로 **내보내는 사람의 범위로** 센 추이
+    (`SeriesOut`), 못 세면 그 까닭(글). 화면과 같은 읽기(`query.series`)다."""
+    from app.modules.metrics import compute, query
+    from app.modules.metrics import services as metric_services
+
+    out: dict[str, Any] = {}
+    for area in areas:
+        if area.chart is None:
+            continue
+        try:
+            metric = metric_services.get(db, area.chart.metric_slug, user)
+            built = compute.built_of(db, metric)
+            out[area.key] = query.series(
+                db,
+                user,
+                metric,
+                built,
+                query.Ask(filters=dict(area.chart.filters)),
+                split=area.chart.split,
+            )
+        except AppError as caught:
+            out[area.key] = caught.message
     return out
 
 

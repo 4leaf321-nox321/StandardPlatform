@@ -204,7 +204,7 @@ def collect_candidates(db: Session, user: User, flt: Filters) -> Collected:
     if flt.type_slug is not None:
         base = base.where(SearchMiss.scope == flt.type_slug)
     order = (
-        SearchMiss.hits.desc(),
+        misses.weight().desc(),
         func.jsonb_array_length(SearchMiss.askers).desc(),
         SearchMiss.last_at.desc(),
         SearchMiss.id,
@@ -214,7 +214,13 @@ def collect_candidates(db: Session, user: User, flt: Filters) -> Collected:
         # 고른 항목을 다시 읽는다 — 「전부」 의 적용이면 수만 개라 나눠 읽는다(IN 의 자리 수).
         for batch in chunks(ids):
             rows.extend(db.scalars(base.where(SearchMiss.id.in_(batch))))
-        rows.sort(key=lambda one: (-one.hits, -len(one.askers or []), str(one.id)))
+        rows.sort(
+            key=lambda one: (
+                -(one.hits + one.source_rows),
+                -len(one.askers or []),
+                str(one.id),
+            )
+        )
         total = len(rows)
     else:
         total = int(db.scalar(select(func.count()).select_from(base.subquery())) or 0)
@@ -222,6 +228,7 @@ def collect_candidates(db: Session, user: User, flt: Filters) -> Collected:
         rows = list(db.scalars(listed if flt.whole else listed.limit(CANDIDATE_CAP)))
     labels = misses._labels(db)
     axes: misses.Axes = {}
+    sources = misses.origins_of(db, rows)
     # 「이것 아닐까」 는 워커가 미리 셈해 둔 것을 읽는다(ADR 0074) — 한 번에 읽고 지금의 객체로
     # 거른다. 아직 안 셈한 줄만 그 자리에서 센다(줄마다 수십 ~ 수백 ms).
     ready = misses.stored(db, user, rows)
@@ -240,11 +247,11 @@ def collect_candidates(db: Session, user: User, flt: Filters) -> Collected:
         ):
             skipped += 1
             continue
-        found.append(
-            misses.describe(
-                db, user, miss, suggest=True, labels=labels, axes=axes, ready=ready
-            )
+        described = misses.describe(
+            db, user, miss, suggest=True, labels=labels, axes=axes, ready=ready
         )
+        described.origins = sources.get(miss.id, [])
+        found.append(described)
     cut = skipped > 0
     if flt.item_ids is None:
         hidden = misses.hidden_count(db, flt.type_slug)
@@ -309,7 +316,10 @@ def collect_candidates(db: Session, user: User, flt: Filters) -> Collected:
                 question=f"「{row.text}」 을(를) 무엇의 별칭으로 추가할까요?",
                 evidence=[
                     f"{one.scope_label}에서 {row.hits}번 · "
-                    f"{len(row.askers or [])}명이 찾았으나 못 찾음",
+                    f"{len(row.askers or [])}명이 찾았으나 못 찾음"
+                    if row.hits
+                    else "",
+                    misses.origins_line(one.origins, one.scope_label),
                     f"자리: {vias}" if vias else "",
                     f"마지막 {row.last_at:%Y-%m-%d}",
                     f"「이것 아닐까」 는 {one.suggested_at.astimezone():%m-%d %H:%M}에 "
@@ -338,7 +348,7 @@ def collect_candidates(db: Session, user: User, flt: Filters) -> Collected:
                 group=row.norm,
                 group_label=f"「{row.text}」",
                 link="/quality#alias_candidates",
-                priority=float(row.hits),
+                priority=float(row.hits + row.source_rows),
                 # 맨 위 추천이 이름 · 식별자 · 별칭으로 찾혔나, 뜻으로 찾혔나(ADR 0115).
                 origin=(
                     ("meaning" if one.suggestions[0].matched == "meaning" else "name")

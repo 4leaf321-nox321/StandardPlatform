@@ -5,10 +5,11 @@
  * 보인다」 는 숫자를 어떻게 읽을지를 바꾼다 — 화면이 고쳐 쓰거나 접어 두면 그 판단이 사라진다.
  */
 
-import { createContext, useContext, useEffect } from 'react'
+import { createContext, useContext, useEffect, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 
-import type { Drill } from '@/modules/metrics/api'
+import type { Drill, ReadOptions } from '@/modules/metrics/api'
+import { metricsApi } from '@/modules/metrics/api'
 import type { AnalysisHeader, Caveat } from '@/modules/metrics/analysis/types'
 import { dataThroughParts, drillHref, shownNumber } from '@/modules/metrics/metricDrill'
 import { shownDateTime } from '@/shared/lib/datetime'
@@ -67,6 +68,23 @@ export function CaveatList({ caveats }: { caveats: Caveat[] }) {
 export const AnalysisLinkContext = createContext<((link: string | null) => void) | null>(null)
 
 /**
+ * 남긴 결과(ADR 0119) — 이것이 있으면 보기는 서버에 묻지 않고 이 응답을 그린다. 남긴 결과를
+ * 그리는 법을 보기마다 따로 두면 남긴 것만 다르게 보이고, 보기를 고칠 때 한쪽만 고쳐진다.
+ * 인자를 고르는 칸은 남긴 결과를 여는 쪽이 끈다(`fieldset disabled`) — 바꿔도 같은 답이 선다.
+ */
+export const KeptResultContext = createContext<unknown>(undefined)
+
+/** 분석 보기가 답을 받는 길 — 보통은 서버에, 남긴 결과를 열었으면 그것을. */
+export function useAnalysisFetch(): typeof metricsApi.analysis {
+  const kept = useContext(KeptResultContext)
+  return useMemo(
+    () =>
+      kept === undefined ? metricsApi.analysis : <T,>(): Promise<T> => Promise.resolve(kept as T),
+    [kept],
+  )
+}
+
+/**
  * 방법 · 계산 시각 · 최종 반영 기간(원천 최종 반영 기간이 다르면 그것도) · 보이는 몫 · 뺀 것 — 같은
  * 물음의 답이 왜 달라졌는지 가를 줄. 미반영 구간의 경고와 원천 하나의 수집 이상은 주의
  * (`data_gap` · `source_issue`)가 이미 말하므로 여기서 다시 쓰지 않는다.
@@ -114,4 +132,29 @@ export function Stat({ label, value, hint }: { label: string; value: string; hin
       <div className="text-lg font-semibold tabular-nums">{value}</div>
     </div>
   )
+}
+
+/**
+ * 저장한 인자 → (보기의 읽기, 보기의 처음 인자). 거르기 `d.<기준>` 과 기간은 상세 화면이 보기에
+ * 건네는 읽기로, 나머지는 보기가 고르는 인자로 — 분석 탭이 주소를 여는 규칙과 같다
+ * (`MetricDetailPage` 의 `opened`).
+ */
+export function savedRead(params: Record<string, string>): {
+  read: ReadOptions
+  initial: Record<string, string>
+} {
+  const filters: Record<string, string | null> = {}
+  const initial: Record<string, string> = {}
+  for (const [key, value] of Object.entries(params)) {
+    if (key.startsWith('d.')) filters[key.slice(2)] = value === '' ? null : value
+    else initial[key] = value
+  }
+  return {
+    read: {
+      filters,
+      period_from: initial.period_from || undefined,
+      period_to: initial.period_to || undefined,
+    },
+    initial,
+  }
 }

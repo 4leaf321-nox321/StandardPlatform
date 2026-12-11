@@ -25,6 +25,18 @@ upsert 한 번으로 횟수만 올린다(동시에 여럿이 못 찾아도 한 �
 
 목록 검색 · 고르개는 치는 대로 묻는다 — 「앤시」 「앤시스」 가 차례로 못 찾으면 둘 다 남는다.
 **방금(30초 안) 한 번 남은 말이 새 말의 앞부분이면 지운다** — 치는 중의 글자였다.
+
+## 원천이 보낸 코드(ADR 0119)
+
+다른 시스템에서 받은 자료의 참조 칸(「품목코드 BT2041」)이 가리키는 것을 못 찾으면, 데이터
+소스는 그 칸만 비우고 기다리고(참조 대기, ADR 0089) 묶음 입력은 `missing_refs=blank` 면 그 칸만
+비운다. 그 코드가 플랫폼에 있는 것(「BT-2041」)의 다른 이름이면 별칭 하나로 다음 받기부터
+이어진다 — 사람이 못 찾은 말과 같은 줄에 쌓는다(`remember_sources`).
+
+다만 **횟수를 쌓지 않는다.** 5분마다 도는 동기화가 같은 코드를 차례마다 세면 하루에 288번이
+되고, 그 수는 아무것도 말하지 않는다. 원천마다 **지금 그 코드를 가리키는 줄 수**로 덮고
+(`origins`), 풀리면 그 원천을 뺀다. 원천이 보낸 코드는 사람의 문턱(세 번 · 두 사람)을 안 보고
+바로 검토함에 선다 — 오타가 아니라 시스템이 보낸 값이고, 연계의 첫 걸림이다.
 """
 
 from __future__ import annotations
@@ -35,7 +47,8 @@ import re
 import time
 import unicodedata
 import uuid
-from collections.abc import Callable
+from collections import Counter
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -53,6 +66,7 @@ from sqlalchemy import (
     or_,
     select,
     true,
+    tuple_,
     union,
     update,
 )
@@ -73,7 +87,7 @@ from app.modules.objects.models import (
 )
 from app.modules.objects.scope import find as find_scope
 from app.modules.ontology import interfaces, managed
-from app.modules.ontology.models import ObjectInterface, ObjectType
+from app.modules.ontology.models import ObjectInterface, ObjectType, PropertyDef
 from app.shared import audit, extensions
 from app.shared.batches import chunks
 from app.shared.errors import AppError, Conflict, Forbidden, NotFound, code
@@ -322,6 +336,243 @@ def remember(db: Session, scope: str, text: str, via: str, asker: str) -> bool:
     return True
 
 
+# --- 원천이 보낸 코드(ADR 0119) ------------------------------------------------------
+
+#: 원천의 갈래 — `origins` 키의 앞머리이자 `vias` 에 남는 자리.
+SOURCE_KINDS = {"datasource": "데이터 소스", "bundle": "묶음 입력"}
+#: 한 차례가 남기는 코드 수의 상한 — 많이 가리킨 것부터. 넘는 것은 그 차례에 안 남지만 이미
+#: 있던 줄을 「풀렸다」 로 빼지도 않는다.
+SOURCE_CODES_MAX = 500
+#: 원천 하나의 이름 길이 상한(`origins` 의 키).
+ORIGIN_MAX = 120
+
+VIAS.update(SOURCE_KINDS)
+
+
+def datasource_origin(slug: str) -> str:
+    """데이터 소스의 원천 이름 — `datasource:<slug>`."""
+    return f"datasource:{slug}"[:ORIGIN_MAX]
+
+
+def bundle_origin(source: str = "", system: str = "", pipeline: str = "") -> str:
+    """묶음 입력의 원천 이름 — 파이프라인 실행(`origin`)이 있으면 `시스템/파이프라인`, 허브의
+    묶음이면 `source`, 둘 다 없으면 빈 꼬리(사람 · AI 가 보낸 묶음)."""
+    name = "/".join(part for part in (system.strip(), pipeline.strip()) if part)
+    return f"bundle:{name or source.strip()}"[:ORIGIN_MAX]
+
+
+def source_skip(text: str) -> bool:
+    """원천의 코드로 안 남길 것 — 비었거나 너무 길거나 id · 비밀 같은 것. **숫자뿐인 것은
+    남긴다** — 사람이 친 말과 달리 참조 칸의 값이라 숫자 코드(「100234」)가 흔하다."""
+    if not text or len(text) > MAX_LEN:
+        return True
+    try:
+        uuid.UUID(text)
+    except ValueError:
+        pass
+    else:
+        return True
+    return _secret_like(text)
+
+
+def unfound_codes(
+    defs: Iterable[PropertyDef], rows: Iterable[Iterable[tuple[str, Any]]]
+) -> Counter[tuple[str, str]]:
+    """줄마다의 (속성 키, 칸 값) — 못 찾아 비운 참조 칸 → (가리키는 타입 · 인터페이스, 코드)
+    마다 **몇 줄이** 가리켰나. 한 줄이 같은 코드를 두 번 가리켜도 한 번이다.
+
+    여러 값 칸(`A;B`)은 나눠 센다 — 그중 찾히는 것은 남길 때 거른다(`remember_sources`)."""
+    from app.modules.objects.bulk import MULTI_SEP, NULL_MARK
+
+    targets = {
+        one.key: (one.ref_type_slug or "", bool(one.multi))
+        for one in defs
+        if one.data_type == "object_ref"
+    }
+    out: Counter[tuple[str, str]] = Counter()
+    for fields in rows:
+        seen: set[tuple[str, str]] = set()
+        for key, raw in fields:
+            found = targets.get(key)
+            if found is None or not found[0]:
+                continue
+            scope, multi = found
+            for item in raw if isinstance(raw, list) else [raw]:
+                if item is None or isinstance(item, (dict, bool)):
+                    continue
+                text = str(item)
+                for part in text.split(MULTI_SEP) if multi else [text]:
+                    word = clean(part)
+                    if word and word != NULL_MARK and not source_skip(word):
+                        seen.add((scope, word))
+        out.update(seen)
+    return out
+
+
+def remember_sources(
+    db: Session,
+    origin: str,
+    codes: Counter[tuple[str, str]],
+    *,
+    settle: str,
+) -> int:
+    """원천 하나가 **지금** 못 찾는 코드를 적는다 — (범위, 코드)마다 그 원천의 줄 수로 덮는다.
+    남긴 줄 수. **부르는 쪽이 커밋한다.**
+
+    이 원천이 전에 적었는데 이번에 안 온 코드는 `settle` 대로 —
+    `drop`: 뺀다(데이터 소스 — 참조 대기가 그 원천의 전부라, 안 온 것은 풀린 것이다),
+    `known`: 이제 찾히는 것만 뺀다(묶음 — 한 번에 일부만 보낸다).
+    사람도 안 찾았고 원천도 다 빠진 대기 줄은 지운다.
+
+    있지만 그 원천의 자격에 안 보였던 코드는 남기지 않는다(`_known`) — 별칭이 아니라 권한의
+    일이다."""
+    kind = origin.split(":", 1)[0]
+    types_of: dict[str, list[ObjectType] | None] = {}
+
+    def types_for(scope: str) -> list[ObjectType] | None:
+        if scope not in types_of:
+            types_of[scope] = scope_types(db, scope)
+        return types_of[scope]
+
+    present = {(scope, compare_key(text)[:200]) for scope, text in codes}
+    wanted: dict[tuple[str, str], tuple[str, int]] = {}
+    for (scope, text), rows in codes.most_common(SOURCE_CODES_MAX):
+        types = types_for(scope)
+        if types is None:
+            continue
+        norm = compare_key(text)[:200]
+        if _known(db, [one.id for one in types], norm, text):
+            continue
+        wanted[(scope, norm)] = (text[:200], rows)
+    now = datetime.now(UTC)
+    for batch in chunks(list(wanted)):
+        db.execute(
+            pg_insert(SearchMiss)
+            .values(
+                [
+                    {
+                        "id": uuid.uuid4(),
+                        "scope": scope,
+                        "norm": norm,
+                        "text": wanted[(scope, norm)][0],
+                        "hits": 0,
+                        "askers": [],
+                        "vias": [kind],
+                        "status": "pending",
+                        "origins": {},
+                        "source_rows": 0,
+                    }
+                    for scope, norm in batch
+                ]
+            )
+            .on_conflict_do_nothing(constraint="uq_search_misses_scope_norm")
+        )
+    written = 0
+    for batch in chunks(list(wanted)):
+        for row in db.scalars(
+            select(SearchMiss)
+            .where(tuple_(SearchMiss.scope, SearchMiss.norm).in_(batch))
+            .with_for_update()
+        ):
+            _text, rows = wanted[(row.scope, row.norm)]
+            _set_origin(row, origin, rows)
+            row.last_at = now
+            if kind not in (row.vias or []):
+                row.vias = [*(row.vias or []), kind]
+            if row.status == "attached":
+                # 붙였던 별칭이 빠졌다(있으면 위에서 「있다」 로 걸렀다) — 다시 대기로.
+                row.status = "pending"
+            written += 1
+    for row in db.scalars(
+        select(SearchMiss).where(SearchMiss.origins.has_key(origin)).with_for_update()
+    ):
+        if (row.scope, row.norm) in present:
+            continue
+        if settle == "known":
+            types = types_for(row.scope)
+            if types is not None and not _known(
+                db, [one.id for one in types], row.norm, row.text
+            ):
+                continue
+        _set_origin(row, origin, 0)
+    db.flush()
+    db.execute(
+        delete(SearchMiss).where(
+            SearchMiss.status == "pending",
+            SearchMiss.hits == 0,
+            SearchMiss.source_rows == 0,
+        )
+    )
+    return written
+
+
+def _set_origin(row: SearchMiss, origin: str, rows: int) -> None:
+    """원천 하나의 줄 수를 덮는다(0 이면 뺀다) — 새 dict 로 바꿔야 ORM 이 바뀐 것을 안다."""
+    origins = {key: int(value) for key, value in (row.origins or {}).items() if key != origin}
+    if rows > 0:
+        origins[origin] = rows
+    row.origins = origins
+    row.source_rows = sum(origins.values())
+
+
+@dataclass
+class Origin:
+    key: str
+    kind: str
+    """`datasource` · `bundle`."""
+    label: str
+    """사람이 읽는 이름 — 「데이터 소스 「MES 생산실적」」."""
+    rows: int
+
+
+def origins_of(db: Session, rows: Iterable[SearchMiss]) -> dict[uuid.UUID, list[Origin]]:
+    """줄마다 원천 — 줄 수가 많은 것부터. 데이터 소스는 지금의 이름으로(지운 소스는 slug)."""
+    from app.modules.datasources.models import DataSource
+
+    listed = [one for one in rows if one.origins]
+    slugs = {
+        key.split(":", 1)[1]
+        for one in listed
+        for key in one.origins
+        if key.startswith("datasource:")
+    }
+    names: dict[str, str] = {}
+    if slugs:
+        names = {
+            slug: name
+            for slug, name in db.execute(
+                select(DataSource.slug, DataSource.name).where(DataSource.slug.in_(slugs))
+            ).tuples()
+        }
+    out: dict[uuid.UUID, list[Origin]] = {}
+    for one in listed:
+        found: list[Origin] = []
+        for key, count in sorted(one.origins.items(), key=lambda item: -int(item[1])):
+            kind, _, name = key.partition(":")
+            if kind == "datasource":
+                label = f"데이터 소스 「{names.get(name, name)}」"
+            else:
+                label = SOURCE_KINDS.get(kind, kind) + (f" 「{name}」" if name else "")
+            found.append(Origin(key=key, kind=kind, label=label, rows=int(count)))
+        out[one.id] = found
+    return out
+
+
+def origins_line(origins: list[Origin], scope_label: str) -> str:
+    """검토함 · 알림에 싣는 한 줄 — 「데이터 소스 「MES 생산실적」 12줄이 가리켰으나 부품에서
+    못 찾음」. 원천이 없으면 빈 글자."""
+    if not origins:
+        return ""
+    shown = " · ".join(f"{one.label} {one.rows:,}줄" for one in origins[:3])
+    more = f" 외 {len(origins) - 3}곳" if len(origins) > 3 else ""
+    return f"원천이 보낸 코드 — {shown}{more}이 가리켰으나 {scope_label}에서 못 찾음"
+
+
+def weight() -> ColumnElement[int]:
+    """줄의 무게 — 사람이 찾은 횟수와 원천이 가리킨 줄 수. 검토함 · 후보 창의 차례."""
+    return SearchMiss.hits + SearchMiss.source_rows
+
+
 _last_purge = [0.0]
 
 
@@ -373,7 +624,7 @@ def purge(db: Session) -> int:
         victims = (
             select(SearchMiss.id)
             .where(SearchMiss.status == "pending")
-            .order_by(SearchMiss.hits, SearchMiss.last_at)
+            .order_by(weight(), SearchMiss.last_at)
             .limit(waiting - PENDING_MAX)
         )
         total += extensions.rows_changed(
@@ -393,7 +644,11 @@ def shown_clause() -> ColumnElement[bool]:
 
     예전에는 횟수만 봤다 — 한 사람이 오타를 고쳐 가며 세 번 친 것 · AI 가 한 대화에서 같은
     이름을 세 번 물은 것 · 1년 전에만 찾던 말이 다 서서 운영에서 몇만 건이 쌓였다(2026-11-16).
-    빠진 줄은 별칭 후보 창에 그대로 있다."""
+    빠진 줄은 별칭 후보 창에 그대로 있다.
+
+    **원천이 보낸 코드**(`source_rows` — ADR 0119)는 횟수 · 사람의 문턱을 안 본다 — 오타가
+    아니라 시스템이 보낸 값이다. 최근만 본다(데이터 소스는 차례마다 덮으니 기다리는 동안은 늘
+    최근이다)."""
     settings = get_settings()
     parts: list[ColumnElement[bool]] = [SearchMiss.hits >= REPEAT_MIN]
     people = settings.alias_candidate_min_people
@@ -405,9 +660,8 @@ def shown_clause() -> ColumnElement[bool]:
             )
         )
     days = settings.alias_candidate_recent_days
-    if days > 0:
-        parts.append(SearchMiss.last_at >= func.now() - timedelta(days=days))
-    return and_(*parts)
+    recent = SearchMiss.last_at >= func.now() - timedelta(days=days) if days > 0 else true()
+    return or_(and_(*parts, recent), and_(SearchMiss.source_rows > 0, recent))
 
 
 def hidden_count(db: Session, scope: str | None = None) -> int:
@@ -460,6 +714,8 @@ class Candidate:
     """제안을 못 낸 까닭 — 「기록 타입」 · 「객체가 많아 건너뜀」."""
     suggested_at: datetime | None = None
     """제안이 **미리 셈한 것**이면 셈한 때(ADR 0074). 비면 지금 셈했거나 셈하지 않았다."""
+    origins: list[Origin] = field(default_factory=list)
+    """이 코드를 보낸 원천(ADR 0119) — 줄 수가 많은 것부터. 사람만 찾은 말이면 비었다."""
 
 
 def require_reviewer(db: Session, user: User) -> None:
@@ -507,7 +763,7 @@ def page(
     rows = list(
         db.scalars(
             base.order_by(
-                SearchMiss.hits.desc(),
+                weight().desc(),
                 func.jsonb_array_length(SearchMiss.askers).desc(),
                 SearchMiss.last_at.desc(),
                 SearchMiss.id,
@@ -519,6 +775,7 @@ def page(
     labels = _labels(db)
     axes: Axes = {}
     ready = stored(db, user, rows) if suggest else {}
+    sources = origins_of(db, rows)
     until = time.monotonic() + PAGE_SUGGEST_SECONDS
     out: list[Candidate] = []
     for one in rows:
@@ -540,6 +797,7 @@ def page(
         )
         if late:
             found.suggest_note = LATE_NOTE
+        found.origins = sources.get(one.id, [])
         out.append(found)
     return out, total
 
@@ -966,7 +1224,7 @@ def refresh(
     order = (
         shown_clause().desc(),
         SearchMiss.suggested_at.is_(None).desc(),
-        SearchMiss.hits.desc(),
+        weight().desc(),
         func.jsonb_array_length(SearchMiss.askers).desc(),
         SearchMiss.last_at.desc(),
         SearchMiss.id,
@@ -1243,7 +1501,13 @@ def attach(db: Session, user: User, plan: AttachPlan) -> int:
         object_type,
         [
             aliases.Incoming(
-                value=plan.value, source="별칭 후보", note=f"못 찾은 말 · {miss.hits}번"
+                value=plan.value,
+                source="별칭 후보",
+                note=(
+                    f"원천이 보낸 코드 · {miss.source_rows}줄"
+                    if miss.source_rows and not miss.hits
+                    else f"못 찾은 말 · {miss.hits}번"
+                ),
             )
         ],
         mode="add",
@@ -1314,9 +1578,10 @@ def decide(
 
 
 def maintenance(db: Session, viewer: User) -> list[extensions.MaintenanceItem]:
-    """**여러 번 찾았는데 못 찾은 이름** — 부서 관리자 이상에게. 검토함과 같은 줄만 센다
-    (`shown_clause` — 세 번 이상 · 두 사람이거나 다른 날 또 · 최근) — 한 번 친 오타 · 한 번에
-    몰아 친 것까지 세면 그 수는 늘 크고, 늘 큰 수는 아무도 안 읽는다."""
+    """**여러 번 찾았는데 못 찾은 이름 · 원천이 보낸 코드** — 부서 관리자 이상에게. 검토함과
+    같은 줄만 센다(`shown_clause` — 세 번 이상 · 두 사람이거나 다른 날 또 · 최근, 원천의 코드는
+    최근만) — 한 번 친 오타 · 한 번에 몰아 친 것까지 세면 그 수는 늘 크고, 늘 큰 수는 아무도 안
+    읽는다."""
     if not is_any_manager(db, viewer):
         return []
     count = int(
@@ -1326,7 +1591,7 @@ def maintenance(db: Session, viewer: User) -> list[extensions.MaintenanceItem]:
     return [
         extensions.MaintenanceItem(
             key="alias_candidates",
-            label="여러 번 찾았는데 못 찾은 이름(별칭 후보)",
+            label="못 찾은 이름 · 원천이 보낸 코드(별칭 후보)",
             count=count,
             link="/quality#alias_candidates",
         )

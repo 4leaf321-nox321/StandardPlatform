@@ -3636,7 +3636,7 @@
           "slides"
         ],
         "summary": "Slide Pptx",
-        "description": "장표를 pptx 로 — **지금** 센 값으로(살아 있는 값). 파일은 그때의 사본이라 이름 · 바닥에\n기준\n시각을 찍는다. 영역마다 PPT 표 하나(짝 영역은 표 하나).",
+        "description": "장표를 pptx 로 — **지금** 센 값으로(살아 있는 값). 파일은 그때의 사본이라 이름 · 바닥에\n기준 시각을 찍는다. 영역마다 PPT 표 하나(짝 영역은 표 하나), 지표 그림 영역은 PowerPoint\n에서 고칠 수 있는 차트(ADR 0119).",
         "operationId": "slide_pptx_api_slides__slide_id__pptx_get",
         "parameters": [
           {
@@ -22431,6 +22431,390 @@
         ]
       }
     },
+    "/api/metrics/{slug}/saved-analyses/{saved_id}/results": {
+      "get": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "List Kept",
+        "description": "남긴 결과 — 새것부터, 결과 본문 없이. 남긴 사람이 보던 부서를 내가 다 못 보는 것은\n빼고 그 수만 `hidden` 으로.",
+        "operationId": "list_kept_api_metrics__slug__saved_analyses__saved_id__results_get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "saved_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Saved Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeptResultsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      },
+      "post": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "Keep Result",
+        "description": "지금 세어 남긴다 — **서버가 센다**(화면이 본 것을 받아 적지 않는다). 내 눈(보이는 부서)\n으로 센 답이 그대로 남고, 나만큼 보는 사람만 연다.",
+        "operationId": "keep_result_api_metrics__slug__saved_analyses__saved_id__results_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "saved_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Saved Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/KeptResultIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeptResultOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ]
+      }
+    },
+    "/api/metrics/{slug}/saved-analyses/{saved_id}/results/{result_id}": {
+      "get": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "Get Kept",
+        "description": "남긴 결과 하나 — 분석 경로의 응답 그대로(`result`).",
+        "operationId": "get_kept_api_metrics__slug__saved_analyses__saved_id__results__result_id__get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "saved_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Saved Id"
+            }
+          },
+          {
+            "name": "result_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Result Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/KeptResultOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "Delete Kept",
+        "operationId": "delete_kept_api_metrics__slug__saved_analyses__saved_id__results__result_id__delete",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "saved_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Saved Id"
+            }
+          },
+          {
+            "name": "result_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Result Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ]
+      }
+    },
+    "/api/metrics/{slug}/saved-analyses/{saved_id}/home": {
+      "put": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "Pin Saved Home",
+        "description": "함께 쓰는 부서의 홈에 올린다(이미 있으면 자리만) — 그 부서의 관리자만. 홈에서는 보는\n사람의 범위로 지금 값을 센다.",
+        "operationId": "pin_saved_home_api_metrics__slug__saved_analyses__saved_id__home_put",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "saved_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Saved Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavedHomeIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedAnalysisOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "Unpin Saved Home",
+        "operationId": "unpin_saved_home_api_metrics__slug__saved_analyses__saved_id__home_delete",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "saved_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Saved Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ]
+      }
+    },
     "/api/insights": {
       "get": {
         "tags": [
@@ -30964,6 +31348,19 @@
             "type": "object",
             "title": "Params",
             "description": "분석 경로의 쿼리 그대로 — 거르기는 `d.<기준>`, 경보만의 것은 `recent` · `launched_within` · `notify_not_worse`"
+          },
+          "saved_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved Id",
+            "description": "저장한 분석에서 만든다(ADR 0119) — 그 분석의 인자를 그대로 쓰고 `params` 로는 경보만의 것만 더한다. `recipe` 는 그 분석과 같아야 한다"
           }
         },
         "type": "object",
@@ -31057,6 +31454,18 @@
           "link": {
             "type": "string",
             "title": "Link"
+          },
+          "saved_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved Id"
           }
         },
         "type": "object",
@@ -31192,6 +31601,18 @@
           "link": {
             "type": "string",
             "title": "Link"
+          },
+          "saved_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Saved Id"
           },
           "baseline": {
             "anyOf": [
@@ -31445,6 +31866,19 @@
             "type": "array",
             "title": "Vias"
           },
+          "source_rows": {
+            "type": "integer",
+            "title": "Source Rows",
+            "default": 0
+          },
+          "origins": {
+            "items": {
+              "$ref": "#/components/schemas/AliasOriginOut"
+            },
+            "type": "array",
+            "title": "Origins",
+            "default": []
+          },
           "status": {
             "type": "string",
             "title": "Status"
@@ -31581,6 +32015,35 @@
           "offset"
         ],
         "title": "AliasCandidatePage"
+      },
+      "AliasOriginOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "rows": {
+            "type": "integer",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "kind",
+          "label",
+          "rows"
+        ],
+        "title": "AliasOriginOut",
+        "description": "이 코드를 보낸 원천 하나(ADR 0119)."
       },
       "AliasReviewOut": {
         "properties": {
@@ -31882,6 +32345,62 @@
         "type": "object",
         "title": "ApproveRequest"
       },
+      "AreaChartOut": {
+        "properties": {
+          "metric_slug": {
+            "type": "string",
+            "title": "Metric Slug"
+          },
+          "metric_label": {
+            "type": "string",
+            "title": "Metric Label"
+          },
+          "split": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Split"
+          },
+          "filters": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "Filters"
+          },
+          "periods": {
+            "type": "integer",
+            "title": "Periods"
+          },
+          "link": {
+            "type": "string",
+            "title": "Link"
+          }
+        },
+        "type": "object",
+        "required": [
+          "metric_slug",
+          "metric_label",
+          "split",
+          "filters",
+          "periods",
+          "link"
+        ],
+        "title": "AreaChartOut",
+        "description": "지표 그림 영역의 물음(ADR 0119) — 화면이 지표의 추이(`/metrics/<slug>/series`)를 이\n거르기로 **보는 사람의 범위로** 읽어 그린다. pptx 는 서버가 같은 물음으로 세어 차트로\n넣는다."
+      },
       "AreaIn": {
         "properties": {
           "key": {
@@ -31927,7 +32446,8 @@
             "type": "string",
             "enum": [
               "records",
-              "text"
+              "text",
+              "metric"
             ],
             "title": "Kind",
             "default": "records"
@@ -32048,6 +32568,57 @@
             ],
             "title": "Order",
             "default": "newest"
+          },
+          "metric_slug": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 32
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metric Slug"
+          },
+          "metric_subject": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metric Subject"
+          },
+          "metric_split": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 100
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metric Split"
+          },
+          "metric_filters": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 10,
+            "title": "Metric Filters"
+          },
+          "metric_periods": {
+            "type": "integer",
+            "maximum": 120.0,
+            "minimum": 1.0,
+            "title": "Metric Periods",
+            "default": 12
           }
         },
         "type": "object",
@@ -32277,6 +32848,16 @@
             "type": "integer",
             "title": "Limit",
             "default": 10
+          },
+          "chart": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AreaChartOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "problem": {
             "anyOf": [
@@ -45988,6 +46569,69 @@
         "title": "HistoryRunOut",
         "description": "이 기록을 남긴 **묶음 판**과 그 원천(ADR 0087)."
       },
+      "HomeAnalysisOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "metric_slug": {
+            "type": "string",
+            "title": "Metric Slug"
+          },
+          "metric_label": {
+            "type": "string",
+            "title": "Metric Label"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "recipe": {
+            "type": "string",
+            "title": "Recipe"
+          },
+          "recipe_label": {
+            "type": "string",
+            "title": "Recipe Label"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Params"
+          },
+          "link": {
+            "type": "string",
+            "title": "Link"
+          },
+          "home_order": {
+            "type": "integer",
+            "title": "Home Order"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "metric_slug",
+          "metric_label",
+          "name",
+          "description",
+          "recipe",
+          "recipe_label",
+          "params",
+          "link",
+          "home_order"
+        ],
+        "title": "HomeAnalysisOut",
+        "description": "부서 홈에 올린 저장한 분석 하나(ADR 0119) — 값은 화면이 그 인자로 분석 경로를 불러\n**보는 사람의 범위로** 지금 센다(남긴 결과가 아니다)."
+      },
       "HomeMetricOut": {
         "properties": {
           "id": {
@@ -46138,6 +46782,16 @@
               }
             ]
           },
+          "analysis": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/HomeAnalysisOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "type_label": {
             "type": "string",
             "title": "Type Label"
@@ -46163,7 +46817,7 @@
           "workspace_name"
         ],
         "title": "HomeWidgetOut",
-        "description": "부서 홈에 올라간 것 하나 — **저장된 뷰이거나 지표다**(`kind`). 홈 화면은 타입을 모르므로\n여기서 다 실어 준다. 둘은 한 줄에 선다(자리 값을 함께 매긴다)."
+        "description": "부서 홈에 올라간 것 하나 — **저장된 뷰 · 지표 · 저장한 분석**(`kind`). 홈 화면은 타입을\n모르므로 여기서 다 실어 준다. 셋은 한 줄에 선다(자리 값을 함께 매긴다)."
       },
       "HomeWorkspaceRequest": {
         "properties": {
@@ -47381,6 +48035,122 @@
           "items"
         ],
         "title": "JobStatsOut"
+      },
+      "KeptResultIn": {
+        "properties": {
+          "note": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Note",
+            "description": "무엇에 쓴 답인가 — 「11월 대책 회의」 처럼",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "KeptResultIn"
+      },
+      "KeptResultOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "saved_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Saved Id"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note"
+          },
+          "recipe": {
+            "type": "string",
+            "title": "Recipe"
+          },
+          "recipe_label": {
+            "type": "string",
+            "title": "Recipe Label"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Params"
+          },
+          "created_by_label": {
+            "type": "string",
+            "title": "Created By Label"
+          },
+          "mine": {
+            "type": "boolean",
+            "title": "Mine"
+          },
+          "can_delete": {
+            "type": "boolean",
+            "title": "Can Delete"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "saved_id",
+          "note",
+          "recipe",
+          "recipe_label",
+          "params",
+          "created_by_label",
+          "mine",
+          "can_delete",
+          "created_at"
+        ],
+        "title": "KeptResultOut",
+        "description": "남긴 결과 하나(ADR 0119) — 그때 그 사람의 눈으로 센 답 그대로. 목록에서는 `result` 가\n비고, 하나를 열면 분석 경로의 응답 그대로 실린다."
+      },
+      "KeptResultsOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/KeptResultOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "hidden": {
+            "type": "integer",
+            "title": "Hidden",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "limit"
+        ],
+        "title": "KeptResultsOut"
       },
       "KindOut": {
         "properties": {
@@ -64782,6 +65552,26 @@
             ],
             "title": "Problem"
           },
+          "on_home": {
+            "type": "boolean",
+            "title": "On Home",
+            "default": false
+          },
+          "can_pin": {
+            "type": "boolean",
+            "title": "Can Pin",
+            "default": false
+          },
+          "kept": {
+            "type": "integer",
+            "title": "Kept",
+            "default": 0
+          },
+          "alerts": {
+            "type": "integer",
+            "title": "Alerts",
+            "default": 0
+          },
           "created_at": {
             "type": "string",
             "format": "date-time",
@@ -64845,6 +65635,25 @@
         },
         "type": "object",
         "title": "SavedAnalysisPatch"
+      },
+      "SavedHomeIn": {
+        "properties": {
+          "position": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Position",
+            "description": "홈의 몇 번째에(0부터)"
+          }
+        },
+        "type": "object",
+        "title": "SavedHomeIn"
       },
       "SavedViewOut": {
         "properties": {

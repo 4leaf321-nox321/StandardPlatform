@@ -5,6 +5,8 @@
  * - **짝 영역**(AS-IS / TO-BE): 짝끼리 **표 하나**로 그린다 — 머리글 줄, 기록마다 연결 항목 줄 한 번,
  *   그 아래 왼쪽 칸 | 오른쪽 칸. 따로 그리면 머리글과 구분선 · 좌우의 가로선이 어긋난다.
  * - **글 영역**: 사람이 쓴 글. 기록에서 온 값과 눈으로 갈리게 머리에 「작성한 글」 을 단다.
+ * - **지표 그림 영역**(ADR 0119): 서버가 실은 물음(지표 · 주제로 거르기 · 선 나누기)으로 그 지표의
+ *   추이를 **보는 사람의 범위로 지금** 그린다 — 문서 속 지표 그림과 같은 그림(`MetricFigure`).
  *
  * 값은 서버가 열 때 센 것이다(살아 있는 값). 영역 하나가 고장 나면 그 영역만 까닭을 말한다.
  */
@@ -13,6 +15,7 @@ import { useState } from 'react'
 import { Link } from 'react-router-dom'
 import { ArrowUpRight, FilePlus2, Link2, ListFilter, Pencil, Plus, Unlink } from 'lucide-react'
 
+import { MetricFigure } from '@/modules/metrics/MetricFigure'
 import type { RenderedArea, SlideRecord } from '@/modules/slides/api'
 import { Badge } from '@/shared/components/ui/badge'
 import { Button } from '@/shared/components/ui/button'
@@ -104,7 +107,9 @@ export function SlideGrid({
               gridColumn: `${first.col + 1} / ${last.col + last.col_span + 1}`,
             }}
           >
-            {first.kind === 'text' ? (
+            {first.kind === 'metric' ? (
+              <MetricArea area={first} />
+            ) : first.kind === 'text' ? (
               <TextArea
                 area={first}
                 editable={editable}
@@ -221,6 +226,39 @@ function TextArea({
             </Button>
           </div>
         </div>
+      )}
+    </div>
+  )
+}
+
+/** 지표 그림 영역 — 머리에 「지표 그림」 을 달아 기록에서 온 표와 갈린다. 값은 그림이 따로 읽는다
+ *  (장표를 연 사람의 범위로 — 같은 장표도 보는 사람에 따라 수가 다를 수 있다). */
+function MetricArea({ area }: { area: RenderedArea }) {
+  const chart = area.chart
+  return (
+    <div className="space-y-2">
+      <header className="flex items-center gap-2">
+        <h3 className="font-semibold">{area.title}</h3>
+        <Badge variant="outline" className="text-xs font-normal">
+          지표 그림
+        </Badge>
+      </header>
+      {area.problem || !chart ? (
+        <p role="alert" className="text-destructive text-sm">
+          이 영역을 표시하지 못했습니다 — {area.problem ?? '지표가 없습니다.'}
+        </p>
+      ) : (
+        <MetricFigure
+          source={{
+            slug: chart.metric_slug,
+            split: chart.split ?? undefined,
+            filters: chart.filters,
+            composition: false,
+            periods: chart.periods,
+            unknown: [],
+          }}
+          alt={chart.metric_label}
+        />
       )}
     </div>
   )

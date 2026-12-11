@@ -312,9 +312,21 @@ def test_작은_범위는_정확히_재고_못_채운_채_끝나면_덜_나왔�
     # 타입이라 걸러지면 빈 줄인데, 「뜻으로도 없다」 가 아니다. 작은 표에서는 Postgres 가 색인
     # 대신 전부 읽고 정렬하므로 색인 순서로 훑게 한다.
     monkeypatch.setattr(services, "EXACT_MAX", 0)
+    monkeypatch.setattr(services, "EF_SEARCH_WIDE", 2)  # 넓혀도 모자라게
     db.execute(text("SET LOCAL enable_seqscan = off"))
     db.execute(text("SET LOCAL enable_sort = off"))
     assert services.nearest(db, user, "battery", among={ids[pack]})[:3] == ("ready", [], True)
+
+    # 2-1) 덜 나왔으면 넓혀 한 번 더 묻는다(ADR 0119) — 넓힌 수 안에 들면 걸러진 뒤에도 온다.
+    monkeypatch.setattr(services, "EF_SEARCH_WIDE", 50)
+    state, near, narrowed, _ = services.nearest(db, user, "battery", among={ids[pack]})
+    assert (state, [str(one.row.id) for one in near]) == ("ready", [box["id"]])
+
+    # 2-2) 넓혀 묻기는 첫 질의와 합쳐 시간 상한 안이다 — 남은 시간이 모자라면 묻지 않고 첫
+    # 줄(빈 줄 · 덜 나왔다)을 그대로 낸다.
+    monkeypatch.setattr(services, "WIDEN_MIN_SECONDS", services.NEAR_SECONDS + 1)
+    assert services.nearest(db, user, "battery", among={ids[pack]})[:3] == ("ready", [], True)
+    monkeypatch.setattr(services, "WIDEN_MIN_SECONDS", 0.2)
     monkeypatch.setattr(services, "EXACT_MAX", 10_000)
 
     # 3) 받은 줄이 끝까지 기준 안인데 낼 수를 못 채웠다 — 더 있을 수 있다. 다 찼으면 아니다
@@ -995,9 +1007,9 @@ def test_뜻_찾기가_시간_상한을_넘으면_뜻_쪽만_끊고_글자_결�
     assert [one["id"] for one in found["items"]] == [made["id"]]
 
 
-def _plan(db: Session, run: Any) -> tuple[Any, list[str]]:
+def _plan(db: Session, run: Any) -> tuple[Any, list[list[str]]]:
     """`run` 이 보낸 가까운 것 질의를 **그 문장 · 그 값 그대로** EXPLAIN 한다 — 손으로 다시 쓴
-    질의를 재면 코드가 바뀌어도 시험이 모른다."""
+    질의를 재면 코드가 바뀌어도 시험이 모른다. 덜 나와 넓혀 다시 물었으면 질의가 둘이다."""
     from sqlalchemy import event
 
     sent: list[tuple[str, Any]] = []
@@ -1012,10 +1024,12 @@ def _plan(db: Session, run: Any) -> tuple[Any, list[str]]:
         out = run()
     finally:
         event.remove(engine, "before_cursor_execute", grab)
-    assert len(sent) == 1, sent
-    statement, parameters = sent[0]
-    plan = db.connection().exec_driver_sql("EXPLAIN " + statement, parameters).scalars().all()
-    return out, [str(line) for line in plan]
+    assert sent
+    plans = [
+        db.connection().exec_driver_sql("EXPLAIN " + statement, parameters).scalars().all()
+        for statement, parameters in sent
+    ]
+    return out, [[str(line) for line in plan] for plan in plans]
 
 
 def test_큰_범위는_HNSW_색인을_타고_작은_범위는_정확히_잰다(
@@ -1039,10 +1053,19 @@ def test_큰_범위는_HNSW_색인을_타고_작은_범위는_정확히_잰다(
     db.execute(text("SET LOCAL enable_seqscan = off"))
     db.execute(text("SET LOCAL enable_sort = off"))
 
-    _, small = _plan(db, lambda: services.nearest(db, user, "battery"))
+    _, [small] = _plan(db, lambda: services.nearest(db, user, "battery"))
     assert not any("ix_object_embeddings_hnsw" in line for line in small), small
 
+    # 큰 범위 — 셋뿐이라 낼 수(8)를 못 채워 넓혀 한 번 더 묻는다(ADR 0119). 둘 다 색인을 탄다.
+    # 넓힌 ef 는 그 질의에서만이다.
     monkeypatch.setattr(services, "EXACT_MAX", 0)
     _, big = _plan(db, lambda: services.nearest(db, user, "battery"))
-    assert any("ix_object_embeddings_hnsw" in line for line in big), big
+    assert len(big) == 2, big
+    for plan in big:
+        assert any("ix_object_embeddings_hnsw" in line for line in plan), plan
     assert db.scalar(text("SHOW hnsw.ef_search")) == str(services.EF_SEARCH)
+
+    # 다 찼으면 넓히지 않는다 — 리랭커가 켜져 있으면 후보 수를 채우려 넓히므로 끄고 본다.
+    monkeypatch.setattr(rerank, "enabled", lambda: False)
+    _, once = _plan(db, lambda: services.nearest(db, user, "battery", limit=1))
+    assert len(once) == 1, once

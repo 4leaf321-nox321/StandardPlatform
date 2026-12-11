@@ -6,6 +6,7 @@
  *   선택) · 연결 항목 줄의 칸.
  * - **짝 영역** — 다른 기록 영역의 기록을 같은 차례로, 칸만 다르게(AS-IS = 변경 전 · TO-BE = 변경 후).
  * - **글 영역** — 장표마다 사람이 쓰는 글.
+ * - **지표 그림 영역**(ADR 0119) — 지표 하나의 추이를 주제로 걸러 그린다(`MetricAreaSource`).
  *
  * 저장할 때 서버가 틀을 세워 보고 틀린 것을 영역 이름과 함께 말한다. 저장 전에 「미리 보기」 로
  * 주제 하나를 넣어 볼 수 있다.
@@ -24,6 +25,7 @@ import { isDetached } from '@/modules/ontology/kinds'
 import type { ObjectType, PropertyDef } from '@/modules/ontology/api'
 import { blankArea, slideApi } from '@/modules/slides/api'
 import type { AreaDef, Rendered, TemplateBody } from '@/modules/slides/api'
+import { MetricAreaSource } from '@/modules/slides/MetricAreaSource'
 import { SlideGrid } from '@/modules/slides/SlideGrid'
 import { ConfirmDialog } from '@/shared/components/ConfirmDialog'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
@@ -479,6 +481,7 @@ function AreaEditor({
             <SelectContent>
               <SelectItem value="records">기록</SelectItem>
               <SelectItem value="text">글</SelectItem>
+              <SelectItem value="metric">지표 그림</SelectItem>
             </SelectContent>
           </Select>
         </div>
@@ -567,6 +570,10 @@ function AreaEditor({
             />
           )}
         </>
+      )}
+
+      {area.kind === 'metric' && (
+        <MetricAreaSource area={area} subjectType={body.subject_type_slug} onChange={set} />
       )}
     </div>
   )

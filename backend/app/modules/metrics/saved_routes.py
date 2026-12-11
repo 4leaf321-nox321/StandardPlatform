@@ -1,8 +1,12 @@
-"""저장한 분석 경로 — `/api/metrics/{slug}/saved-analyses`(ADR 0118).
+"""저장한 분석 경로 — `/api/metrics/{slug}/saved-analyses`(ADR 0118 · 0119).
 
 읽기는 로그인한 누구나(보이는 것만 — 내 것 · 내 부서와 함께 쓰는 것). 쓰기는 지표 아래 쓰기와
 같다 — 토큰이면 정의 쓰기 범위(`ontology:write`)가 있어야 하고(경보 저장과 같다), 부서와 함께
 쓰는 것은 사람이든 토큰이든 그 부서의 관리자만.
+
+남긴 결과(`/{id}/results`)는 저장한 분석을 볼 수 있는 사람 누구나 남기고, 남긴 사람이 보던
+부서를 다 보는 사람만 연다(`kept.opens`). 부서 홈(`/{id}/home`)은 부서와 함께 쓰는 것만, 그
+부서의 관리자가 올리고 내린다.
 """
 
 from __future__ import annotations
@@ -14,8 +18,17 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.modules.accounts.models import User
-from app.modules.metrics import saved, services
-from app.modules.metrics.schemas import SavedAnalysisIn, SavedAnalysisOut, SavedAnalysisPatch
+from app.modules.metrics import kept, saved, services
+from app.modules.metrics.models import KEPT_RESULTS_PER_ANALYSIS
+from app.modules.metrics.schemas import (
+    KeptResultIn,
+    KeptResultOut,
+    KeptResultsOut,
+    SavedAnalysisIn,
+    SavedAnalysisOut,
+    SavedAnalysisPatch,
+    SavedHomeIn,
+)
 from app.shared.auth import current_user
 
 router = APIRouter(prefix="/{slug}/saved-analyses")
@@ -83,4 +96,106 @@ def delete_saved(
 ) -> None:
     metric = services.get(db, slug, user)
     saved.delete(db, user, metric, saved.get(db, user, metric, saved_id))
+    db.commit()
+
+
+# --- 남긴 결과(ADR 0119) -------------------------------------------------------------
+
+
+@router.get("/{saved_id}/results", response_model=KeptResultsOut)
+def list_kept(
+    slug: str,
+    saved_id: uuid.UUID,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> KeptResultsOut:
+    """남긴 결과 — 새것부터, 결과 본문 없이. 남긴 사람이 보던 부서를 내가 다 못 보는 것은
+    빼고 그 수만 `hidden` 으로."""
+    metric = services.get(db, slug, user)
+    row = saved.get(db, user, metric, saved_id)
+    shown, hidden = kept.listing(db, user, row)
+    return KeptResultsOut(
+        items=kept.outs(db, user, row, shown, with_result=False),
+        hidden=hidden,
+        limit=KEPT_RESULTS_PER_ANALYSIS,
+    )
+
+
+@router.post("/{saved_id}/results", response_model=KeptResultOut, status_code=201)
+def keep_result(
+    slug: str,
+    saved_id: uuid.UUID,
+    payload: KeptResultIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> KeptResultOut:
+    """지금 세어 남긴다 — **서버가 센다**(화면이 본 것을 받아 적지 않는다). 내 눈(보이는 부서)
+    으로 센 답이 그대로 남고, 나만큼 보는 사람만 연다."""
+    metric = services.get(db, slug, user)
+    row = saved.get(db, user, metric, saved_id)
+    found = kept.keep(db, user, metric, row, payload.note)
+    db.commit()
+    db.refresh(found)
+    return kept.outs(db, user, row, [found], with_result=True)[0]
+
+
+@router.get("/{saved_id}/results/{result_id}", response_model=KeptResultOut)
+def get_kept(
+    slug: str,
+    saved_id: uuid.UUID,
+    result_id: uuid.UUID,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> KeptResultOut:
+    """남긴 결과 하나 — 분석 경로의 응답 그대로(`result`)."""
+    metric = services.get(db, slug, user)
+    row = saved.get(db, user, metric, saved_id)
+    return kept.outs(db, user, row, [kept.get(db, user, row, result_id)], with_result=True)[0]
+
+
+@router.delete("/{saved_id}/results/{result_id}", status_code=204)
+def delete_kept(
+    slug: str,
+    saved_id: uuid.UUID,
+    result_id: uuid.UUID,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    metric = services.get(db, slug, user)
+    row = saved.get(db, user, metric, saved_id)
+    kept.delete(db, user, metric, row, kept.get(db, user, row, result_id))
+    db.commit()
+
+
+# --- 부서 홈(ADR 0119) ---------------------------------------------------------------
+
+
+@router.put("/{saved_id}/home", response_model=SavedAnalysisOut)
+def pin_saved_home(
+    slug: str,
+    saved_id: uuid.UUID,
+    payload: SavedHomeIn,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> SavedAnalysisOut:
+    """함께 쓰는 부서의 홈에 올린다(이미 있으면 자리만) — 그 부서의 관리자만. 홈에서는 보는
+    사람의 범위로 지금 값을 센다."""
+    metric = services.get(db, slug, user)
+    row = saved.pin_home(
+        db, user, metric, saved.get(db, user, metric, saved_id), payload.position
+    )
+    db.commit()
+    db.refresh(row)
+    return saved.outs(db, user, metric, [row])[0]
+
+
+@router.delete("/{saved_id}/home", status_code=204)
+def unpin_saved_home(
+    slug: str,
+    saved_id: uuid.UUID,
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> None:
+    metric = services.get(db, slug, user)
+    saved.unpin_home(db, user, metric, saved.get(db, user, metric, saved_id))
     db.commit()

@@ -1200,3 +1200,175 @@ def test_주제를_못_보게_된_작성자는_후보도_저장도_막히고_아
         row.title,
         row.content,
     )
+
+
+# --- 지표 그림 영역(ADR 0119) ------------------------------------------------------------
+
+
+def _metric_world(client: TestClient, admin: Signed) -> dict[str, Any]:
+    """SKU 가 주제, 기록(접수 · 증상 · 모델 → SKU)을 세는 월 건수 지표 — 기준 `model` 이 주제
+    타입을 가리킨다."""
+    from tests.api.test_metrics import _define, _world
+
+    w = _world(client, admin)
+    w["metric"] = _define(
+        client,
+        admin,
+        source=w["case"],
+        spec={
+            "measure": "count",
+            "time": {"address": "properties.received", "grain": "month"},
+            "dimensions": [
+                {"name": "model", "address": "properties.model"},
+                {"name": "symptom", "address": "properties.symptom"},
+            ],
+        },
+        label="월 접수",
+    )
+    return w
+
+
+def _metric_template(w: dict[str, Any], **area: Any) -> dict[str, Any]:
+    return {
+        "name": _uniq("모델 현황"),
+        "subject_type_slug": w["sku"],
+        "rows": 1,
+        "cols": 2,
+        "areas": [
+            {
+                "key": "trend",
+                "title": "월 접수 추이",
+                "row": 0,
+                "col": 0,
+                "kind": "metric",
+                "metric_slug": w["metric"]["slug"],
+                "metric_subject": "model",
+                "metric_split": "symptom",
+                **area,
+            },
+            {"key": "opinion", "title": "의견", "row": 0, "col": 1, "kind": "text"},
+        ],
+    }
+
+
+def _made_metric_template(
+    client: TestClient, admin: Signed, w: dict[str, Any]
+) -> dict[str, Any]:
+    body = _metric_template(w)
+    made = client.post("/api/slides/templates", json=body, headers=admin.headers)
+    assert made.status_code == 201, made.text
+    return dict(made.json())
+
+
+@pytest.mark.parametrize(
+    ("area", "says", "number"),
+    [
+        ({"metric_slug": None}, "지표가 없습니다", 41),
+        ({"metric_subject": "symptom"}, "주제 타입(SKU)을 가리키지 않아", 45),
+        ({"metric_split": "factory"}, "없는 기준입니다: factory", 44),
+        ({"metric_filters": {"공장": "F1"}}, "없는 기준입니다: 공장", 44),
+        ({"pair_of": "opinion"}, "짝을 둘 수 없습니다", 46),
+    ],
+)
+def test_지표_그림_영역은_지표와_기준을_틀을_저장할_때_세워_본다(
+    client: TestClient,
+    admin: Signed,
+    area: dict[str, Any],
+    says: str,
+    number: int,
+) -> None:
+    from app.shared.errors import code
+
+    w = _metric_world(client, admin)
+    got = client.post(
+        "/api/slides/templates", json=_metric_template(w, **area), headers=admin.headers
+    )
+    assert got.status_code == 422, got.text
+    assert got.json()["error"]["code"] == code("SLIDES", number)
+    assert says in got.json()["error"]["message"]
+
+    missing = client.post(
+        "/api/slides/templates",
+        json=_metric_template(w, metric_slug="no-such-metric"),
+        headers=admin.headers,
+    )
+    assert missing.status_code == 404, missing.text
+
+
+def test_지표_그림_영역은_주제로_걸러_물음만_싣고_pptx_에는_차트로_넣는다(
+    client: TestClient, admin: Signed, member: Signed
+) -> None:
+    import io
+
+    from pptx import Presentation
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    w = _metric_world(client, admin)
+    slide = _slide(client, member, _made_metric_template(client, admin, w), w["s1"])
+    trend = _areas(slide)["trend"]
+    assert trend["kind"] == "metric" and trend["problem"] is None
+    assert trend["records"] == []
+    chart = trend["chart"]
+    slug = w["metric"]["slug"]
+    # 주제(S-1)의 id 가 그 기준의 값이다 — 화면은 이 물음으로 보는 사람의 범위로 읽는다.
+    assert chart == {
+        "metric_slug": slug,
+        "metric_label": "월 접수",
+        "split": "symptom",
+        "filters": {"model": w["s1"]},
+        "periods": 12,
+        "link": chart["link"],
+    }
+    assert chart["link"].startswith(f"/metrics/{slug}")
+    assert f"d.model={w['s1']}" in chart["link"] and "split=symptom" in chart["link"]
+
+    # 같은 물음을 화면처럼 읽으면 S-1 의 기록만 — S-1 은 「소음」 만 났다(발열 하나는 못 읽는
+    # 날이다).
+    read = client.get(
+        f"/api/metrics/{slug}/series",
+        params={"split": "symptom", "d.model": w["s1"]},
+        headers=member.headers,
+    )
+    assert read.status_code == 200, read.text
+    assert {line["label"] for line in read.json()["lines"]} == {"소음"}
+    whole = client.get(
+        f"/api/metrics/{slug}/series", params={"split": "symptom"}, headers=member.headers
+    )
+    assert {line["label"] for line in whole.json()["lines"]} == {"소음", "발열", "누수"}
+
+    got = client.get(f"/api/slides/{slide['id']}/pptx", headers=member.headers)
+    assert got.status_code == 200, got.text
+    [page] = Presentation(io.BytesIO(got.content)).slides
+    [graphic] = [shape for shape in page.shapes if shape.has_chart]
+    drawn = graphic.chart
+    assert drawn.chart_type == XL_CHART_TYPE.LINE_MARKERS
+    assert [one.name for one in drawn.plots[0].series] == ["소음"]
+    categories = list(drawn.plots[0].categories)
+    assert categories and len(categories) <= 12
+    tables = [shape.table for shape in page.shapes if shape.has_table]
+    assert tables[0].cell(0, 0).text == "월 접수 추이 (지표 그림 · 월 접수)"
+
+
+def test_지표를_못_보면_그_영역만_까닭을_말하고_pptx_도_끝난다(
+    client: TestClient, admin: Signed, member: Signed
+) -> None:
+    import io
+
+    from pptx import Presentation
+
+    w = _metric_world(client, admin)
+    slide = _slide(client, member, _made_metric_template(client, admin, w), w["s1"])
+    # 틀이 쓰는 지표도 지울 수 있다 — 장표는 그 영역만 까닭을 말한다(문서 속 지표 그림과 같다).
+    gone = client.delete(f"/api/metrics/{w['metric']['slug']}", headers=admin.headers)
+    assert gone.status_code == 204, gone.text
+    got = client.get(f"/api/slides/{slide['id']}", headers=member.headers)
+    assert got.status_code == 200, got.text
+    trend = _areas(got.json())["trend"]
+    assert trend["chart"] is None and "지표를 찾을 수 없거나" in trend["problem"]
+
+    pptx_got = client.get(f"/api/slides/{slide['id']}/pptx", headers=member.headers)
+    assert pptx_got.status_code == 200, pptx_got.text
+    [page] = Presentation(io.BytesIO(pptx_got.content)).slides
+    assert not any(shape.has_chart for shape in page.shapes)
+    words = " ".join(shape.text_frame.text for shape in page.shapes if shape.has_text_frame)
+    assert "그리지 못했습니다" in words

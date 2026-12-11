@@ -7,7 +7,6 @@
 
 import { useState } from 'react'
 
-import { metricsApi } from '@/modules/metrics/api'
 import type { AnalysisViewProps } from '@/modules/metrics/analysis/SprtView'
 import {
   AnalysisMeta,
@@ -15,6 +14,7 @@ import {
   Stat,
   interval,
   percent,
+  useAnalysisFetch,
 } from '@/modules/metrics/analysis/common'
 import type { LogitResult } from '@/modules/metrics/analysis/types'
 import { shownNumber } from '@/modules/metrics/metricDrill'
@@ -35,6 +35,8 @@ import { useResource } from '@/shared/hooks/useResource'
 const MAX_FACTORS = 4
 
 export function LogitView({ metric, read, initial = {} }: AnalysisViewProps) {
+  // 남긴 결과(ADR 0119)를 열면 서버에 묻지 않고 그것을 그린다.
+  const analysis = useAnalysisFetch()
   // 요인 후보 — 재방문 자신과 여러 값 기준은 안 된다(건수가 부푼다).
   const candidates = metric.dims.filter(
     (one) => one.address !== 'visit.repeat' && !one.multi,
@@ -55,7 +57,7 @@ export function LogitView({ metric, read, initial = {} }: AnalysisViewProps) {
   const result = useResource<LogitResult | null>(
     () =>
       factors.length > 0
-        ? metricsApi.analysis<LogitResult>(
+        ? analysis<LogitResult>(
             metric.slug,
             'logit',
             { factors: factors.join(','), min_count: minCount },

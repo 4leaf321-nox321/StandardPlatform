@@ -9,7 +9,13 @@
 import { useMemo, useState } from 'react'
 
 import { metricsApi } from '@/modules/metrics/api'
-import { AnalysisMeta, CaveatList, Stat, interval } from '@/modules/metrics/analysis/common'
+import {
+  AnalysisMeta,
+  CaveatList,
+  Stat,
+  interval,
+  useAnalysisFetch,
+} from '@/modules/metrics/analysis/common'
 import { ByPicker } from '@/modules/metrics/analysis/Scan'
 import type { AnalysisViewProps } from '@/modules/metrics/analysis/SprtView'
 import type { RatioResult, RatioRow } from '@/modules/metrics/analysis/types'
@@ -42,6 +48,8 @@ function verdictClass(row: RatioRow): string {
 }
 
 export function RatioView({ metric, read, initial = {} }: AnalysisViewProps) {
+  // 남긴 결과(ADR 0119)를 열면 서버에 묻지 않고 그것을 그린다.
+  const analysis = useAnalysisFetch()
   const dim = metric.spec.denominator?.on[0] ?? ''
   const dimInfo = metric.dims.find((one) => one.name === dim)
   const values = useResource(
@@ -79,7 +87,7 @@ export function RatioView({ metric, read, initial = {} }: AnalysisViewProps) {
   const result = useResource<RatioResult | null>(
     () =>
       ready
-        ? metricsApi.analysis<RatioResult>(metric.slug, 'ratio', asked, { filters })
+        ? analysis<RatioResult>(metric.slug, 'ratio', asked, { filters })
         : Promise.resolve(null),
     [metric.slug, key],
   )

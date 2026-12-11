@@ -266,6 +266,14 @@ class MetricAlert(Base):
     """`ok` · `failed`. 실패는 처음 한 번만 알린다(같은 실패를 밤마다 알리면 종이 잡음이
     된다)."""
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    saved_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("metric_saved_analyses.id", ondelete="SET NULL"),
+        nullable=True,
+        index=True,
+    )
+    """**저장한 분석에서 만든 경보**(ADR 0119)면 그 분석 — 인자는 만들 때 `params` 에 옮겨
+    두므로 저장한 분석을 지워도 경보는 그대로 돈다(이 칸만 비워진다)."""
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
@@ -433,6 +441,8 @@ class MetricSavedAnalysis(Base):
 
     **결과는 저장하지 않는다** — 열 때마다 그 사람의 눈(보이는 부서)으로 지금 셀에서 다시 센다.
     결과를 남기면 다른 부서 사람이 못 볼 수가 새고, 낡은 결론이 「저장된 답」 으로 남는다.
+    그때의 답이 필요하면 사람이 「결과 남기기」 로 따로 남긴다(`MetricAnalysisResult`, ADR
+    0119 — 남긴 사람만큼 보는 사람만 연다).
     `workspace_id` 가 있으면 그 부서가 함께 쓰고, 없으면 만든 사람 것이다(저장된 뷰와 같은
     규칙).
     """
@@ -471,9 +481,60 @@ class MetricSavedAnalysis(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     """지표 정의를 고친 뒤 이 인자가 안 맞게 된 까닭 — 알림을 한 번만 보내려고 적는다. 화면 ·
     AI 에 보이는 「안 맞음」 은 읽을 때마다 지금 정의로 다시 판정한다(`saved.problem`)."""
+    home_order: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    """**그 부서 홈의 몇 번째에 서나**(ADR 0119) — NULL 이면 홈에 없다. 부서와 함께 쓰는 것만
+    홈에 오른다(`workspace_id` 의 홈). 자리는 그 부서 홈의 뷰 · 지표와 같은 줄에서 센다
+    (`objects/home.py`)."""
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )
+
+
+#: 남긴 결과 하나의 크기 상한(JSON 글자 수) · 저장한 분석 하나에 남길 수 있는 결과 수.
+KEPT_RESULT_MAX_BYTES = 1_000_000
+KEPT_RESULTS_PER_ANALYSIS = 100
+
+
+class MetricAnalysisResult(Base):
+    """**남긴 결과** — 저장한 분석을 그때 그 사람의 눈으로 센 답 그대로(ADR 0119).
+
+    저장한 분석은 인자만 두고 열 때마다 다시 센다(ADR 0118). 그런데 「11월 대책 회의에서 본
+    효과는 얼마였나」 는 다시 세면 답할 수 없다 — 셀이 그 뒤로 바뀌었다. 그래서 사람이 「결과
+    남기기」 를 누른 때만 그 답을 통째로 적어 둔다(언제 · 누가 · 어떤 인자로 · 한 줄 메모).
+
+    **누가 보나** — 남긴 수는 남긴 사람에게 보이던 부서의 셀로 센 것이다. 그보다 좁게 보는
+    사람에게 보이면 못 볼 부서의 수가 샌다. 그래서 남길 때 보이던 범위(`scope`)를 함께 적고,
+    그 범위를 다 보는 사람에게만 연다.
+    """
+
+    __tablename__ = "metric_analysis_results"
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    saved_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("metric_saved_analyses.id", ondelete="CASCADE"),
+        index=True,
+    )
+    """저장한 분석을 지우면 남긴 결과도 함께 — 그 인자의 이름 없이는 무엇을 센 것인지 못
+    읽는다."""
+    created_by_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
+    )
+    note: Mapped[str] = mapped_column(Text, default="", server_default="")
+    """한 줄 메모 — 「11월 대책 회의」 처럼 무엇에 쓴 답인가."""
+    recipe: Mapped[str] = mapped_column(String(20))
+    params: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    """그때의 인자 — 저장한 분석의 인자는 안 바뀌지만, 무엇을 센 것인지 결과 혼자로도 읽히게
+    옮겨 둔다."""
+    result: Mapped[dict[str, Any]] = mapped_column(JSONB)
+    """분석 경로의 응답 그대로 — 화면이 같은 보기로 다시 그린다."""
+    scope: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
+    """남길 때 보이던 부서(id 글자) — NULL 이면 모든 부서를 보던 사람이 남겼다."""
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
     )

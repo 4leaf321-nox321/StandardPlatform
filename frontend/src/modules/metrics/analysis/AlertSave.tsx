@@ -36,11 +36,25 @@ export interface AlertSaveProps {
   /** 분석 요청의 쿼리 그대로 — `analysisQuery` 로 짓는다. */
   params: Record<string, string>
   disabled?: boolean
+  /** 저장한 분석에서 만든다(ADR 0119) — 서버가 그 분석의 인자에 경보만의 것만 더한다. */
+  saved?: { id: string; name: string }
+  /** 있으면 단추 없이 대화창만 연다 — 닫으면 부른다(저장한 분석 목록의 메뉴). */
+  onClose?: () => void
 }
 
-export function AlertSave({ metric, recipe, params, disabled }: AlertSaveProps) {
-  const [open, setOpen] = useState(false)
-  const [name, setName] = useState('')
+export function AlertSave({
+  metric,
+  recipe,
+  params,
+  disabled,
+  saved: from,
+  onClose,
+}: AlertSaveProps) {
+  const controlled = onClose !== undefined
+  const [open, setOpen] = useState(controlled)
+  const [name, setName] = useState(() =>
+    controlled ? (from?.name ?? `${metric.label} · ${RECIPE_LABELS[recipe]}`) : '',
+  )
   const [launched, setLaunched] = useState(false)
   const [within, setWithin] = useState('6')
   const [notifyGood, setNotifyGood] = useState(false)
@@ -50,8 +64,13 @@ export function AlertSave({ metric, recipe, params, disabled }: AlertSaveProps) 
   // 새 모델 훑기는 모델마다 전작이 다르므로 「전작을 가리키는 칸」 으로만 된다.
   const canScan = recipe === 'sprt' && Boolean(params.reference_via) && !params.reference
 
+  const close = () => {
+    setOpen(false)
+    onClose?.()
+  }
+
   const start = () => {
-    setName(`${metric.label} · ${RECIPE_LABELS[recipe]}`)
+    setName(from?.name ?? `${metric.label} · ${RECIPE_LABELS[recipe]}`)
     setLaunched(false)
     setNotifyGood(false)
     setError(null)
@@ -71,7 +90,14 @@ export function AlertSave({ metric, recipe, params, disabled }: AlertSaveProps) 
         }
         if (notifyGood) body.notify_not_worse = 'true'
       }
-      setSaved(await metricsApi.createAlert(metric.slug, { name: name.trim(), recipe, params: body }))
+      setSaved(
+        await metricsApi.createAlert(metric.slug, {
+          name: name.trim(),
+          recipe,
+          params: body,
+          ...(from ? { saved_id: from.id } : {}),
+        }),
+      )
     } catch (caught) {
       setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
     } finally {
@@ -81,18 +107,21 @@ export function AlertSave({ metric, recipe, params, disabled }: AlertSaveProps) 
 
   return (
     <>
-      <Button size="sm" variant="outline" disabled={disabled} onClick={start}>
-        <BellPlus className="mr-1 size-4" aria-hidden />
-        경보 저장
-      </Button>
+      {!controlled && (
+        <Button size="sm" variant="outline" disabled={disabled} onClick={start}>
+          <BellPlus className="mr-1 size-4" aria-hidden />
+          경보 저장
+        </Button>
+      )}
       {open && (
-        <Dialog open onOpenChange={(next) => !next && setOpen(false)}>
+        <Dialog open onOpenChange={(next) => !next && close()}>
           <DialogContent className="max-w-lg">
             <DialogHeader>
               <DialogTitle>경보 저장</DialogTitle>
               <DialogDescription>
                 지표를 다시 계산할 때마다 이 분석을 같은 인자로 돌려, 처음 보는 결과만 내 알림으로
                 보냅니다. 내가 보는 부서의 기록으로 돌고 나에게만 옵니다.
+                {from && ` 저장한 분석 「${from.name}」 의 인자를 그대로 씁니다.`}
               </DialogDescription>
             </DialogHeader>
             <ErrorNotice error={error} />
@@ -180,7 +209,7 @@ export function AlertSave({ metric, recipe, params, disabled }: AlertSaveProps) 
               </div>
             )}
             <DialogFooter>
-              <Button variant="outline" onClick={() => setOpen(false)}>
+              <Button variant="outline" onClick={close}>
                 닫기
               </Button>
               {!saved && (

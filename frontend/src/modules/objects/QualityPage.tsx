@@ -20,6 +20,7 @@ import { AlertTriangle, SearchX, ShieldCheck } from 'lucide-react'
 import { AiUsage } from '@/modules/objects/AiUsage'
 import { AliasCandidatesDialog } from '@/modules/objects/AliasCandidatesDialog'
 import { AliasReviewDialog } from '@/modules/objects/AliasReviewDialog'
+import { candidateSummary } from '@/modules/objects/aliasCandidateText'
 import { aliasCandidateApi, qualityApi } from '@/modules/objects/api'
 import type { QualityFinding } from '@/modules/objects/api'
 import { FillPriorities } from '@/modules/objects/FillPriorities'
@@ -200,7 +201,7 @@ export default function QualityPage() {
                 >
                   <span className="min-w-0 truncate">{one.text}</span>
                   <span className="text-muted-foreground shrink-0 text-xs">
-                    {one.scope_label} · {one.hits}번 · {one.people}명
+                    {candidateSummary(one)}
                   </span>
                 </li>
               ))}

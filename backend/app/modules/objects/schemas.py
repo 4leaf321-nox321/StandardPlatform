@@ -951,16 +951,35 @@ class HomeMetricOut(BaseModel):
     home_order: int
 
 
+class HomeAnalysisOut(BaseModel):
+    """부서 홈에 올린 저장한 분석 하나(ADR 0119) — 값은 화면이 그 인자로 분석 경로를 불러
+    **보는 사람의 범위로** 지금 센다(남긴 결과가 아니다)."""
+
+    id: uuid.UUID
+    """저장한 분석의 id."""
+    metric_slug: str
+    metric_label: str
+    name: str
+    description: str
+    recipe: str
+    recipe_label: str
+    params: dict[str, str]
+    link: str
+    """분석 탭을 이 인자로 연다."""
+    home_order: int
+
+
 class HomeWidgetOut(BaseModel):
-    """부서 홈에 올라간 것 하나 — **저장된 뷰이거나 지표다**(`kind`). 홈 화면은 타입을 모르므로
-    여기서 다 실어 준다. 둘은 한 줄에 선다(자리 값을 함께 매긴다)."""
+    """부서 홈에 올라간 것 하나 — **저장된 뷰 · 지표 · 저장한 분석**(`kind`). 홈 화면은 타입을
+    모르므로 여기서 다 실어 준다. 셋은 한 줄에 선다(자리 값을 함께 매긴다)."""
 
     kind: str = "view"
-    """`view` · `metric`."""
+    """`view` · `metric` · `analysis`."""
     view: SavedViewOut | None = None
     metric: HomeMetricOut | None = None
+    analysis: HomeAnalysisOut | None = None
     type_label: str
-    """뷰는 그 타입, 지표는 원천 기록 타입의 이름."""
+    """뷰는 그 타입, 지표 · 저장한 분석은 지표의 원천 기록 타입의 이름."""
     icon: str
     workspace_slug: str
     workspace_name: str
@@ -1658,6 +1677,18 @@ class AliasSuggestionOut(BaseModel):
     찾았으면 빈 글자."""
 
 
+class AliasOriginOut(BaseModel):
+    """이 코드를 보낸 원천 하나(ADR 0119)."""
+
+    key: str
+    """`datasource:<slug>` · `bundle:<출처>`."""
+    kind: str
+    """`datasource` · `bundle`."""
+    label: str
+    rows: int
+    """지금 이 코드를 가리키는 그 원천의 줄 수 — 차례마다 덮는다(쌓지 않는다)."""
+
+
 class AliasCandidateOut(BaseModel):
     id: uuid.UUID
     text: str
@@ -1670,7 +1701,12 @@ class AliasCandidateOut(BaseModel):
     people: int
     """몇 사람이 찾았나(스물까지 센다)."""
     vias: list[str]
-    """`resolve` · `search` · `list`."""
+    """`resolve` · `search` · `list` — 사람이 못 찾은 자리. `datasource` · `bundle` — 원천이
+    보낸 코드(ADR 0119)."""
+    source_rows: int = 0
+    """원천이 보낸 코드면 지금 그것을 가리키는 줄 수의 합(`origins`). 사람만 찾은 말이면 0."""
+    origins: list[AliasOriginOut] = []
+    """이 코드를 보낸 원천 — 줄 수가 많은 것부터."""
     status: str
     """`pending` · `attached` · `ignored`."""
     object_id: uuid.UUID | None

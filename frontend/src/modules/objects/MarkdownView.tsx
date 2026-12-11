@@ -13,6 +13,8 @@
  * - **지표 그림**(ADR 0118) — `![캡션](metric:<slug>?split=…&d.<기준>=…)` 는 그 지표의 추이를 **보는
  *   사람의 범위로 지금** 그린다(`MetricFigure`). 그 그림만 선 문단은 `<p>` 대신 `<div>` 로 —
  *   그림이 블록이라 문단 안에 둘 수 없다.
+ * - **뷰 · 저장한 분석**(ADR 0119) — `![캡션](view:<타입>/<뷰 id>)` · `![캡션](analysis:<지표>/<id>)`
+ *   도 같은 규칙으로 지금 그린다(`EmbedFigure`).
  * - 제목 h1 ~ h3 마다 id 를 단다 — 목차가 그리로 옮기고, 뜻으로 찾기 · 문서 속 링크의 `#<제목 id>` 가
  *   그 절로 간다(같은 제목이 또 나오면 `-2`). 서버의 `semantic.services.slug_of` 와 같은 규칙.
  */
@@ -28,6 +30,7 @@ import type { Attachment } from '@/modules/files/api'
 import { ImageViewer } from '@/modules/files/ImageViewer'
 import { photoSource } from '@/modules/files/photoMarker'
 import { MetricFigure, metricSource } from '@/modules/metrics/MetricFigure'
+import { EmbedFigure, embedSource } from '@/modules/objects/DocEmbeds'
 import { useBlobUrl } from '@/shared/hooks/useBlobUrl'
 
 /** 본문을 푼 나무(hast)의 마디 — 여기서 쓰는 만큼만. */
@@ -198,20 +201,27 @@ function Figure({
   )
 }
 
-/** `photo:` 는 사진 표시, `metric:` 는 지표 그림이다 — 기본 거르기(`defaultUrlTransform`)는 모르는
- * 주소를 지운다. */
+/** 그 자리에서 지금 그리는 줄 — 지표 그림 · 뷰 · 저장한 분석. */
+const LIVE = ['metric:', 'view:', 'analysis:']
+
+/** `photo:` 는 사진 표시, `metric:` · `view:` · `analysis:` 는 지금 그리는 줄이다 — 기본
+ * 거르기(`defaultUrlTransform`)는 모르는 주소를 지운다. */
 function urlTransform(url: string): string {
-  return url.startsWith('photo:') || url.startsWith('metric:') ? url : defaultUrlTransform(url)
+  return url.startsWith('photo:') || LIVE.some((one) => url.startsWith(one))
+    ? url
+    : defaultUrlTransform(url)
 }
 
-/** 그 문단이 지표 그림 하나뿐인가 — 그러면 `<p>` 가 아니라 `<div>` 로 그린다. */
-function onlyMetricFigure(node: TreeNode | undefined): boolean {
+/** 그 문단이 지금 그리는 줄 하나뿐인가 — 그러면 `<p>` 가 아니라 `<div>` 로 그린다. */
+function onlyLiveFigure(node: TreeNode | undefined): boolean {
   const kids = (node?.children ?? []).filter(
     (one) => !(one.type === 'text' && !(one.value ?? '').trim()),
   )
   if (kids.length !== 1) return false
   const src = kids[0].properties?.src
-  return kids[0].tagName === 'img' && typeof src === 'string' && src.startsWith('metric:')
+  return (
+    kids[0].tagName === 'img' && typeof src === 'string' && LIVE.some((one) => src.startsWith(one))
+  )
 }
 
 /**
@@ -234,7 +244,7 @@ export function MarkdownView({
     () => ({
       ...COMPONENTS,
       p: ({ node, children }) =>
-        onlyMetricFigure(node as TreeNode | undefined) ? (
+        onlyLiveFigure(node as TreeNode | undefined) ? (
           <div className="my-2">{children}</div>
         ) : (
           <p className="my-2 leading-7">{children}</p>
@@ -242,6 +252,8 @@ export function MarkdownView({
       img: ({ src, alt }) => {
         const figure = typeof src === 'string' ? metricSource(src) : null
         if (figure) return <MetricFigure source={figure} alt={alt} past={past} />
+        const embed = typeof src === 'string' ? embedSource(src) : null
+        if (embed) return <EmbedFigure source={embed} alt={alt} past={past} />
         const source = typeof src === 'string' ? photoSource(src) : null
         if (!source || photos === undefined) return <Caption alt={alt} />
         const photo = images.find((one) => one.id.toLowerCase() === source.id)

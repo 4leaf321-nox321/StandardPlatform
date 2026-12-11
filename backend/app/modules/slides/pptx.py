@@ -9,6 +9,10 @@
 판에서 그랬다). 그래서 표마다 줄 수 · 글 길이로 높이를 어림해 격자 행의 높이를 정하고, 한 장을
 넘으면 글자를 함께 줄이고(8pt 까지), 그래도 넘치면 넘친 기록을 「(계속)」 장으로 넘긴다 —
 빠뜨리지 않는다. python-pptx 는 **여기서만** 부른다(requirements 의 주석).
+
+**지표 그림 영역**(ADR 0119)은 그림(캡처)이 아니라 **PowerPoint 차트**다 — 받은 사람이 값 ·
+색 · 축을 PowerPoint 에서 고칠 수 있고, 값은 내보낸 사람의 범위로 그때 센 것이다(제목 줄에
+적는다). 못 세면 그 까닭을 글로 적는다.
 """
 
 from __future__ import annotations
@@ -19,11 +23,14 @@ from io import BytesIO
 from typing import Any
 
 from pptx import Presentation
+from pptx.chart.data import CategoryChartData
 from pptx.dml.color import RGBColor
+from pptx.enum.chart import XL_CHART_TYPE, XL_LEGEND_POSITION
 from pptx.oxml.ns import qn
 from pptx.oxml.xmlchemy import OxmlElement
 from pptx.util import Emu, Inches, Pt
 
+from app.modules.metrics.schemas import SeriesOut
 from app.modules.slides.schemas import AreaOut, RecordOut, SlideOut
 
 WIDTH_IN = 13.333
@@ -37,6 +44,8 @@ LABEL_SHARE = 0.32
 #: 글자 크기(pt) — 머리글 · 값 · 칸 이름과 연결 항목 줄. 한 장을 넘으면 함께 줄인다.
 HEAD_PT, VALUE_PT, SMALL_PT = 11.0, 10.0, 9.0
 MIN_SCALE = 0.8
+#: 지표 그림 영역의 차트 높이(인치) — 글자처럼 줄지 않는다(그림은 작아지면 못 읽는다).
+CHART_IN = 2.4
 
 
 def _rgb(hex_value: str) -> RGBColor:
@@ -75,9 +84,10 @@ class _Page:
     suffix: str = ""
 
 
-def build(slide: SlideOut) -> bytes:
+def build(slide: SlideOut, charts: dict[str, SeriesOut | str] | None = None) -> bytes:
     """장표 한 장 → pptx. 한 장에 안 들면(8pt 까지 줄여도) 넘친 기록을 「(계속)」 장으로 —
-    빠뜨리지 않는다."""
+    빠뜨리지 않는다. `charts` 는 지표 그림 영역마다 센 추이(못 셌으면 그 까닭)."""
+    charts = charts or {}
     deck = Presentation()
     deck.slide_width = Inches(WIDTH_IN)
     deck.slide_height = Inches(HEIGHT_IN)
@@ -103,6 +113,8 @@ def build(slide: SlideOut) -> bytes:
             top = TOP_IN + sum(rows[: first.row]) + GAP_IN * first.row
             if first.kind == "text":
                 _text_table(page, first, block, top, scale)
+            elif first.kind == "metric":
+                _metric_chart(page, first, block, top, scale, charts.get(first.key))
             else:
                 continued = spec.continued.get(primary_of(block.group).key, 0)
                 _records_table(page, block, top, scale, continued)
@@ -263,13 +275,14 @@ def _layout(slide: _Page, scale: float) -> tuple[list[_Block], list[float]]:
         first, last = group[0], group[-1]
         span = last.col + last.col_span - first.col
         width = span * cell + (span - 1) * GAP_IN
-        heights = (
-            _text_heights(first, width, scale)
-            if first.kind == "text"
-            else _records_heights(
+        if first.kind == "metric":
+            heights = [_height(1, HEAD_PT * scale), CHART_IN]
+        elif first.kind == "text":
+            heights = _text_heights(first, width, scale)
+        else:
+            heights = _records_heights(
                 group, width, scale, slide.continued.get(primary_of(group).key, 0)
             )
-        )
         blocks.append(_Block(group, MARGIN_IN + first.col * (cell + GAP_IN), width, heights))
     rows = [0.0] * slide.rows
     for block in blocks:
@@ -418,6 +431,108 @@ def _text_table(page: Any, area: AreaOut, block: _Block, top: float, scale: floa
         fill=HEAD,
     )
     _write(table.cell(1, 0), area.text or "—", VALUE_PT * scale)
+
+
+def _metric_chart(
+    page: Any,
+    area: AreaOut,
+    block: _Block,
+    top: float,
+    scale: float,
+    data: SeriesOut | str | None,
+) -> None:
+    """지표 그림 영역 — 머리글 한 칸과 그 아래 **PowerPoint 선 차트**(값은 내보낸 사람의 범위로
+    그때 센 것). 못 셌으면 머리글 아래에 까닭을 적는다."""
+    chart_of = area.chart
+    head = area.title
+    if chart_of is not None:
+        head = f"{area.title} (지표 그림 · {chart_of.metric_label})"
+    table = _table(page, _Block(block.group, block.left, block.width, block.heights[:1]), top)
+    table.columns[0].width = Inches(block.width)
+    _write(table.cell(0, 0), head, HEAD_PT * scale, bold=True, fill=HEAD)
+    below = top + block.heights[0]
+    problem = area.problem or (data if isinstance(data, str) else None)
+    if chart_of is None or problem or not isinstance(data, SeriesOut):
+        _box(
+            page,
+            block.left,
+            below + 0.05,
+            block.width,
+            0.4,
+            f"그리지 못했습니다 — {problem or '값을 읽지 못했습니다.'}",
+            VALUE_PT * scale,
+            color=MUTED,
+        )
+        return
+    categories, lines = chart_rows(data, chart_of.periods)
+    if not categories:
+        _box(
+            page,
+            block.left,
+            below + 0.05,
+            block.width,
+            0.4,
+            "아직 센 값이 없습니다.",
+            VALUE_PT * scale,
+            color=MUTED,
+        )
+        return
+    chart_data = CategoryChartData()  # type: ignore[no-untyped-call]
+    chart_data.categories = categories
+    for label, values in lines:
+        chart_data.add_series(label, values)  # type: ignore[no-untyped-call]
+    graphic = page.shapes.add_chart(
+        XL_CHART_TYPE.LINE_MARKERS,
+        Inches(block.left),
+        Inches(below),
+        Inches(block.width),
+        Inches(CHART_IN),
+        chart_data,
+    )
+    chart = graphic.chart
+    chart.font.size = Pt(SMALL_PT)
+    chart.font.name = FONT
+    chart.has_legend = len(lines) > 1
+    if chart.has_legend:
+        chart.legend.position = XL_LEGEND_POSITION.BOTTOM
+        chart.legend.include_in_layout = False
+
+
+def shown_of(data: SeriesOut) -> str:
+    """무엇을 그리나 — 화면(`MetricHomeWidget.shownOf`)과 같은 규칙: 분모나 조건 비율이면
+    비율, 집계가 건수가 아니면 그 값, 아니면 건수."""
+    if data.denominator is not None or data.measure == "share":
+        return "ratio"
+    return "count" if data.measure == "count" else "value"
+
+
+def chart_rows(
+    data: SeriesOut, periods: int
+) -> tuple[list[str], list[tuple[str, list[float | None]]]]:
+    """(기간 이름들, [(선 이름, 기간마다 값)]) — 끝에서 `periods` 기간만. 값이 없는 기간은 빈칸
+    (0 으로 채우지 않는다 — 분모가 아직 없는 달을 0 으로 그리면 급락으로 보인다)."""
+    shown = shown_of(data)
+    labels: dict[str, str] = {}
+    for line in data.lines:
+        for point in line.points:
+            labels.setdefault(point.period, point.label)
+    order = sorted(labels)[-periods:]
+    lines: list[tuple[str, list[float | None]]] = []
+    for line in data.lines:
+        by_period = {point.period: point for point in line.points}
+        values: list[float | None] = []
+        for period in order:
+            found = by_period.get(period)
+            if found is None:
+                values.append(None)
+            elif shown == "ratio":
+                values.append(found.ratio)
+            elif shown == "value":
+                values.append(found.value)
+            else:
+                values.append(float(found.count))
+        lines.append((line.label, values))
+    return [labels[one] for one in order], lines
 
 
 def _note(area: AreaOut, continued: int = 0) -> str | None:

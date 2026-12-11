@@ -21,6 +21,8 @@ const candidate = {
   hits: 4,
   people: 2,
   vias: ['resolve', 'search'],
+  source_rows: 0,
+  origins: [],
   status: 'pending',
   object_id: null,
   object_label: null,
@@ -80,6 +82,37 @@ describe('별칭 후보', () => {
     await waitFor(() => expect(aliasCandidateApi.attach).toHaveBeenCalledWith('c1', 'o1', true))
     expect(screen.getByText(/Ansys Fluent의 별칭으로 추가했습니다/)).toBeInTheDocument()
     expect(onDone).toHaveBeenCalled()
+  })
+
+  it('원천이 보낸 코드면 어느 원천이 몇 줄로 보냈는지 적는다(ADR 0119)', async () => {
+    aliasCandidateApi.list.mockResolvedValue({
+      items: [
+        {
+          ...candidate,
+          text: 'M404',
+          hits: 0,
+          people: 0,
+          vias: ['datasource'],
+          source_rows: 12,
+          origins: [
+            {
+              key: 'datasource:mes',
+              kind: 'datasource',
+              label: '데이터 소스 「MES 생산실적」',
+              rows: 12,
+            },
+          ],
+        },
+      ],
+      total: 1,
+      limit: 50,
+      offset: 0,
+    })
+    const { AliasCandidatesDialog } = await import('@/modules/objects/AliasCandidatesDialog')
+    render(<AliasCandidatesDialog onClose={() => {}} onDone={() => {}} />)
+    await waitFor(() => expect(screen.getByText('M404')).toBeInTheDocument())
+    expect(screen.getByText('툴 · 원천: 데이터 소스 「MES 생산실적」 12줄')).toBeInTheDocument()
+    expect(screen.queryByText(/0번/)).not.toBeInTheDocument()
   })
 
   it('미리 셈한 「이것 아닐까」 면 언제 셈했는지 보인다(ADR 0074)', async () => {

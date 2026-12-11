@@ -840,6 +840,9 @@ def test_지표_그림_자리는_올릴_파일로_보지_않는다(tmp_path: Pat
     「그림 파일이 아닙니다」 로 막으면 지표 그림이 든 문서를 못 올린다."""
     body = (
         "# 보고\n\n![월 인입률](metric:cases_monthly)\n\n![추이](metric:cases?split=symptom)\n"
+        # 문서 속 뷰 · 저장한 분석(ADR 0119)도 같다.
+        "\n![미결](view:claim/0b6f7c1e-1111-4222-8333-944455556666)\n"
+        "\n![대책 효과](analysis:cases_monthly/0b6f7c1e-1111-4222-8333-944455556666)\n"
     )
     assert sp_docpush.unconverted(body) == []
     (one,) = sp_docpush.prepare(tmp_path, [_item(_doc(tmp_path, "지표", body))])

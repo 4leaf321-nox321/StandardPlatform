@@ -16,6 +16,7 @@ import {
   DrillLink,
   Stat,
   interval,
+  useAnalysisFetch,
 } from '@/modules/metrics/analysis/common'
 import { ByPicker, FocusNote, SprtScanTable } from '@/modules/metrics/analysis/Scan'
 import type { Focus } from '@/modules/metrics/analysis/Scan'
@@ -51,6 +52,8 @@ export interface AnalysisViewProps {
 }
 
 export function SprtView({ metric, read, initial = {} }: AnalysisViewProps) {
+  // 남긴 결과(ADR 0119)를 열면 서버에 묻지 않고 그것을 그린다.
+  const analysis = useAnalysisFetch()
   const dim = metric.spec.denominator?.on[0] ?? ''
   const dimInfo = metric.dims.find((one) => one.name === dim)
   const values = useResource(
@@ -93,7 +96,7 @@ export function SprtView({ metric, read, initial = {} }: AnalysisViewProps) {
   const result = useResource<SprtResult | null>(
     () =>
       ready && !scanning
-        ? metricsApi.analysis<SprtResult>(metric.slug, 'sprt', asked, { filters })
+        ? analysis<SprtResult>(metric.slug, 'sprt', asked, { filters })
         : Promise.resolve(null),
     [metric.slug, key],
   )
@@ -101,7 +104,7 @@ export function SprtView({ metric, read, initial = {} }: AnalysisViewProps) {
   const scan = useResource<SprtScanResult | null>(
     () =>
       ready && scanning
-        ? metricsApi.analysis<SprtScanResult>(
+        ? analysis<SprtScanResult>(
             metric.slug,
             'sprt/scan',
             { ...asked, by },
