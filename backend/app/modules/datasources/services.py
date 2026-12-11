@@ -4191,8 +4191,12 @@ def profile_facts(db: Session) -> list[extensions.ProfileFact]:
         marks[f"source:{source.slug}"] = f"데이터 소스 「{source.name}」"
     if not lines:
         return []
+    # 늘어놓는 것은 앞 몇 곳만 — 낡음 표시(`marks`)는 전부 남긴다(ADR 0118).
     return [
         extensions.ProfileFact(
-            key="datasources", label="들어오는 곳", lines=[" · ".join(lines)], marks=marks
+            key="datasources",
+            label="들어오는 곳",
+            lines=[extensions.listed(lines, "곳")],
+            marks=marks,
         )
     ]

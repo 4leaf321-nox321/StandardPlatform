@@ -52,10 +52,11 @@ MAX_CHARS = 1_000_000
 IMAGE = re.compile(
     r"(?P<head>!\[[^\[\]\n]*\]\()(?P<target>[^()\[\]\s?]+)(?P<query>\?w=\d{1,3})?\)"
 )
-REMOTE = ("photo:", "http://", "https://", "data:", "/", "#", "mailto:")
+REMOTE = ("photo:", "metric:", "http://", "https://", "data:", "/", "#", "mailto:")
 #: 본문에 그대로 남겨도 되는 그림 자리 — 이미 플랫폼의 것과 바깥 주소. 그 밖은 올릴 파일이어야
 #: 한다(아니면 로컬 경로가 본문에 남는다).
-KEPT = ("photo:", "http://", "https://")
+#: `metric:` 은 문서 속 지표 그림(ADR 0118) — 열 때 플랫폼이 그린다.
+KEPT = ("photo:", "metric:", "http://", "https://")
 INLINE_CODE = re.compile(r"`[^`\n]*`")
 FENCES = ("```", "~~~")
 #: 올린 기록의 자리 — `document_push` 가 남긴 것만 적용 · 대조에 받는다.

@@ -30,6 +30,7 @@ const metricsApi = vi.hoisted(() => ({
   dims: vi.fn(),
   createAlert: vi.fn(),
   coverageWays: vi.fn(),
+  savedAnalyses: vi.fn(() => Promise.resolve([])),
 }))
 vi.mock('@/modules/metrics/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/modules/metrics/api')>()),
@@ -235,7 +236,9 @@ describe('분석 탭', () => {
     expect(changes).toBeDisabled()
     expect(screen.getByText(/계절 · 변화점 — 건수 지표에서만 됩니다/)).toBeInTheDocument()
     // 물음 번호 차례 — 수명이 파레토보다 먼저, 처음 되는 것이 골라져 있다.
-    const buttons = screen.getAllByRole('button').map((one) => one.textContent)
+    const buttons = within(screen.getByRole('group', { name: '분석 고르기' }))
+      .getAllByRole('button')
+      .map((one) => one.textContent)
     expect(buttons.slice(0, 2)).toEqual(['수명 · B수명', '파레토 · 집중도'])
     await waitFor(() => expect(metricsApi.analysis).toHaveBeenCalled())
     expect(metricsApi.analysis.mock.calls[0][1]).toBe('life')

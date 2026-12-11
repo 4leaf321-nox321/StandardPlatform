@@ -41,22 +41,39 @@ interface Props {
 
 type Point = MetricSeries['lines'][number]['points'][number]
 
-type Shown = 'ratio' | 'value' | 'count'
+export type Shown = 'ratio' | 'value' | 'count'
 
 /** 이 지표가 무엇을 그리나 — **지표마다 한 번** 정한다. 점마다 「있는 것」 을 고르면 분모가
  * 아직 없는 기간에 비율 자리로 건수가 서서(1000대당 2.5 옆에 300) 한 선에 다른 것이 섞였다
  * (2026-10-08). 상세 화면과 같은 규칙: 분모나 조건 비율이면 비율, 집계가 건수가 아니면 그
  * 값, 아니면 건수. */
-function shownOf(data: MetricSeries): Shown {
+export function shownOf(data: MetricSeries): Shown {
   if (data.denominator || data.measure === 'share') return 'ratio'
   return data.measure === 'count' ? 'count' : 'value'
 }
 
 /** 그 기간의 값 — 없으면(분모가 아직 없는 기간 · 값이 없는 평균) null, 그림에서는 빈칸. */
-function valueOf(point: Point, shown: Shown): number | null {
+export function valueOf(point: Point, shown: Shown): number | null {
   if (shown === 'ratio') return point.ratio
   if (shown === 'value') return point.value
   return point.count
+}
+
+/** 추이를 그림의 줄로 — 기간마다 한 줄, 선마다 한 칸. 끝에서 `periods` 기간만. 문서 속 지표
+ * 그림(`MetricFigure`, ADR 0118)도 같은 규칙으로 그린다. */
+export function seriesRows(data: MetricSeries, periods: number): Record<string, unknown>[] {
+  const shown = shownOf(data)
+  const byPeriod = new Map<string, Record<string, unknown>>()
+  for (const line of data.lines) {
+    for (const point of line.points) {
+      const row = byPeriod.get(point.period) ?? { period: point.period, name: point.label }
+      row[line.label] = valueOf(point, shown)
+      byPeriod.set(point.period, row)
+    }
+  }
+  return [...byPeriod.values()]
+    .sort((a, b) => String(a.period).localeCompare(String(b.period)))
+    .slice(-periods)
 }
 
 export function MetricHomeWidget({
@@ -96,19 +113,7 @@ export function MetricHomeWidget({
   }, [metric.metric_slug, metric.split])
 
   const shown = data ? shownOf(data) : 'count'
-  const rows = useMemo(() => {
-    const byPeriod = new Map<string, Record<string, unknown>>()
-    for (const line of data?.lines ?? []) {
-      for (const point of line.points) {
-        const row = byPeriod.get(point.period) ?? { period: point.period, name: point.label }
-        row[line.label] = valueOf(point, shown)
-        byPeriod.set(point.period, row)
-      }
-    }
-    return [...byPeriod.values()]
-      .sort((a, b) => String(a.period).localeCompare(String(b.period)))
-      .slice(-HOME_PERIODS)
-  }, [data, shown])
+  const rows = useMemo(() => (data ? seriesRows(data, HOME_PERIODS) : []), [data])
 
   // 한 줄일 때만 마지막 값과 앞 기간의 차이를 적는다 — 여러 줄이면 어느 줄의 것인지 모호하다.
   const single = data && data.lines.length === 1 ? data.lines[0] : null

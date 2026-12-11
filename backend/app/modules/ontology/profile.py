@@ -17,11 +17,11 @@ from app.modules.objects import typecounts
 from app.modules.objects.models import ObjectInstance
 from app.modules.ontology.models import ObjectType
 from app.shared import viewlimits
-from app.shared.extensions import ProfileFact, count_text
+from app.shared.extensions import PROFILE_SHOWN, ProfileFact, count_text, listed
 from app.shared.permissions import visible_owner_clause
 
 #: 한 줄에 늘어놓는 타입 수 — 그 밖은 「그 밖에 N종」.
-SHOWN = 12
+SHOWN = PROFILE_SHOWN
 
 
 def _counts(db: Session) -> dict[uuid.UUID, int]:
@@ -31,9 +31,7 @@ def _counts(db: Session) -> dict[uuid.UUID, int]:
 
 
 def _listed(rows: list[tuple[ObjectType, int]]) -> str:
-    head = " · ".join(f"{row.label} {count_text(count)}" for row, count in rows[:SHOWN])
-    rest = len(rows) - SHOWN
-    return head + (f" · 그 밖에 {rest}종" if rest > 0 else "")
+    return listed([f"{row.label} {count_text(count)}" for row, count in rows], "종", SHOWN)
 
 
 def facts(db: Session, user: User | None = None) -> list[ProfileFact]:
@@ -77,7 +75,7 @@ def facts(db: Session, user: User | None = None) -> list[ProfileFact]:
     if outside:
         lines.append(
             "정본이 바깥인 타입(여기서 못 고친다) — "
-            + " · ".join(f"{row.label}({row.managed_by})" for row in outside)
+            + listed([f"{row.label}({row.managed_by})" for row in outside], "종", SHOWN)
         )
         marks.update(
             {
@@ -89,5 +87,5 @@ def facts(db: Session, user: User | None = None) -> list[ProfileFact]:
         )
     opened = [row.label for row in kinds if row.core]
     if opened:
-        lines.append("코어 공개(바깥 시스템이 받아 간다) — " + " · ".join(opened))
+        lines.append("코어 공개(바깥 시스템이 받아 간다) — " + listed(opened, "종", SHOWN))
     return [ProfileFact(key="types", label="담긴 것", lines=lines, marks=marks)]

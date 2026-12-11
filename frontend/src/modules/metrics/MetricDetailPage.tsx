@@ -16,6 +16,7 @@
 import { Suspense, lazy, useMemo, useState } from 'react'
 import { Link, useLocation, useParams, useSearchParams } from 'react-router-dom'
 
+import { DefinitionCheckBadge } from '@/modules/checks/DefinitionCheckBadge'
 import { MetricInsightsTab } from '@/modules/insights/MetricInsightsTab'
 import { AlertsTab } from '@/modules/metrics/AlertsTab'
 import { metricsApi } from '@/modules/metrics/api'
@@ -36,6 +37,7 @@ import {
   shownNumber,
   sourceIssueNotice,
 } from '@/modules/metrics/metricDrill'
+import { CopyFigureMarker, figureMarker } from '@/modules/metrics/MetricFigure'
 import { Chart } from '@/shared/charts'
 import { LazyPlot } from '@/shared/charts/LazyPlot'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
@@ -323,7 +325,13 @@ function MetricDetail({ slug }: { slug: string }) {
   return (
     <div className="mx-auto max-w-6xl space-y-6">
       <PageHeader
-        title={found.label}
+        title={
+          <span className="flex items-center gap-2">
+            {found.label}
+            {/* 사람이 이 지표의 뜻을 확인했나(ADR 0118) — 검증을 안 쓰는 설치에서는 안 보인다. */}
+            <DefinitionCheckBadge kind="metric" slug={found.slug} />
+          </span>
+        }
         description={found.description || `${found.source_type_label} · ${found.measure_label}`}
         back={{ to: '/metrics', label: '지표' }}
       />
@@ -591,6 +599,18 @@ function MetricDetail({ slug }: { slug: string }) {
               />
               구성비(%) — 기간마다 100%
             </label>
+            {/* 문서 속 살아 있는 지표 그림(ADR 0118) — 지금 고른 그대로의 표시. */}
+            <span className="pb-1">
+              <CopyFigureMarker
+                marker={figureMarker(found.label, found.slug, {
+                  split: split || undefined,
+                  filters,
+                  period_from: periodFrom || undefined,
+                  period_to: periodTo || undefined,
+                  composition: seriesShare,
+                })}
+              />
+            </span>
           </div>
           {series.error && <ErrorNotice error={series.error} />}
           {series.data &&

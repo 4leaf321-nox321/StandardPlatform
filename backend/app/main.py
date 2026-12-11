@@ -37,6 +37,8 @@ from app.modules.board import models as board_models
 from app.modules.board import routes as board_routes
 from app.modules.board import services as board_services
 from app.modules.bundles import routes as bundles_routes
+from app.modules.checks import routes as checks_routes
+from app.modules.checks import services as checks_services
 from app.modules.coreapi import routes as coreapi_routes
 from app.modules.datasources import routes as datasources_routes
 from app.modules.datasources import services as datasources_services
@@ -190,6 +192,8 @@ def _api_router(settings: Settings) -> APIRouter:
     router.include_router(review_routes.router)
     # 사람이 맞다고 한 「질문 → 호출」 — 비슷한 질문의 예시로 AI 에게 돌려준다(ADR 0111).
     router.include_router(aiexamples_routes.router)
+    # 사람이 뜻을 확인한 정의 · 지표 — 확인한 때의 지문과 지금을 견준다(ADR 0118).
+    router.include_router(checks_routes.router)
 
     # --- 확장의 라우터 ---------------------------------------------------
     # 코어는 확장을 import 하지 않는다. 이름으로 찾아 붙이는 자리가 여기 하나다.
@@ -304,6 +308,8 @@ def _register_extensions() -> None:
     extensions.register_stats(jobs_services.stats)
     # 계산에 실패했거나 오래 안 센 지표 — 밤의 타이머가 조용히 멎는 것은 같은 실패 방식이다.
     extensions.register_maintenance(metrics_services.maintenance)
+    # 검증 뒤 바뀐 정의 · 지표(ADR 0118) — 확인한 사람이 다시 본다.
+    extensions.register_maintenance(checks_services.maintenance)
     extensions.register_stats(metrics_services.stats)
     # 플랫폼 자기소개의 자동 요약(ADR 0019) — 담긴 것 · 들어오는 곳 · 지표. 서버 모듈은
     # 모으기만 한다(도메인 표를 모른다).

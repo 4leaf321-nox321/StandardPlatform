@@ -417,3 +417,63 @@ class HomeMetric(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )
+
+
+#: 저장한 분석의 이름 · 설명 길이.
+SAVED_NAME_MAX = 120
+SAVED_DESCRIPTION_MAX = 1_000
+
+
+class MetricSavedAnalysis(Base):
+    """저장한 분석 — 지표 하나 · 분석 하나 · 그 인자에 붙인 이름(ADR 0118).
+
+    대책 효과(전후 비교의 적용일 · 모델 거르기)나 클레임 예측의 보증 기간을 매번 다시 고르면,
+    같은 물음에 사람마다 · 달마다 다른 인자로 답하게 된다. 그래서 인자를 이름 붙여 두고 부서와
+    함께 쓰며, AI 도 같은 이름으로 다시 부른다.
+
+    **결과는 저장하지 않는다** — 열 때마다 그 사람의 눈(보이는 부서)으로 지금 셀에서 다시 센다.
+    결과를 남기면 다른 부서 사람이 못 볼 수가 새고, 낡은 결론이 「저장된 답」 으로 남는다.
+    `workspace_id` 가 있으면 그 부서가 함께 쓰고, 없으면 만든 사람 것이다(저장된 뷰와 같은
+    규칙).
+    """
+
+    __tablename__ = "metric_saved_analyses"
+    __table_args__ = (
+        UniqueConstraint(
+            "metric_id", "owner_id", "name", name="uq_metric_saved_analyses_name"
+        ),
+    )
+
+    id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), primary_key=True, default=uuid.uuid4
+    )
+    metric_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("metric_defs.id", ondelete="CASCADE"), index=True
+    )
+    owner_id: Mapped[uuid.UUID] = mapped_column(
+        PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="CASCADE"), index=True
+    )
+    workspace_id: Mapped[uuid.UUID | None] = mapped_column(
+        PgUUID(as_uuid=True),
+        ForeignKey("workspaces.id", ondelete="CASCADE"),
+        nullable=True,
+        index=True,
+    )
+    """있으면 그 부서가 함께 쓴다. NULL 은 만든 사람 것."""
+    name: Mapped[str] = mapped_column(String(SAVED_NAME_MAX))
+    description: Mapped[str] = mapped_column(Text, default="", server_default="")
+    recipe: Mapped[str] = mapped_column(String(20))
+    """분석 이름(`recipes.registry` — `pareto` · `cutin` …). 값마다 훑기는 인자 `by` 로 가른다
+    (`changes` · `sprt` 에 `by` 가 있으면 훑기 경로)."""
+    params: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    """분석 경로의 쿼리 그대로 — {이름: 글자}, 거르기는 `d.<기준>`. 경보의 `params` 와 같은
+    모양이다."""
+    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
+    """지표 정의를 고친 뒤 이 인자가 안 맞게 된 까닭 — 알림을 한 번만 보내려고 적는다. 화면 ·
+    AI 에 보이는 「안 맞음」 은 읽을 때마다 지금 정의로 다시 판정한다(`saved.problem`)."""
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), nullable=False
+    )
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False
+    )

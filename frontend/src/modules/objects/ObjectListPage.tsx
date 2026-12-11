@@ -29,6 +29,7 @@ import {
   X,
 } from 'lucide-react'
 
+import { DefinitionCheckBadge } from '@/modules/checks/DefinitionCheckBadge'
 import { ontologyApi } from '@/modules/ontology/api'
 import type { OntologySchema } from '@/modules/ontology/api'
 import { workspaceApi } from '@/modules/workspaces/api'
@@ -555,6 +556,8 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
                     확인이 없으면, 타입이 여럿일 때 「내가 뭘 열었지」 를 묻게 된다. */}
                 <TypeIcon name={type.icon} className="size-5" />
                 {type.label}
+                {/* 사람이 이 타입의 뜻을 확인했나(ADR 0118) — 검증을 안 쓰는 설치에서는 안 보인다. */}
+                {!isSystem && <DefinitionCheckBadge kind="type" slug={type.slug} />}
                 {/* 구현한 인터페이스 — 누르면 다른 타입과 함께 보는 목록으로 간다. */}
                 {(type.interface_slugs ?? []).map((slug) => (
                   <Link

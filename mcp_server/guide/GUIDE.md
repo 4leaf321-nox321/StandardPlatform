@@ -5,7 +5,7 @@
 읽어 준다. 이 파일만 고치면 모두에게 즉시 반영된다(서버 재시작도 필요 없다).
 
 주제 구분자: `<!--@ 주제이름 -->`. 순서는 상관없다. -->
-GUIDE_VERSION: 2026-12-08a
+GUIDE_VERSION: 2026-12-09b
 
 <!--@ overview -->
 ## 무엇을 하려는가 → 어떤 도구
@@ -41,6 +41,7 @@ GUIDE_VERSION: 2026-12-08a
 | **세어 둔 수에서 추론** — 「B10 수명」 「전작보다 나빠졌나」 「관리도 신호」 「언제 바뀌었나」 「몰려 있나」 | `metric_list` 의 `analyses` → `metric_analyze(slug, recipe, options=)` | **셀을 받아 직접 계산하지 않는다.** `caveats` 를 그대로 전하고, `unreachable` 인 B수명은 값이 없다 — `get_guide(topic="metrics")` 의 「분석」 |
 | **전작의 몇 배인가** — 「새 모델 인입률이 전작의 몇 배 · 시장마다 전부」 | `metric_analyze(slug, "ratio", options={"target", "reference_via", "by"})` | 배율은 **95% 구간과 함께**. `by` 는 값 **전부**(시장 전수표). `unclear` 는 「같다」 가 아니다(ADR 0082) |
 | **요즘 무엇이 울렸나** — 「내 경보」 「새로 나빠진 모델 있나」 | `metric_alerts(slug=)` · 경보 하나는 `alert_id`(`check=True` 면 지금 확인) | 발생은 「그때 처음 본 결론」 — 지금도 그런지는 `metric_analyze` 로 |
+| **이름 붙은 분석** — 「대책 효과 분석 다시」 「저장해 둔 그 관리도」 · 「이 인자로 저장해 둬」 | `metric_list` 의 `saved_analyses` → `metric_analyze(slug, saved=id)` · 저장은 `metric_analysis_save(apply=false)` → 사람 확인 → `apply=true` | 결과가 아니라 **인자**를 저장한다 — 열 때마다 지금 셀에서 다시 센다. `problem` 이 있으면 지표 정의가 바뀌어 안 맞는다 — 그 까닭을 전한다. 부서와 함께(`workspace`)는 그 부서 관리자만, 사람이 그렇게 말했을 때만. 지우기는 `config_delete(kind="metric_saved_analysis")` |
 | **「나빠지면 알려 줘」** — 경보 걸기 · 이름 · 끄기 | `metric_alert_save(apply=false)` → 사람 확인 → `apply=true` | 미리 보기가 지금 분석을 한 번 돌려 보인다. 인자는 못 고친다 — 새로 걸고 옛 것은 `config_delete(kind="metric_alert")` |
 | **요즘 뭐가 이상한가 · 무엇부터 볼까** | `insights()` → 근거는 `metric_analyze` 로 같은 인자 | 플랫폼이 스스로 훑은 **후보**다 — 「몇 배 · 몇 건」 · q · 잠정을 그대로 옮기고 원인을 단정하지 않는다. 비었다고 「이상 없음」 이 아니다(그 지표의 셀이 든 부서를 다 봐야 보인다). 결론마다 `url`(그 분석 화면)을 함께 |
 | 「그건 확인했어」 · 지금 다시 훑기 · 잡음뿐인 지표 끄기 | `insight_manage(action="dismiss" · "restore" · "scan" · "mute" · "unmute")` | **시스템 관리자.** 모두 되돌릴 수 있다. 사람이 확인했다고 한 결론만 내린다 — 네 판단으로 내리지 않는다 |
@@ -242,6 +243,12 @@ GUIDE_VERSION: 2026-12-08a
 따르는 공통 모양, 각각 공통 `properties` 와 `implementers`) · `types`(타입, 각각 `properties`
 와 `key_policy` · `interface_slugs`) · `relation_types` · `data_types`(속성이 받는 값의 종류).
 타입 속성에 `interface_slug` 가 붙어 있으면 **공통 속성**이다 — 모양은 그 인터페이스에서 바꾼다.
+
+타입의 `checked` 는 **사람이 그 뜻을 확인했나**다(ADR 0118) — `state` 가 `checked`(검증됨 —
+`checked_by` · `checked_at` · 근거 `note`) · `changed`(검증한 뒤 이름 · 설명 · 속성의 뜻이 바뀜) ·
+`unchecked`. 아무도 검증을 안 쓰는 설치에서는 `null` 이다. 답에 쓸 때 `changed` 면 「확인한 뒤
+바뀌었다」 고 말하고, 검증된 타입의 뜻을 바꾸는 가져오기는 미리 보기 `warnings` 에 그렇게 뜬다 —
+사람에게 보이고 판단을 받는다. **검증 · 해제는 사람만**(화면, 관리자) — 토큰으로는 막힌다.
 
 `ontology_import(schema, apply)` 의 `schema` 는 같은 모양이다. 묶음은 `parent_slug` 로
 **두 단계**까지 세운다 — 타입이 백 개가 되면 묶음이 평평하게 늘어서고, 그때 「어디에 속한
@@ -1083,6 +1090,23 @@ objects_summary("equip", group_by="type")        # 어느 타입이 몇 건
      — 그 밖의 형식은 PNG 로 바꿔 올린다.
   - 셸이 없어 못 올리면 그 자리에 `> 그림: <캡션>` 을 남기고 사용자에게 화면에서 올려 달라고 한다.
   - 본문에서 그림 줄을 빼도 첨부는 남는다(옛 판이 그 그림을 가리킨다). 떼는 것은 사람이 화면에서.
+- **지표 그림 — 문서에 지금 값으로 그려지는 추이**(ADR 0118). 보고서 · 회의록에 「증상별 월 인입」
+  을 숫자를 베껴 넣지 않고 **물음을 적는다** — 본문에 제 줄 하나로:
+
+  ```
+  ![증상별 월 인입](metric:<지표 slug>?split=<기준>&d.<기준>=<값>&period_from=2026-01-01&periods=12)
+  ```
+
+  - 인자는 `metric_query` 와 같다 — `split`(나눌 기준) · `d.<기준>=<값>`(거르기, 값이 비면 「값 없음」) ·
+    `period_from` · `period_to`(YYYY-MM-DD) · `composition=true`(비중) · `periods`(그릴 기간 수, 기본 12 ·
+    최대 120). 모르는 인자는 그림 아래 「그림에 쓰지 않은 인자」 로 적힐 뿐 오류가 아니다.
+  - **열 때마다 보는 사람의 부서 범위로 지금 값을 다시 센다** — 문서에 숫자가 굳지 않는다. 그래서 같은
+    문서도 사람마다 · 날마다 다를 수 있고, 지난 판을 열어도 그 판을 쓴 때의 값이 아니라 지금 값이다
+    (화면이 그렇게 밝힌다). **그때의 숫자를 남겨야 하는 결론 문장은 숫자를 글로 함께 적는다.**
+  - 표시 줄은 사람이 지표 상세 「추이」 탭의 「문서용 그림 표시 복사」 로도 만든다 — 같은 꼴.
+  - 그림 아래에 계산 시각과 「지표 열기」(그 추이 화면)가 붙는다. 지표가 없거나 볼 수 없으면 문서는
+    그대로 서고 그 자리에 「지표 「…」 를 읽을 수 없습니다 — <까닭>」.
+  - 정제 키트의 `document_push` 는 `metric:` 줄을 올릴 파일로 보지 않고 그대로 둔다.
 
 ## 여러 행 한 번에 — 작업이 된다
 
@@ -1708,6 +1732,8 @@ Standard Platform 으로 띄운 플랫폼(허브 · 쌍둥이 · 그룹마다의
 3. `platform_profile_update(summary=, notes=)` 미리 보기(다른 에이전트가 볼 안내문 첫머리까지)를
    사람에게 보이고, 확인을 받아 `apply=true`. 글을 안 바꾸고 저장만 해도 「지금 것을 보고 썼다」 가
    남아 `stale` 이 비워진다. 서버 화면(서버 › 플랫폼 자기소개)에서도 고친다.
+   미리 보기의 `warnings` 는 **지시처럼 읽히는 자리**다 — 쓰는 도구 이름 · `apply=true` · 주소.
+   자기소개는 모든 에이전트의 안내문 첫머리에 실리므로, 그런 말은 빼고 뜻만 남긴다.
 
 - **로그인 없이 읽힌다**(사람이 쓴 소개만 — 지금 담긴 것은 로그인한 사람에게만) — 토큰 · 내부
   주소 · 사람 이름을 적지 않는다.
@@ -1908,7 +1934,9 @@ Standard Platform 으로 띄운 플랫폼(허브 · 쌍둥이 · 그룹마다의
 
 1. `metric_list()` — 세어 둔 지표가 있나. `dims[]` 가 묶을 수 있는 기준, `grain` 이 기간 단위,
    `denominator` 가 있으면 비율이 나온다. `broken` 이 있으면 그 지표는 지금 안 센다 — 사용자에게
-   알린다.
+   알린다. `checked` 는 사람이 그 정의(분모 · 거르기)를 확인했나 — 같은 이름의 지표가 여럿이면
+   `checked` 인 것을 먼저 쓰고, `changed`(확인한 뒤 정의가 바뀜)면 답에 그렇게 적는다.
+   `metric_query` 의 답(맨 위 `checked`)에도 같은 것이 온다.
 2. `metric_query(slug, shape=, dims=, by=, filters=, …)` —
    - `table`: 기준별 셀. `by=["period"]` 면 기간별, `by=["cohort"]` 면 코호트별.
    - `series`: 기간순 추이 — 빈 기간은 0, `prev` 전기, `yoy` 전년 동기. `split` 으로 선 나누기.
@@ -2097,6 +2125,16 @@ Standard Platform 으로 띄운 플랫폼(허브 · 쌍둥이 · 그룹마다의
 몇 기간 안의 것. `metric_alerts` 는 내 경보와 최근 발생을 읽고, 걸기 · 이름 · 끄기는 `metric_alert_save`(미리 보기 먼저 — 그 인자로 지금 분석을 돌려 보인다), 지우기는 `config_delete(kind="metric_alert")`. 발생의
 `link` 인자를 `metric_analyze` 의 `options` · `filters` 로 옮기면 지금 셀로 다시 본다 — 발생은 그때의
 결론이고 원인이 아니다. 사람에게는 발생의 `url`(그 분석 화면)을 `created_at` 과 함께 준다.
+
+**저장한 분석 — 이름 붙인 인자(ADR 0118).** 대책 효과(전후 비교의 적용일 · 모델 거르기)나 클레임
+예측의 보증 기간을 매번 다시 고르면, 같은 물음에 회의마다 다른 인자로 답하게 된다. 사람이 분석
+탭에서 「분석 저장」 을 누르거나 `metric_analysis_save` 로 저장한 것이 `metric_list` 의
+`saved_analyses[]`(`{id, name, recipe, options, filters, owner, workspace, problem}`)에 실린다 — 내
+것과 내 부서와 함께 쓰는 것만. 사람이 그 이름으로 물으면 `metric_analyze(slug, saved=id)` 로 **그
+인자 그대로** 돌린다(준 `options` · `filters` 는 위에 덮는다 — 「같은 분석을 이번 달로」). 결과는
+저장된 것이 아니라 지금 셀에서 그 사람의 눈으로 다시 센 것이다. `problem` 이 있으면 지표 정의가
+바뀌어 기준이 사라졌거나 그 분석이 이제 안 된다 — 돌리지 말고 그 까닭과 함께 사람에게 알린다
+(주인에게는 정의가 바뀐 그때 알림이 한 번 갔다).
 
 **방문(재방문).** 같은 제품의 기록을 시리얼로 이어 보려면 정의에 `visits` 를 둔다 —
 `{"key": "properties.<시리얼 칸>", "within_days": 90}`. 그러면 기준 주소 `visit.number`(차례 1 · 2 ·

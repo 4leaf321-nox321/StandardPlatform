@@ -230,9 +230,12 @@ def live_facts(db: Session) -> list[extensions.ProfileFact]:
                 key="extensions",
                 label="확장",
                 lines=[
-                    " · ".join(
-                        f"{name}({description(name)})" if description(name) else name
-                        for name in names
+                    extensions.listed(
+                        [
+                            f"{name}({description(name)})" if description(name) else name
+                            for name in names
+                        ],
+                        "개",
                     )
                 ],
                 marks={f"extension:{name}": f"확장 「{name}」" for name in names},

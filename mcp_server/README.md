@@ -116,7 +116,7 @@ cp -r skill/standardplatform ~/.claude/skills/standardplatform   # 선택. 한 �
 
 스텁엔 안내 본문이 없으므로 **한 번 깔면 다시 복사할 일이 없다.**
 
-## 도구 123개
+## 도구 124개
 
 수는 시험이 `server.py` 와 대조한다(`tests/test_server.py`) — 도구를 더하거나 빼면 이 표와 수를 함께 고친다.
 
@@ -163,6 +163,7 @@ cp -r skill/standardplatform ~/.claude/skills/standardplatform   # 선택. 한 �
 | `metric_runs` · `metric_recompute` · `metric_home` | 계산 기록(전부/바뀐 기간만 · 그 까닭 · 실패 이유 · 규칙 판) · 지금 전부 다시 세기(시스템 관리자) · 부서 홈에 추이 그림으로 올리기/내리기(그 부서 관리자) |
 | `metric_analyze` | **분석** — 세어 둔 셀 위의 통계(ADR 0014): 수명 · B수명, 순차 검정(전작 대비), 관리도, 계절 · 변화점, 파레토 · 집중도. 셀을 받아 직접 계산하지 않는다 — 주의(`caveats`)를 그대로 전한다 |
 | `metric_alerts` · `metric_alert_save` | **내 경보와 최근 발생**(ADR 0016) — 지표를 다시 셀 때마다 저장한 분석을 돌려 처음 본 결론. 경보 하나의 발생 · 지금 확인(`check=True`) · 걸기 · 이름 · 끄기(미리 보기가 지금 분석을 한 번 돌려 보인다 — 인자는 못 고친다) |
+| `metric_analysis_save` | **분석을 이름 붙여 저장**(ADR 0118) — 그 인자로 지금 분석을 한 번 돌려 보인 뒤 저장한다. 결과는 저장하지 않고 열 때마다 다시 센다. 다시 부르기는 `metric_analyze(saved=…)`, 지우기는 `config_delete(kind="metric_saved_analysis")` |
 | `core_status` | **외부 공개(코어) 현황** — 공개 타입 · 읽을 수 있는 토큰 · 최근 수신, 그리고 **안 나가는 관계 종류 · 참조 속성**(사유 · 공개하면 나가는 타입). 시스템 관리자 |
 | `workspaces` · `notices` · `webhooks` · `board` | **읽기만** — 부서 목록(트리) · 부서가 가진 것 · 가리키는 것, 공지, 웹훅 목록 · 보낸 기록, 게시판 글 · 댓글. 그 쓰기(부서 만들기 · 통폐합 · 공지 올리기 · 웹훅 다시 보내기 · 게시판 글쓰기)는 토큰에 안 열린다 — 「계정 · 부서 · 서버 관리는 어느 범위로도 안 열린다」, 게시판은 사람이 사람에게 쓰는 자리(사람이 화면에서) |
 | `views` · `view_save` | **저장된 뷰** — 읽기 · 저장 · 고치기(부서와 함께 쓰는 뷰는 그 부서 관리자). 거르기는 `objects_list` 와 같은 모양 |

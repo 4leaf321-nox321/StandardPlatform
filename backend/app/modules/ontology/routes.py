@@ -20,6 +20,8 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.database import get_db
 from app.modules.accounts.models import User
+from app.modules.checks import services as checks
+from app.modules.checks.schemas import DefinitionCheckOut
 from app.modules.coreapi.schemas import CoreStatusOut
 from app.modules.datasources.models import DataSource
 from app.modules.jobs import routes as jobs_routes
@@ -3968,9 +3970,11 @@ def ontology_schema(
     type_ids = _type_ids(db)
 
     types: list[ObjectTypeSchema] = []
-    for row in db.scalars(
-        select(ObjectType).order_by(ObjectType.sort_order, ObjectType.label)
-    ):
+    rows = list(
+        db.scalars(select(ObjectType).order_by(ObjectType.sort_order, ObjectType.label))
+    )
+    checked = checks.states(db, "type", rows)
+    for row in rows:
         base = _type_out(
             row,
             group_slugs.get(row.nav_group_id) if row.nav_group_id else None,
@@ -3983,6 +3987,7 @@ def ontology_schema(
             ObjectTypeSchema(
                 **base.model_dump(),
                 properties=_marked(_properties_of(db, row.id), wanted),
+                checked=DefinitionCheckOut.of(checked.get(row.id)),
             )
         )
 

@@ -50,6 +50,9 @@ METRIC_ALERT = "metric.alert"
 METRIC_ALERT_FAILED = "metric.alert.failed"
 """내 경보를 돌리지 못했다(지표 정의가 바뀌어 기준이 사라졌다 등). 처음 한 번만 — 다시 되면
 조용히 돌아온다."""
+METRIC_SAVED_ANALYSIS_BROKEN = "metric.saved_analysis.broken"
+"""지표 정의가 바뀌어 내 저장한 분석의 인자가 안 맞게 됐다(기준이 사라짐 · 그 분석이 이제 안
+됨, ADR 0118). 정의를 고친 그때 한 번만 — 다시 맞게 되면 조용히 돌아온다."""
 METRIC_INSIGHT = "metric.insight"
 """알림 받기를 켠 지표의 훑기에서 새 눈여겨볼 것이 섰다(ADR 0109). **훑기 한 번에 한 통** —
 지표를 처음 훑거나 원천이 크게 바뀐 날은 수십 건이 한 번에 서서, 결론마다 보내면 그 종은 곧

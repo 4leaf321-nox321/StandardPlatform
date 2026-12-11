@@ -32,6 +32,7 @@ from app.modules.audit.models import AccessLog, AuditEntry, CutQuestion, Request
 from app.modules.auth.models import PersonalAccessToken, PortalLaunchJti, RefreshToken
 from app.modules.board.models import BoardComment, BoardPost
 from app.modules.bundles.models import BundleRun, BundleUndoEntry
+from app.modules.checks.models import DefinitionCheck
 from app.modules.datasources.models import CoreSubscription, DataSource, DataSourceRun
 from app.modules.files.models import Attachment, AttachmentTicket
 from app.modules.graph.models import (
@@ -57,6 +58,7 @@ from app.modules.metrics.models import (
     MetricInsight,
     MetricInsightWatch,
     MetricRun,
+    MetricSavedAnalysis,
     MetricValue,
 )
 from app.modules.notices.models import Notice, NoticeRead
@@ -118,6 +120,7 @@ __all__ = [
     "CutQuestion",
     "DataSource",
     "DataSourceRun",
+    "DefinitionCheck",
     "ExtensionState",
     "GraphCalcCluster",
     "GraphCalcRun",
@@ -146,6 +149,7 @@ __all__ = [
     "MetricInsight",
     "MetricInsightWatch",
     "MetricRun",
+    "MetricSavedAnalysis",
     "MetricValue",
     "NavGroup",
     "Notice",

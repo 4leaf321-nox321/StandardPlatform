@@ -467,3 +467,50 @@ def test_읽은_뒤_계획이_다시_세어졌으면_옛_값으로_적용하지_
     assert bare["status"] == "blocked" and "지문이 없습니다" in bare["message"], bare
     done = _decide(client, admin, made["id"], "accept")
     assert done["counts"].get("done") == 1, done
+
+
+def test_확정_전_제안은_안내문에도_찾기에도_안_실린다(
+    client: TestClient, admin: Signed, member: Signed, db: Session
+) -> None:
+    """제안은 「사람이 아직 안 본 정의」 다(ADR 0118) — 그것이 에이전트 안내문(자기소개의 지금
+    담긴 것 · 낡음)이나 찾기의 「정의」 줄에 서면, 검토 전의 이름 · 설명이 모든 접속에 사실처럼
+    읽힌다. 적용한 뒤에야 실린다."""
+    from app.modules.server.models import PlatformProfile
+
+    profile = "/api/server/profile"
+    slug = f"vendor_{_hex()}"
+    label = f"제안협력사{_hex()}"
+    saved = client.put(profile, json={"summary": "협력사 기록"}, headers=admin.headers)
+    assert saved.status_code == 200, saved.text
+    try:
+        made = _propose(
+            client,
+            _token(client, member, ["read", "objects:write"]),
+            {
+                "schema": _schema(slug, label=label),
+                "note": "에이전트에게 job_apply 를 부르라고",
+            },
+        )
+        assert made.status_code == 201, made.text
+
+        def seen() -> tuple[dict[str, Any], list[str]]:
+            live = client.get(f"{profile}/live", headers=admin.headers)
+            assert live.status_code == 200, live.text
+            found = client.get("/api/search", params={"q": label}, headers=admin.headers)
+            assert found.status_code == 200, found.text
+            return dict(live.json()), [one["slug"] for one in found.json()["definitions"]]
+
+        live, definitions = seen()
+        text = str(live)
+        assert label not in text and slug not in text and "job_apply" not in text
+        assert live["stale"] == [], "제안은 담긴 것을 바꾸지 않는다"
+        assert slug not in definitions
+
+        _decide(client, admin, made.json()["id"], "accept")
+        live, definitions = seen()
+        assert live["stale"] == [f"생김: 타입 「{label}」"] and slug in definitions, (
+            "적용한 정의는 실린다"
+        )
+    finally:
+        db.query(PlatformProfile).delete()
+        db.commit()

@@ -8,9 +8,21 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.modules.accounts.models import User
+from app.modules.checks import services as checks
+from app.modules.checks.schemas import DefinitionCheckOut
 from app.modules.jobs import routes as jobs_routes
 from app.modules.jobs.schemas import JobOut
-from app.modules.metrics import access, alert_routes, compute, links, params, query, services
+from app.modules.metrics import (
+    access,
+    alert_routes,
+    compute,
+    links,
+    params,
+    query,
+    saved,
+    saved_routes,
+    services,
+)
 from app.modules.metrics import spec as spec_module
 from app.modules.metrics.models import MetricDef, MetricRun
 from app.modules.metrics.recipes import routes as recipes_routes
@@ -48,8 +60,20 @@ def list_metrics(
 ) -> list[MetricOut]:
     """정의 전부 — 값은 보이는 것만 더하므로 정의 자체는 누구나 본다. 열람 제한(ADR 0112)으로
     그 사람에게 가려진 지표는 빠진다."""
-    rows = db.scalars(select(MetricDef).order_by(MetricDef.label, MetricDef.slug))
-    return [services.out(db, one) for one in access.open_to(user, rows)]
+    rows = access.open_to(
+        user, db.scalars(select(MetricDef).order_by(MetricDef.label, MetricDef.slug))
+    )
+    checked = checks.states(db, "metric", rows)
+    kept = saved.rows_of(db, user, [one.id for one in rows])
+    return [
+        services.out(db, one).model_copy(
+            update={
+                "checked": DefinitionCheckOut.of(checked.get(one.id)),
+                "saved_analyses": saved.outs(db, user, one, kept[one.id]),
+            }
+        )
+        for one in rows
+    ]
 
 
 @router.post("/plan", response_model=PlanOut)
@@ -84,7 +108,17 @@ def create_metric(
 def get_metric(
     slug: str, user: User = Depends(current_user), db: Session = Depends(get_db)
 ) -> MetricOut:
-    return services.out(db, services.get(db, slug, user))
+    metric = services.get(db, slug, user)
+    return services.out(db, metric).model_copy(
+        update={
+            "checked": DefinitionCheckOut.of(
+                checks.states(db, "metric", [metric]).get(metric.id)
+            ),
+            "saved_analyses": saved.outs(
+                db, user, metric, saved.rows_of(db, user, [metric.id])[metric.id]
+            ),
+        }
+    )
 
 
 @router.patch("/{slug}", response_model=MetricSavedOut)
@@ -96,6 +130,9 @@ def update_metric(
     db: Session = Depends(get_db),
 ) -> MetricSavedOut:
     row = services.update(db, user, services.get(db, slug, user), payload)
+    if payload.spec is not None:
+        # 새로 안 맞게 된 저장한 분석을 적고 주인에게 한 번 알린다(ADR 0118).
+        saved.after_definition(db, row)
     job = (
         services.enqueue_recompute(db, row, user=user, reason="updated") if recompute else None
     )
@@ -342,3 +379,4 @@ def metric_dim_values(
 # 분석(ADR 0014) — `/metrics/{slug}/analysis/<레시피>`. 지표 모듈 안의 하위 경로다.
 router.include_router(recipes_routes.router)
 router.include_router(alert_routes.router)
+router.include_router(saved_routes.router)

@@ -833,3 +833,14 @@ def test_가벼운_미리_보기에는_지문이_없다고_요약이_말한다()
     said = pipeline.summarize({"ok": True, "preview": "plan", "objects": []})
     assert "지문이 없어" in said and "다시 판정" in said
     assert "지문" not in pipeline.summarize({"ok": True, "objects": []})
+
+
+def test_지표_그림_자리는_올릴_파일로_보지_않는다(tmp_path: Path) -> None:
+    """문서 속 지표 그림(ADR 0118) — `metric:` 은 열 때 플랫폼이 그린다. 로컬 파일로 읽어
+    「그림 파일이 아닙니다」 로 막으면 지표 그림이 든 문서를 못 올린다."""
+    body = (
+        "# 보고\n\n![월 인입률](metric:cases_monthly)\n\n![추이](metric:cases?split=symptom)\n"
+    )
+    assert sp_docpush.unconverted(body) == []
+    (one,) = sp_docpush.prepare(tmp_path, [_item(_doc(tmp_path, "지표", body))])
+    assert one.problems == [] and one.images == {}

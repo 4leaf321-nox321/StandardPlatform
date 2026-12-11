@@ -239,7 +239,11 @@ function RevisionsDialog({
                   )}
                 </div>
                 <div className="max-h-[60vh] overflow-y-auto rounded-md border p-3">
-                  <MarkdownView body={shown.data.body} photos={photos} />
+                  <MarkdownView
+                    body={shown.data.body}
+                    photos={photos}
+                    past={shown.data.revision !== current}
+                  />
                 </div>
               </div>
             ) : (

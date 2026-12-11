@@ -18,12 +18,15 @@ const metricsApi = vi.hoisted(() => ({
   runs: vi.fn(),
   analysis: vi.fn(),
   alerts: vi.fn(),
+  savedAnalyses: vi.fn(() => Promise.resolve([])),
 }))
 vi.mock('@/modules/metrics/api', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/modules/metrics/api')>()),
   metricsApi,
 }))
 vi.mock('@/shared/charts', () => ({ Chart: () => <div>차트</div> }))
+// 검증 표시(ADR 0118)는 제 시험이 따로 본다 — 여기서는 요청을 보내지 않게.
+vi.mock('@/modules/checks/DefinitionCheckBadge', () => ({ DefinitionCheckBadge: () => null }))
 vi.mock('@/shared/charts/LazyPlot', () => ({ LazyPlot: () => <div>히트맵</div> }))
 
 /** 늦게 불러오는 탭을 기다리는 시간 — 시험 전체가 한꺼번에 돌면 기본 1초로는 모자라다. */

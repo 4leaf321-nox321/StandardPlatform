@@ -165,8 +165,18 @@ const SUBSCRIPTION: Record<string, { label: string; tone: Tone }> = {
   '': { label: '확인 전', tone: 'neutral' },
 }
 
+/** 정의 · 지표의 검증(ADR 0118) — 사람이 뜻을 확인했나. */
+const DEFINITION_CHECK: Record<string, { label: string; tone: Tone }> = {
+  checked: { label: '검증됨', tone: 'good' },
+  // **검증 뒤 바뀜은 주의다** — 틀린 것이 아니라, 확인한 뒤 뜻이 바뀌어 다시 볼 사람이 있다.
+  changed: { label: '검증 뒤 바뀜', tone: 'warn' },
+  // 미검증은 나쁨이 아니다 — 아직 아무도 뜻을 확인하지 않았다는 사실이다.
+  unchecked: { label: '미검증', tone: 'neutral' },
+}
+
 const TABLES = {
   account: ACCOUNT,
+  definition_check: DEFINITION_CHECK,
   delegation: DELEGATION,
   explode: EXPLODE,
   lineage: LINEAGE,

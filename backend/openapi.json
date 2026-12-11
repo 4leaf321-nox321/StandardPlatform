@@ -22137,6 +22137,300 @@
         ]
       }
     },
+    "/api/metrics/{slug}/saved-analyses": {
+      "get": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "List Saved",
+        "description": "이 지표의 저장한 분석 — 부서 것이 먼저, 그 안에서는 이름순. `problem` 은 지금 정의로\n다시 판정한 것이다.",
+        "operationId": "list_saved_api_metrics__slug__saved_analyses_get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SavedAnalysisOut"
+                  },
+                  "title": "Response List Saved Api Metrics  Slug  Saved Analyses Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      },
+      "post": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "Create Saved",
+        "description": "저장한다 — 인자를 분석 경로가 받는 그대로 검사하고(이름 · 종류 · 범위), 기준 이름이 이\n지표에 있는지 본다. 결과는 저장하지 않는다.",
+        "operationId": "create_saved_api_metrics__slug__saved_analyses_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavedAnalysisIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedAnalysisOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ]
+      }
+    },
+    "/api/metrics/{slug}/saved-analyses/{saved_id}": {
+      "get": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "Get Saved",
+        "operationId": "get_saved_api_metrics__slug__saved_analyses__saved_id__get",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "saved_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Saved Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedAnalysisOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "Update Saved",
+        "description": "이름 · 설명만 — 인자를 바꾸려면 분석 탭에서 다시 저장한다.",
+        "operationId": "update_saved_api_metrics__slug__saved_analyses__saved_id__patch",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "saved_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Saved Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SavedAnalysisPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedAnalysisOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ]
+      },
+      "delete": {
+        "tags": [
+          "metrics"
+        ],
+        "summary": "Delete Saved",
+        "operationId": "delete_saved_api_metrics__slug__saved_analyses__saved_id__delete",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "saved_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Saved Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ]
+      }
+    },
     "/api/insights": {
       "get": {
         "tags": [
@@ -27026,6 +27320,215 @@
           "ontology:write"
         ],
         "x-sp-admin": "system"
+      }
+    },
+    "/api/definition-checks/changed": {
+      "get": {
+        "tags": [
+          "definition-checks"
+        ],
+        "summary": "List Changed",
+        "description": "**검증 뒤 바뀐 것** — 확인한 뒤 이름 · 설명 · 칸 · 정의가 바뀐 타입 · 지표. 그 사람에게\n보이는 것만.",
+        "operationId": "list_changed_api_definition_checks_changed_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/DefinitionCheckChangedOut"
+                  },
+                  "type": "array",
+                  "title": "Response List Changed Api Definition Checks Changed Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      }
+    },
+    "/api/definition-checks/{kind}/{slug}": {
+      "get": {
+        "tags": [
+          "definition-checks"
+        ],
+        "summary": "Get Check",
+        "description": "한 대상의 검증 상태 — `kind` 는 `type` · `metric`.",
+        "operationId": "get_check_api_definition_checks__kind___slug__get",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefinitionCheckViewOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      },
+      "put": {
+        "tags": [
+          "definition-checks"
+        ],
+        "summary": "Put Check",
+        "description": "**뜻을 확인했다** — 지금의 지문 · 근거 · 확인한 사람을 남긴다. 다시 부르면 덮는다(「검증\n뒤 바뀜」 을 다시 확인할 때). 시스템 관리자 · 부서 관리자만, 화면에서만(토큰은 막힌다).",
+        "operationId": "put_check_api_definition_checks__kind___slug__put",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DefinitionCheckIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DefinitionCheckViewOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
+      },
+      "delete": {
+        "tags": [
+          "definition-checks"
+        ],
+        "summary": "Delete Check",
+        "description": "검증을 푼다 — 뜻이 틀렸음을 알았거나 확인한 사람이 책임을 거둘 때.",
+        "operationId": "delete_check_api_definition_checks__kind___slug__delete",
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
       }
     },
     "/api/ext/caegroup/dt/defs": {
@@ -32272,6 +32775,16 @@
             ],
             "title": "Source Through"
           },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "own_gap": {
             "type": "boolean",
             "title": "Own Gap",
@@ -35580,6 +36093,16 @@
             ],
             "title": "Source Through"
           },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "own_gap": {
             "type": "boolean",
             "title": "Own Gap",
@@ -36163,6 +36686,16 @@
             ],
             "title": "Source Through"
           },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "own_gap": {
             "type": "boolean",
             "title": "Own Gap",
@@ -36648,6 +37181,16 @@
               }
             ],
             "title": "Source Through"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "own_gap": {
             "type": "boolean",
@@ -37183,6 +37726,16 @@
               }
             ],
             "title": "Source Through"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "own_gap": {
             "type": "boolean",
@@ -39786,6 +40339,16 @@
             ],
             "title": "Source Through"
           },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "own_gap": {
             "type": "boolean",
             "title": "Own Gap",
@@ -41111,6 +41674,143 @@
           "type_slug"
         ],
         "title": "DataSourceWriteRequest"
+      },
+      "DefinitionCheckChangedOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "link": {
+            "type": "string",
+            "title": "Link"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "slug",
+          "label",
+          "link"
+        ],
+        "title": "DefinitionCheckChangedOut"
+      },
+      "DefinitionCheckIn": {
+        "properties": {
+          "note": {
+            "type": "string",
+            "maxLength": 500,
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "title": "DefinitionCheckIn"
+      },
+      "DefinitionCheckOut": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "checked_by": {
+            "type": "string",
+            "title": "Checked By",
+            "default": ""
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "DefinitionCheckOut",
+        "description": "정의 · 지표의 검증 상태(ADR 0118) — 확인한 때의 지문과 지금을 읽을 때 견준다.\n\n목록 · 스키마에는 **밝힐 때만** 실린다: 「검증 뒤 바뀜」 은 늘, 「미검증」 은 그\n갈래(타입 · 지표)에 검증이 하나라도 있는 설치에서만. 없으면 이 칸이 null 이다."
+      },
+      "DefinitionCheckViewOut": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "title": "State"
+          },
+          "checked_by": {
+            "type": "string",
+            "title": "Checked By",
+            "default": ""
+          },
+          "checked_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Checked At"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "can_check": {
+            "type": "boolean",
+            "title": "Can Check"
+          },
+          "listed": {
+            "type": "boolean",
+            "title": "Listed",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "state",
+          "kind",
+          "slug",
+          "label",
+          "can_check"
+        ],
+        "title": "DefinitionCheckViewOut",
+        "description": "화면의 한 대상 — 미검증도 밝히고, 이 사람이 검증할 수 있는지 함께."
       },
       "DefinitionUnlockOut": {
         "properties": {
@@ -43773,6 +44473,16 @@
             ],
             "title": "Source Through"
           },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "own_gap": {
             "type": "boolean",
             "title": "Own Gap",
@@ -44782,6 +45492,16 @@
               }
             ],
             "title": "Source Through"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "own_gap": {
             "type": "boolean",
@@ -47020,6 +47740,16 @@
             ],
             "title": "Source Through"
           },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "own_gap": {
             "type": "boolean",
             "title": "Own Gap",
@@ -48305,6 +49035,16 @@
               }
             ],
             "title": "Source Through"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "own_gap": {
             "type": "boolean",
@@ -50337,6 +51077,23 @@
             "type": "string",
             "format": "date-time",
             "title": "Updated At"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "saved_analyses": {
+            "items": {
+              "$ref": "#/components/schemas/SavedAnalysisOut"
+            },
+            "type": "array",
+            "title": "Saved Analyses"
           }
         },
         "type": "object",
@@ -53107,6 +53864,16 @@
             },
             "type": "array",
             "title": "Properties"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -54074,6 +54841,16 @@
               }
             ],
             "title": "Source Through"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "own_gap": {
             "type": "boolean",
@@ -55816,6 +56593,16 @@
               }
             ],
             "title": "Source Through"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "own_gap": {
             "type": "boolean",
@@ -57635,6 +58422,16 @@
             ],
             "title": "Source Through"
           },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "own_gap": {
             "type": "boolean",
             "title": "Own Gap",
@@ -58456,6 +59253,16 @@
               }
             ],
             "title": "Source Through"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "own_gap": {
             "type": "boolean",
@@ -63835,6 +64642,210 @@
         "title": "RulesVersionOut",
         "description": "규칙 판 — 규칙(차례 포함)의 지문과 그 규칙을 저장한 사람 · 때."
       },
+      "SavedAnalysisIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "maxLength": 120,
+            "minLength": 1,
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 1000,
+            "title": "Description",
+            "default": ""
+          },
+          "recipe": {
+            "type": "string",
+            "maxLength": 20,
+            "minLength": 1,
+            "title": "Recipe",
+            "description": "분석 이름 — `pareto` · `cutin` …"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Params",
+            "description": "분석 경로의 쿼리 그대로 — 거르기는 `d.<기준>`. 값마다 훑기는 `by`"
+          },
+          "workspace_slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Slug",
+            "description": "함께 쓸 부서 — 그 부서의 관리자만. 비우면 내 것"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "recipe"
+        ],
+        "title": "SavedAnalysisIn",
+        "description": "분석 탭에서 본 것을 그 인자 그대로 저장한다(ADR 0118)."
+      },
+      "SavedAnalysisOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "metric": {
+            "type": "string",
+            "title": "Metric"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "recipe": {
+            "type": "string",
+            "title": "Recipe"
+          },
+          "recipe_label": {
+            "type": "string",
+            "title": "Recipe Label"
+          },
+          "params": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Params"
+          },
+          "owner_label": {
+            "type": "string",
+            "title": "Owner Label"
+          },
+          "mine": {
+            "type": "boolean",
+            "title": "Mine"
+          },
+          "workspace_slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Slug"
+          },
+          "workspace_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Label"
+          },
+          "can_edit": {
+            "type": "boolean",
+            "title": "Can Edit"
+          },
+          "link": {
+            "type": "string",
+            "title": "Link"
+          },
+          "link_missing": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Link Missing"
+          },
+          "problem": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Problem"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "metric",
+          "name",
+          "description",
+          "recipe",
+          "recipe_label",
+          "params",
+          "owner_label",
+          "mine",
+          "workspace_slug",
+          "workspace_label",
+          "can_edit",
+          "link",
+          "problem",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "SavedAnalysisOut",
+        "description": "저장한 분석 하나 — 결과는 없다(열 때마다 그 사람의 눈으로 다시 센다)."
+      },
+      "SavedAnalysisPatch": {
+        "properties": {
+          "name": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 120,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Name"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          }
+        },
+        "type": "object",
+        "title": "SavedAnalysisPatch"
+      },
       "SavedViewOut": {
         "properties": {
           "id": {
@@ -65028,6 +66039,16 @@
             ],
             "title": "Source Through"
           },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "own_gap": {
             "type": "boolean",
             "title": "Own Gap",
@@ -66202,6 +67223,16 @@
             ],
             "title": "Source Through"
           },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "own_gap": {
             "type": "boolean",
             "title": "Own Gap",
@@ -66800,6 +67831,16 @@
               }
             ],
             "title": "Source Through"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "own_gap": {
             "type": "boolean",
@@ -67972,6 +69013,16 @@
               }
             ],
             "title": "Source Through"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "own_gap": {
             "type": "boolean",
@@ -71159,6 +72210,16 @@
               }
             ],
             "title": "Source Through"
+          },
+          "checked": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/DefinitionCheckOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "own_gap": {
             "type": "boolean",

@@ -5,6 +5,7 @@
  * 보인다」 는 숫자를 어떻게 읽을지를 바꾼다 — 화면이 고쳐 쓰거나 접어 두면 그 판단이 사라진다.
  */
 
+import { createContext, useContext, useEffect } from 'react'
 import { Link } from 'react-router-dom'
 
 import type { Drill } from '@/modules/metrics/api'
@@ -62,12 +63,22 @@ export function CaveatList({ caveats }: { caveats: Caveat[] }) {
   )
 }
 
+/** 분석 보기가 지금 결과의 화면 주소를 분석 탭에 알리는 길(`AnalysisMeta`). */
+export const AnalysisLinkContext = createContext<((link: string | null) => void) | null>(null)
+
 /**
  * 방법 · 계산 시각 · 최종 반영 기간(원천 최종 반영 기간이 다르면 그것도) · 보이는 몫 · 뺀 것 — 같은
  * 물음의 답이 왜 달라졌는지 가를 줄. 미반영 구간의 경고와 원천 하나의 수집 이상은 주의
  * (`data_gap` · `source_issue`)가 이미 말하므로 여기서 다시 쓰지 않는다.
  */
 export function AnalysisMeta({ result }: { result: AnalysisHeader }) {
+  // 지금 보는 결과의 화면 주소를 분석 탭에 알린다 — 「분석 저장」 이 그 인자를 그대로 저장한다
+  // (ADR 0118). 보기마다 제 인자를 따로 내보내게 하면 열네 보기 중 하나를 고칠 때 저장만
+  // 어긋난다. 주소는 서버가 화면이 다시 여는 이름으로만 지었다(`metrics/links.py`).
+  const report = useContext(AnalysisLinkContext)
+  useEffect(() => {
+    report?.(result.link ?? null)
+  }, [report, result.link])
   const parts: string[] = [result.method]
   parts.push(
     result.computed_at ? `계산 시각 ${shownDateTime(result.computed_at)}` : '아직 안 셌습니다',

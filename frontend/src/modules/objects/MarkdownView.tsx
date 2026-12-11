@@ -10,6 +10,9 @@
  *     앱과 같은 출처라 HTML · SVG 를 띄우면 그 안의 스크립트가 앱의 권한으로 돈다(ADR 0012).
  *   - 없는 id(삭제한 그림 · 남의 문서 그림)는 캡션과 까닭을 적는다 — 옛 판도 그렇게 보인다.
  *   - 바깥 주소의 그림은 그리지 않는다 — 폐쇄망에서 깨져 보인다. 자리에 캡션을 남긴다.
+ * - **지표 그림**(ADR 0118) — `![캡션](metric:<slug>?split=…&d.<기준>=…)` 는 그 지표의 추이를 **보는
+ *   사람의 범위로 지금** 그린다(`MetricFigure`). 그 그림만 선 문단은 `<p>` 대신 `<div>` 로 —
+ *   그림이 블록이라 문단 안에 둘 수 없다.
  * - 제목 h1 ~ h3 마다 id 를 단다 — 목차가 그리로 옮기고, 뜻으로 찾기 · 문서 속 링크의 `#<제목 id>` 가
  *   그 절로 간다(같은 제목이 또 나오면 `-2`). 서버의 `semantic.services.slug_of` 와 같은 규칙.
  */
@@ -24,6 +27,7 @@ import { attachmentPaths } from '@/modules/files/api'
 import type { Attachment } from '@/modules/files/api'
 import { ImageViewer } from '@/modules/files/ImageViewer'
 import { photoSource } from '@/modules/files/photoMarker'
+import { MetricFigure, metricSource } from '@/modules/metrics/MetricFigure'
 import { useBlobUrl } from '@/shared/hooks/useBlobUrl'
 
 /** 본문을 푼 나무(hast)의 마디 — 여기서 쓰는 만큼만. */
@@ -194,22 +198,50 @@ function Figure({
   )
 }
 
-/** `photo:` 는 사진 표시다 — 기본 거르기(`defaultUrlTransform`)는 모르는 주소를 지운다. */
+/** `photo:` 는 사진 표시, `metric:` 는 지표 그림이다 — 기본 거르기(`defaultUrlTransform`)는 모르는
+ * 주소를 지운다. */
 function urlTransform(url: string): string {
-  return url.startsWith('photo:') ? url : defaultUrlTransform(url)
+  return url.startsWith('photo:') || url.startsWith('metric:') ? url : defaultUrlTransform(url)
+}
+
+/** 그 문단이 지표 그림 하나뿐인가 — 그러면 `<p>` 가 아니라 `<div>` 로 그린다. */
+function onlyMetricFigure(node: TreeNode | undefined): boolean {
+  const kids = (node?.children ?? []).filter(
+    (one) => !(one.type === 'text' && !(one.value ?? '').trim()),
+  )
+  if (kids.length !== 1) return false
+  const src = kids[0].properties?.src
+  return kids[0].tagName === 'img' && typeof src === 'string' && src.startsWith('metric:')
 }
 
 /**
  * 마크다운 본문. `photos` 는 그 문서 자리의 첨부(`owner_field` 가 문서 키) — 주면 사진 표시를
- * 그림으로 그리고, 안 주면(그림을 모르는 자리) 캡션만 남긴다.
+ * 그림으로 그리고, 안 주면(그림을 모르는 자리) 캡션만 남긴다. `past` 는 지난 판을 보는 중 —
+ * 지표 그림이 「지금 값」 이라고 밝힌다.
  */
-export function MarkdownView({ body, photos }: { body: string; photos?: Attachment[] }) {
+export function MarkdownView({
+  body,
+  photos,
+  past = false,
+}: {
+  body: string
+  photos?: Attachment[]
+  past?: boolean
+}) {
   const [open, setOpen] = useState<string | null>(null)
   const images = useMemo(() => (photos ?? []).filter((one) => one.is_image), [photos])
   const components = useMemo<Components>(
     () => ({
       ...COMPONENTS,
+      p: ({ node, children }) =>
+        onlyMetricFigure(node as TreeNode | undefined) ? (
+          <div className="my-2">{children}</div>
+        ) : (
+          <p className="my-2 leading-7">{children}</p>
+        ),
       img: ({ src, alt }) => {
+        const figure = typeof src === 'string' ? metricSource(src) : null
+        if (figure) return <MetricFigure source={figure} alt={alt} past={past} />
         const source = typeof src === 'string' ? photoSource(src) : null
         if (!source || photos === undefined) return <Caption alt={alt} />
         const photo = images.find((one) => one.id.toLowerCase() === source.id)
@@ -226,7 +258,7 @@ export function MarkdownView({ body, photos }: { body: string; photos?: Attachme
         )
       },
     }),
-    [images, photos],
+    [images, photos, past],
   )
   const index = open ? images.findIndex((one) => one.id === open) : -1
   return (

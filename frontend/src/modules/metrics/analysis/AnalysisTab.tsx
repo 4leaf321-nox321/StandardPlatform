@@ -13,6 +13,7 @@ import { useState } from 'react'
 import type { Metric, ReadOptions } from '@/modules/metrics/api'
 import { AssocView } from '@/modules/metrics/analysis/AssocView'
 import { ChangesView } from '@/modules/metrics/analysis/ChangesView'
+import { AnalysisLinkContext } from '@/modules/metrics/analysis/common'
 import { ControlView } from '@/modules/metrics/analysis/ControlView'
 import { CoverageView } from '@/modules/metrics/analysis/CoverageView'
 import { CutinView } from '@/modules/metrics/analysis/CutinView'
@@ -24,6 +25,7 @@ import { ParetoView } from '@/modules/metrics/analysis/ParetoView'
 import { ProfileView } from '@/modules/metrics/analysis/ProfileView'
 import { RatioView } from '@/modules/metrics/analysis/RatioView'
 import { RecurrenceView } from '@/modules/metrics/analysis/RecurrenceView'
+import { SavedAnalyses } from '@/modules/metrics/analysis/SavedAnalyses'
 import { SprtView } from '@/modules/metrics/analysis/SprtView'
 import { Button } from '@/shared/components/ui/button'
 
@@ -68,8 +70,15 @@ export default function AnalysisTab({ metric, read, initial = null }: AnalysisTa
   // 기간 범위는 접수 기간이다 — 수명 · 순차 검정은 코호트마다 닫힌 경과까지 보므로 안 쓴다.
   const cohortOnly = recipe === 'life' || recipe === 'sprt' || recipe === 'ratio'
   const ranged = Boolean(read.period_from || read.period_to)
+  // 지금 보는 결과의 화면 주소 — 보기의 `AnalysisMeta` 가 알린다. 「분석 저장」 이 그 인자로.
+  const [link, setLink] = useState<string | null>(null)
+  const chosen = listed.find((one) => one.recipe === recipe)
   return (
     <div className="space-y-4">
+      <SavedAnalyses
+        metric={metric}
+        current={recipe && chosen ? { recipe, label: chosen.label, link } : null}
+      />
       <div className="flex flex-wrap gap-1" role="group" aria-label="분석 고르기">
         {listed.map((one) => (
           <Button
@@ -102,20 +111,22 @@ export default function AnalysisTab({ metric, read, initial = null }: AnalysisTa
           기간 범위는 이 분석에 쓰지 않습니다 — 코호트마다 닫힌 경과까지 봅니다.
         </p>
       )}
-      {recipe === 'pareto' && <ParetoView metric={metric} read={read} initial={given} />}
-      {recipe === 'life' && <LifeView metric={metric} read={read} initial={given} />}
-      {recipe === 'forecast' && <ForecastView metric={metric} read={read} initial={given} />}
-      {recipe === 'control' && <ControlView metric={metric} read={read} initial={given} />}
-      {recipe === 'changes' && <ChangesView metric={metric} read={read} initial={given} />}
-      {recipe === 'sprt' && <SprtView metric={metric} read={read} initial={given} />}
-      {recipe === 'ratio' && <RatioView metric={metric} read={read} initial={given} />}
-      {recipe === 'groups' && <GroupsView metric={metric} read={read} initial={given} />}
-      {recipe === 'cutin' && <CutinView metric={metric} read={read} initial={given} />}
-      {recipe === 'coverage' && <CoverageView metric={metric} read={read} initial={given} />}
-      {recipe === 'recurrence' && <RecurrenceView metric={metric} read={read} initial={given} />}
-      {recipe === 'profile' && <ProfileView metric={metric} read={read} initial={given} />}
-      {recipe === 'logit' && <LogitView metric={metric} read={read} initial={given} />}
-      {recipe === 'assoc' && <AssocView metric={metric} read={read} initial={given} />}
+      <AnalysisLinkContext.Provider value={setLink}>
+        {recipe === 'pareto' && <ParetoView metric={metric} read={read} initial={given} />}
+        {recipe === 'life' && <LifeView metric={metric} read={read} initial={given} />}
+        {recipe === 'forecast' && <ForecastView metric={metric} read={read} initial={given} />}
+        {recipe === 'control' && <ControlView metric={metric} read={read} initial={given} />}
+        {recipe === 'changes' && <ChangesView metric={metric} read={read} initial={given} />}
+        {recipe === 'sprt' && <SprtView metric={metric} read={read} initial={given} />}
+        {recipe === 'ratio' && <RatioView metric={metric} read={read} initial={given} />}
+        {recipe === 'groups' && <GroupsView metric={metric} read={read} initial={given} />}
+        {recipe === 'cutin' && <CutinView metric={metric} read={read} initial={given} />}
+        {recipe === 'coverage' && <CoverageView metric={metric} read={read} initial={given} />}
+        {recipe === 'recurrence' && <RecurrenceView metric={metric} read={read} initial={given} />}
+        {recipe === 'profile' && <ProfileView metric={metric} read={read} initial={given} />}
+        {recipe === 'logit' && <LogitView metric={metric} read={read} initial={given} />}
+        {recipe === 'assoc' && <AssocView metric={metric} read={read} initial={given} />}
+      </AnalysisLinkContext.Provider>
     </div>
   )
 }

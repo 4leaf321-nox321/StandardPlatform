@@ -14,6 +14,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.json_schema import SkipJsonSchema
 
+from app.modules.checks.schemas import DefinitionCheckOut
 from app.modules.ontology.models import SCOPE_MAX
 
 
@@ -333,6 +334,9 @@ class ObjectTypeSchema(ObjectTypeOut):
     """타입 하나 + 그 속성 정의 전부. 스키마 응답의 원소."""
 
     properties: list[PropertyDefOut]
+    checked: DefinitionCheckOut | None = None
+    """사람이 뜻을 확인했나(ADR 0118) — 「검증 뒤 바뀜」 은 늘, 「미검증」 은 검증된 타입이
+    하나라도 있는 설치에서만 싣는다. null 이면 이 설치는 타입 검증을 쓰지 않는다."""
 
 
 # --- 인터페이스 (ADR 0006) ------------------------------------------------------

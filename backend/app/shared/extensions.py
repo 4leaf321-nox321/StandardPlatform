@@ -263,6 +263,22 @@ def count_text(n: int) -> str:
     return f"{value:.0f}만" if value >= 100 or value == int(value) else f"{value:.1f}만"
 
 
+#: 자기소개 한 줄에 늘어놓는 수 — 그 밖은 「그 밖에 N…」(ADR 0118).
+PROFILE_SHOWN = 12
+
+
+def listed(parts: list[str], unit: str, shown: int = PROFILE_SHOWN) -> str:
+    """자기소개 한 줄 — 앞 `shown` 개를 「 · 」 로 잇고 그 밖은 「그 밖에 N{unit}」.
+
+    **이 줄은 접속마다 모든 에이전트의 안내문에 선다**(ADR 0118). 켠 데이터 소스 · 확장 ·
+    코어 공개 타입이 수십이면 질문마다 그만큼 자라고, 정작 사람이 쓴 소개가 묻힌다. 전부는
+    `platform_profile` 의 `facts` 가 아니라 화면 · 각 도구에서 본다 — 여기서는 「무엇이
+    들어오는 곳인가」 를 알 만큼만."""
+    head = " · ".join(parts[:shown])
+    rest = len(parts) - shown
+    return head + (f" · 그 밖에 {rest}{unit}" if rest > 0 else "")
+
+
 def profile_facts(db: Session) -> list[ProfileFact]:
     """**빈 갈래는 버린다** — 타입이 없는 설치의 「기록 — 」 같은 빈 줄은 에이전트에게
     소음이다."""

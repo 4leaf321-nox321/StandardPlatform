@@ -25,6 +25,8 @@ const objectApi = vi.hoisted(() => ({
   export: vi.fn(),
   exportRelations: vi.fn(),
 }))
+// 검증 표시(ADR 0118)는 제 시험이 따로 본다 — 여기서는 요청을 보내지 않게.
+vi.mock('@/modules/checks/DefinitionCheckBadge', () => ({ DefinitionCheckBadge: () => null }))
 vi.mock('@/modules/objects/api', () => ({ objectApi }))
 const ontologyApi = vi.hoisted(() => ({ schema: vi.fn() }))
 vi.mock('@/modules/ontology/api', () => ({ ontologyApi }))

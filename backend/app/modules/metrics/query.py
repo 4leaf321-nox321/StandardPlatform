@@ -47,6 +47,8 @@ from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.modules.accounts.models import User
+from app.modules.checks import services as checks
+from app.modules.checks.schemas import DefinitionCheckOut
 from app.modules.datasources import services as datasource_services
 from app.modules.metrics import schemas
 from app.modules.metrics import spec as spec_module
@@ -1123,6 +1125,8 @@ def header_of(
         "freshness": fresh.get(built.source.slug, []),
         "scope": scope,
         "scope_mix": scope_mix,
+        # 사람이 뜻을 확인한 지표인가(ADR 0118) — 「검증 뒤 바뀜」 은 값과 함께 밝혀야 한다.
+        "checked": DefinitionCheckOut.of(checks.states(db, "metric", [metric]).get(metric.id)),
     }
 
 

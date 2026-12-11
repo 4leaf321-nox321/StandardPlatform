@@ -141,6 +141,32 @@ export interface Metric {
   insights_scanned_at: string | null
   created_at: string
   updated_at: string
+  /** 그 사람에게 보이는 저장한 분석(ADR 0118) — 목록 · 상세 응답에만. */
+  saved_analyses?: SavedAnalysis[]
+}
+
+/** 저장한 분석 — 이름 붙인 분석 인자(ADR 0118). 결과는 없다 — 열 때마다 다시 센다. */
+export interface SavedAnalysis {
+  id: string
+  metric: string
+  name: string
+  description: string
+  recipe: string
+  recipe_label: string
+  params: Record<string, string>
+  owner_label: string
+  mine: boolean
+  /** 함께 쓰는 부서 — null 이면 만든 사람 것. */
+  workspace_slug: string | null
+  workspace_label: string | null
+  can_edit: boolean
+  /** 분석 탭을 이 인자로 연다. */
+  link: string
+  link_missing: string[]
+  /** 지금 지표 정의로 이 인자가 안 맞으면 그 까닭. */
+  problem: string | null
+  created_at: string
+  updated_at: string
 }
 
 export interface MetricWrite {
@@ -336,6 +362,8 @@ export interface ReadHeader {
   data_gap?: boolean
   /** 원천 타입에 넣는 데이터 소스의 신선도 — 원천 하나만 멎은 것을 이것이 말한다. */
   freshness?: SourceFreshness[]
+  /** 같은 조건의 화면 주소 — 분석이면 `?tab=analysis&recipe=…` 와 그 인자. */
+  link?: string | null
 }
 
 export interface MetricCell {
@@ -632,4 +660,19 @@ export const metricsApi = {
     api.post<AlertCheck>(`/metrics/${slug}/alerts/${id}/check`),
   alertEvents: (slug: string, id: string) =>
     api.get<AlertEvent[]>(`/metrics/${slug}/alerts/${id}/events`),
+  /** 이 지표의 저장한 분석 — 내 것과 내 부서와 함께 쓰는 것(ADR 0118). */
+  savedAnalyses: (slug: string) =>
+    api.get<SavedAnalysis[]>(`/metrics/${slug}/saved-analyses`),
+  saveAnalysis: (
+    slug: string,
+    body: {
+      name: string
+      description: string
+      recipe: string
+      params: Record<string, string>
+      workspace_slug: string | null
+    },
+  ) => api.post<SavedAnalysis>(`/metrics/${slug}/saved-analyses`, body),
+  removeSavedAnalysis: (slug: string, id: string) =>
+    api.delete<void>(`/metrics/${slug}/saved-analyses/${id}`),
 }

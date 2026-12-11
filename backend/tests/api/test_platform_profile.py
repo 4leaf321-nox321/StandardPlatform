@@ -11,7 +11,7 @@ from collections.abc import Iterator
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
@@ -165,4 +165,52 @@ def test_확장은_하는_일과_함께_싣고_켜고_끄면_낡았다고_알린
         assert client.get(f"{PATH}/live", headers=admin.headers).json()["stale"] == []
     finally:
         db.query(ExtensionState).delete()
+        db.commit()
+
+
+def test_들어오는_곳은_앞_몇_곳만_늘어놓고_낡음은_전부로_가린다(
+    client: TestClient, admin: Signed, db: Session, fresh: None
+) -> None:
+    """이 줄은 접속마다 모든 에이전트의 안내문에 선다(ADR 0118) — 소스가 수십이면 질문마다
+    그만큼 자란다. 늘어놓기는 앞 12곳, 「생김 · 없어짐」 은 늘어놓지 않은 소스까지 본다."""
+    from app.modules.datasources.models import DataSource
+    from app.modules.ontology.models import ObjectType
+    from app.shared.extensions import PROFILE_SHOWN
+
+    slug = _make_type(client, admin, label="입고", key_policy="optional")
+    type_id = db.scalar(select(ObjectType.id).where(ObjectType.slug == slug))
+    tag = slug[-6:]
+    made = [
+        DataSource(
+            slug=f"many_{tag}_{i:02d}",
+            name=f"입고-{tag}-{i:02d}",
+            entity_set="E",
+            type_id=type_id,
+            mapping={},
+        )
+        for i in range(PROFILE_SHOWN + 3)
+    ]
+    db.add_all(made)
+    db.commit()
+    try:
+        active = db.scalar(
+            select(func.count()).select_from(DataSource).where(DataSource.is_active.is_(True))
+        )
+        line = next(
+            one
+            for one in client.get(f"{PATH}/live", headers=admin.headers).json()["facts"]
+            if one["key"] == "datasources"
+        )["lines"][0]
+        assert line.count(" → ") == PROFILE_SHOWN, line
+        assert line.endswith(f" · 그 밖에 {int(active or 0) - PROFILE_SHOWN}곳"), line
+
+        client.put(PATH, json={"summary": "입고 기록"}, headers=admin.headers)
+        last = made[-1]
+        last.is_active = False
+        db.commit()
+        stale = client.get(f"{PATH}/live", headers=admin.headers).json()["stale"]
+        assert stale == [f"없어짐: 데이터 소스 「{last.name}」"], stale
+    finally:
+        for one in made:
+            db.delete(one)
         db.commit()

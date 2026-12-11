@@ -6,6 +6,7 @@ from typing import Any
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from app.modules.checks.schemas import DefinitionCheckOut
 from app.modules.jobs.schemas import JobOut
 from app.modules.metrics.spec import MetricSpec
 from app.modules.objects.schemas import FreshnessOut
@@ -24,6 +25,69 @@ class DimOut(BaseModel):
     target: str | None = None
     """축(다른 타입을 가리키는 참조 · 관계)이면 그 타입 — 축 객체의 상세가 자기를 기준으로 가진
     지표를 찾는다(ADR 0022)."""
+
+
+class SavedAnalysisIn(BaseModel):
+    """분석 탭에서 본 것을 그 인자 그대로 저장한다(ADR 0118)."""
+
+    name: str = Field(min_length=1, max_length=120)
+    description: str = Field(default="", max_length=1_000)
+    recipe: str = Field(
+        min_length=1, max_length=20, description="분석 이름 — `pareto` · `cutin` …"
+    )
+    params: dict[str, str] = Field(
+        default_factory=dict,
+        description="분석 경로의 쿼리 그대로 — 거르기는 `d.<기준>`. 값마다 훑기는 `by`",
+    )
+    workspace_slug: str | None = Field(
+        default=None, description="함께 쓸 부서 — 그 부서의 관리자만. 비우면 내 것"
+    )
+
+    @field_validator("name")
+    @classmethod
+    def _named(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("이름을 입력하세요.")
+        return value
+
+
+class SavedAnalysisPatch(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = Field(default=None, max_length=1_000)
+
+    @field_validator("name")
+    @classmethod
+    def _named(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("이름을 입력하세요.")
+        return value
+
+
+class SavedAnalysisOut(BaseModel):
+    """저장한 분석 하나 — 결과는 없다(열 때마다 그 사람의 눈으로 다시 센다)."""
+
+    id: uuid.UUID
+    metric: str
+    name: str
+    description: str
+    recipe: str
+    recipe_label: str
+    params: dict[str, str]
+    owner_label: str
+    mine: bool
+    workspace_slug: str | None
+    """함께 쓰는 부서. null 이면 만든 사람 것."""
+    workspace_label: str | None
+    can_edit: bool
+    link: str
+    """분석 탭을 이 인자로 연다."""
+    link_missing: list[str] = Field(default_factory=list)
+    """화면이 주소로 받지 못해 빠진 인자 — 화면은 그 인자 없이 연다(AI 길은 그대로 쓴다)."""
+    problem: str | None
+    """지금 지표 정의로 이 인자가 안 맞으면 그 까닭 — 기준이 사라졌거나 그 분석이 이제 안
+    된다."""
+    created_at: datetime
+    updated_at: datetime
 
 
 class AnalysisAvailOut(BaseModel):
@@ -69,6 +133,12 @@ class MetricOut(BaseModel):
     """계산 시각이 주기의 세 배보다 오래됐거나 아직 한 번도 안 셌다."""
     created_at: datetime
     updated_at: datetime
+    checked: DefinitionCheckOut | None = None
+    """사람이 뜻을 확인했나(ADR 0118) — 「검증 뒤 바뀜」 은 늘, 「미검증」 은 검증된 지표가
+    하나라도 있는 설치에서만. `changed` 면 확인한 뒤 정의가 바뀐 것이다 — 확인된 뜻으로 읽지
+    않는다."""
+    saved_analyses: list[SavedAnalysisOut] = Field(default_factory=list)
+    """그 사람에게 보이는 저장한 분석(ADR 0118) — 목록 · 상세 응답에만 싣는다."""
 
 
 class MetricIn(BaseModel):
@@ -330,6 +400,9 @@ class ReadHeader(BaseModel):
     지표에서 원천이 살아 있어도 멈춘다 — 그래서 빈 기간은 이것으로 판정한다. 기록 끝보다
     앞서지 않는다. 시간 칸이 없는 지표 · 이 칸이 생기기 전에 센 실행은 null(빈 기간으로 읽지
     않는다)."""
+    checked: DefinitionCheckOut | None = None
+    """사람이 뜻을 확인한 지표인가(ADR 0118) — `changed` 면 확인한 뒤 정의가 바뀌었다(분모 ·
+    거르기가 달라졌을 수 있다). 이 설치가 지표 검증을 안 쓰면 null."""
     own_gap: bool = False
     """분자 쪽만의 빈 기간 — 원천 기록 끝의 다음 기간이 (닫힌 기간의 경계 - 여유)보다 앞이면
     참. 여유는 한 기간, 일 단위만 5일(주말 · 설 · 추석 연휴). 분자 · 분모가 둘 다 비면

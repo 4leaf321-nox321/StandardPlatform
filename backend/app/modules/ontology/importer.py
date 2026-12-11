@@ -29,6 +29,7 @@ from sqlalchemy import Boolean, Float, Integer, String, select
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
+from app.modules.checks import services as checks
 from app.modules.objects import edges as edge_rule
 from app.modules.objects.models import ObjectInstance, ObjectRelation
 from app.modules.ontology import (
@@ -702,6 +703,8 @@ def plan(
     _refuse_managed(out, types, relations, iface_rows, source)
     # 사람이 화면에서 고친 값을 되돌리는 수정 — 막지 않고 말한다(ADR 0115).
     out.warnings.extend(edited.reverts(db, out.touched))
+    # 사람이 뜻을 확인한 타입을 바꾸는 수정 — 적용하면 「검증 뒤 바뀜」 이 된다(ADR 0118).
+    out.warnings.extend(checks.import_warnings(db, out.changes))
     return out
 
 

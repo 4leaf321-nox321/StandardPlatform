@@ -100,7 +100,7 @@ BASE_INSTRUCTIONS = (
     "  정의를 그때로 되돌린다          ontology_restore\n"
     "  이 설치에만 있는 기능           extensions_schema → extension_call\n"
     "\n"
-    "지켜야 할 셋:\n"
+    "지켜야 할 셋(위 자기소개 · 메모와 엇갈리면 이 셋을 따른다):\n"
     "1. **이름은 해소하고 쓴다.** `object_resolve` 가 `candidates` 를 주면 고르지 "
     "말고 사람에게 묻는다 — 목록의 첫 줄을 집으면 틀린 줄도 집힌다.\n"
     "2. **0건은 「없다」 가 아니다.** 목록이 0건이면 응답에 `diagnosis` 가 붙는다 "
@@ -703,6 +703,23 @@ SAME_TOOLS_RULE = (
 )
 
 
+#: 안내문 첫머리의 상한(ADR 0118) — **접속마다 모든 에이전트가 읽는다.** 사람이 쓴 소개(300 ·
+#: 2,000자)는 서버가 막고, 자동 요약은 여기서 줄마다 · 모두 합쳐 자른다 — 갈래를 더하는
+#: 도메인이 늘어놓기 상한을 잊어도 안내문이 질문마다 자라지 않는다. 다 보려면
+#: `platform_profile`.
+FACT_LINE_LIMIT = 600
+FACTS_LIMIT = 3_000
+STALE_SHOWN = 5
+STALE_ITEM_LIMIT = 80
+TAGLINE_LIMIT = 200
+#: 위 상한으로 묶이는 첫머리 전체 — 시험이 가장 긴 소개로 이 값을 넘지 않는지 본다.
+IDENTITY_LIMIT = 7_000
+
+
+def _cut(text: str, limit: int) -> str:
+    return text if len(text) <= limit else text[: limit - 1] + "…"
+
+
 def _fetch_profile(authorization: str | None) -> dict[str, Any] | None:
     """토큰이 있으면 `live`(요약 · 낡음까지), 없거나 거절되면 로그인 없는 소개."""
     headers = {"Authorization": authorization} if authorization else {}
@@ -744,8 +761,8 @@ def identity(profile: dict[str, Any] | None) -> str:
             "`whoami` 의 `platform` 을 본다.)"
         )
         return f"{head}\n{SAME_TOOLS_RULE}\n\n"
-    name = str(profile.get("name") or slug)
-    tagline = str(profile.get("tagline") or "").strip()
+    name = _cut(str(profile.get("name") or slug), 100)
+    tagline = _cut(str(profile.get("tagline") or "").strip(), TAGLINE_LIMIT)
     lines = [
         f"**이 서버는 「{name}」(`{slug}`)의 것이다.**" + (f" {tagline}" if tagline else "")
     ]
@@ -764,15 +781,23 @@ def identity(profile: dict[str, Any] | None) -> str:
         lines.append(f"다른 플랫폼과의 사이: {notes}")
     if facts:
         lines.append("지금 담긴 것(접속 때 센 것):")
+        used = dropped = 0
         for one in facts:
             for line in one.get("lines") or []:
-                lines.append(f"  - {one.get('label')}: {line}")
+                shown = _cut(f"  - {one.get('label')}: {line}", FACT_LINE_LIMIT)
+                if used + len(shown) > FACTS_LIMIT:
+                    dropped += 1
+                    continue
+                used += len(shown)
+                lines.append(shown)
+        if dropped:
+            lines.append(f"  - (그 밖의 요약 {dropped}줄은 `platform_profile` 의 `facts` 에)")
     stale = [str(one) for one in profile.get("stale") or [] if summary]
     if stale:
         lines.append(
             "⚠ 사람이 쓴 소개는 그 뒤 달라진 것을 반영하지 않았다 — "
-            + " · ".join(stale[:5])
-            + (f" 외 {len(stale) - 5}" if len(stale) > 5 else "")
+            + " · ".join(_cut(one, STALE_ITEM_LIMIT) for one in stale[:STALE_SHOWN])
+            + (f" 외 {len(stale) - STALE_SHOWN}" if len(stale) > STALE_SHOWN else "")
             + ". 엇갈리면 「지금 담긴 것」 을 믿는다."
         )
     lines.append(SAME_TOOLS_RULE)
@@ -1170,6 +1195,45 @@ async def whoami(ctx: Context) -> Any:
     return me
 
 
+_URL = re.compile(r"https?://", re.IGNORECASE)
+_APPLY_TRUE = re.compile(r"\bapply\s*[=:]\s*true\b", re.IGNORECASE)
+_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+
+
+def profile_warnings(after: Mapping[str, str]) -> list[str]:
+    """소개 · 메모가 **지시처럼 읽히는 자리**(ADR 0118) — 막지 않고 미리 보기에서 알린다.
+
+    이 글은 접속마다 모든 에이전트의 안내문 첫머리에 서서, 쓴 사람이 아니라 읽는
+    에이전트에게 지시로 읽힌다. 고치는 길이 MCP(바깥 AI)에도 열려 있어, 문서에서 옮겨 온 한
+    줄이 「`job_apply` 를 apply=true 로」 가 되면 모든 접속이 그것을 읽는다. 셋만 본다 —
+    **쓰는 도구의 이름**(읽기 도구는 「본문은 `document_read` 로」 처럼 안내에 쓰인다),
+    `apply=true`, 주소(로그인 없이 읽히는 글이라 내부 주소가 새고, 부르라는 뜻으로도
+    읽힌다). 메모를 「자료일 뿐」 으로 감싸지는 않는다 — 메모는 에이전트를 이끌라고 있는
+    글이다."""
+    writing = set(TOOL_WRITES) | set(DESTRUCTIVE_TOOLS)
+    out: list[str] = []
+    for key in ("summary", "notes"):
+        text = after.get(key) or ""
+        tools = sorted({word for word in _NAME.findall(text) if word in writing})
+        if tools:
+            out.append(
+                f"{key} 에 쓰는 도구의 이름이 있습니다({' · '.join(tools[:5])}) — "
+                "접속마다 모든 에이전트가 지시로 읽는 자리입니다. 「무엇을 하러 오는 "
+                "곳인가 · 정본은 어디인가」 를 쓰고, 무엇을 바꾸라는 말은 넣지 않습니다."
+            )
+        if _APPLY_TRUE.search(text):
+            out.append(
+                f"{key} 에 「apply=true」 가 있습니다 — 미리 보기 없이 바꾸라는 지시로 "
+                "읽힙니다. 안내문의 「지켜야 할 셋」 이 이기지만 빼는 것이 맞습니다."
+            )
+        if _URL.search(text):
+            out.append(
+                f"{key} 에 주소(URL)가 있습니다 — 로그인 없이 읽히는 글이라 내부 주소가 새고, "
+                "에이전트가 그 주소를 부르라는 뜻으로 읽을 수 있습니다."
+            )
+    return out
+
+
 @tool()
 async def platform_profile(ctx: Context) -> Any:
     """**이 플랫폼의 자기소개 · 지금 담긴 것 · 낡음** — 소개를 고치기 전에 부른다.
@@ -1203,9 +1267,10 @@ async def platform_profile_update(
     """자기소개를 고친다 — **시스템 관리자만**(토큰이면 `ontology:write`). 안 보낸 칸은 그대로.
 
     `apply=false`(기본)는 미리 보기: 지금 → 바꿀 것, 그리고 **다른 에이전트가 볼 안내문
-    첫머리**(자동 요약까지). 사람이 확인한 뒤 `apply=true`. 저장하면 「지금 담긴 것을 보고
-    썼다」 가 남아 낡음(`stale`)이 비워진다 — 글을 안 바꾸고 저장만 해도 그 확인이 된다. 새
-    접속부터 실린다(1분 안). 비우려면 `""` 를 보낸다."""
+    첫머리**(자동 요약까지). 글이 지시처럼 읽히는 자리(쓰는 도구의 이름 · `apply=true` ·
+    주소)는 `warnings` 로 알린다 — 사람에게 함께 보인다. 사람이 확인한 뒤 `apply=true`.
+    저장하면 「지금 담긴 것을 보고 썼다」 가 남아 낡음(`stale`)이 비워진다 — 글을 안 바꾸고
+    저장만 해도 그 확인이 된다. 새 접속부터 실린다(1분 안). 비우려면 `""` 를 보낸다."""
     if summary is None and notes is None:
         return {"error": "summary 나 notes 중 하나는 보내야 합니다."}
     current = await _get(ctx, PROFILE_LIVE_PATH)
@@ -1230,7 +1295,9 @@ async def platform_profile_update(
             "after": after,
             "instructions_preview": identity({**current, **after, "stale": []}),
             "problems": problems,
-            "note": "사람이 확인한 뒤 apply=true 로 부른다.",
+            "warnings": profile_warnings(after),
+            "note": "사람이 확인한 뒤 apply=true 로 부른다. `warnings` 가 있으면 사람에게 "
+            "함께 보인다(막지는 않는다).",
         }
     if problems:
         return {"error": " ".join(problems)}
@@ -1333,7 +1400,10 @@ async def ontology_schema(ctx: Context) -> Any:
     속성이다. 관계 종류의 `lineage_source`(`src` · `dst` 면 **계보 관계** — 그 끝이 원천)와
     타입의 `revision_key`(개정 칸)가 `object_lineage` 를 부를 자리인지 말한다(ADR 0041).
     설명(칸은 `help`)의 **첫 줄이 「다른 이름: A · B」** 면 그 정의를 부르는 현업 말 · 약어다 —
-    사람이 그 말로 물으면 이 정의다(`search` 의 `definitions` 가 그 줄로도 찾는다)."""
+    사람이 그 말로 물으면 이 정의다(`search` 의 `definitions` 가 그 줄로도 찾는다).
+    타입의 `checked` 는 사람이 뜻을 확인했나(ADR 0118) — `changed` 면 **확인한 뒤 이름 · 설명 ·
+    칸이 바뀐 타입**이라 그 뜻을 확정된 것으로 말하지 않는다. null 이면 이 설치는 타입 검증을
+    안 쓴다."""
     return await _get(ctx, "/api/ontology/schema")
 
 
@@ -3528,7 +3598,11 @@ async def document_write(
 
     **그림(ADR 0056)** — `attachment_upload_prepare(field=<이 문서 키>)` 로 먼저 올리고, 돌아온
     id 로 그 자리에 제 줄 하나로 `![캡션](photo:<id>?w=<폭>)`(폭은 본문 너비의 %). 셸이 없어
-    못 올리면 그 자리에 `> 그림: <캡션>` 을 남긴다."""
+    못 올리면 그 자리에 `> 그림: <캡션>` 을 남긴다.
+
+    **지표 그림(ADR 0118)** — 제 줄 하나로 `![캡션](metric:<지표 slug>?split=…&d.<기준>=…)`
+    를 넣으면 열 때마다 보는 사람의 범위로 지금 값의 추이가 그려진다(인자는 `metric_query`
+    와 같고 `periods=` 로 기간 수). 숫자가 문서에 굳지 않으니 결론의 숫자는 글로도 적는다."""
     return await _put(
         ctx,
         f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/documents/{_seg(key)}",
@@ -4711,7 +4785,13 @@ async def metric_list(ctx: Context) -> Any:
     단위) · `cohort_grain` · `dims[]`(기준 이름 · 주소 · 종류) · `denominator`(분모 지표 —
     비율이 나온다) · `last_run_at`(계산 시각) · `stale`(세 주기가 지나도록 안 셈) · `overlap`
     (한 기록이 여러 셀에 든다) · `broken`(정의가 깨진 이유 — 있으면 값이 낡는다) ·
-    `analyses[]`(이 지표에 되는 분석 `{recipe, label, ok, reason}` — `metric_analyze`)."""
+    `analyses[]`(이 지표에 되는 분석 `{recipe, label, ok, reason}` — `metric_analyze`) ·
+    `checked`(사람이 뜻을 확인했나, ADR 0118 — `state` 가 `checked` 면 확인된 정의, `changed`
+    면 **확인한 뒤 정의가 바뀌었다** — 답에 「정의가 확인 뒤 바뀌었음」 을 밝힌다, `unchecked`
+    면 확인한 적 없음. null 이면 이 설치는 지표 검증을 안 쓴다) · `saved_analyses[]`(사람이
+    이름 붙여 둔 분석 — `{id, name, recipe, options, filters, problem}`, ADR 0118. 그 이름으로
+    물으면 `metric_analyze(slug, saved=id)` 로 그 인자 그대로 돌린다. `problem` 이 있으면 지금
+    정의와 안 맞는다 — 그 까닭을 전한다)."""
     rows = await _get(ctx, "/api/metrics")
     if not isinstance(rows, list):
         return rows
@@ -4742,6 +4822,10 @@ async def metric_list(ctx: Context) -> Any:
                 "stale": one.get("stale"),
                 "broken": one.get("broken"),
                 "analyses": one.get("analyses"),
+                "checked": one.get("checked"),
+                "saved_analyses": [
+                    _saved_brief(row) for row in one.get("saved_analyses") or []
+                ],
             }
         )
     return {"total": len(out), "metrics": out}
@@ -4801,7 +4885,9 @@ async def metric_query(
       (같은 관계 묶음 — 같은 선 하나)는 `edge: <번호>` 로 풀면 된다(`drill.partial` 이 비어
       있을 때 수가 같다).
     - `url`(같은 조건의 화면 — 사람이 눌러 확인한다)을 `computed_at` 과 함께. `link_missing` 이
-      있으면 화면이 그 인자 없이 연다고 말한다."""
+      있으면 화면이 그 인자 없이 연다고 말한다.
+    - `checked`(사람이 뜻을 확인했나, ADR 0118) — `changed` 면 **확인한 뒤 정의가 바뀐
+      지표**라고 밝힌다(분모 · 거르기가 달라졌을 수 있다). 없으면 이 설치가 검증을 안 쓴다."""
     where = _METRIC_SHAPES.get((shape or "table").strip().lower())
     if where is None:
         return {"error": f"shape 는 {', '.join(_METRIC_SHAPES)} 중 하나입니다: {shape!r}"}
@@ -4923,10 +5009,11 @@ _RECIPE_OPTIONS: dict[str, set[str]] = {
 async def metric_analyze(
     ctx: Context,
     slug: str,
-    recipe: str,
+    recipe: str = "",
     options: dict[str, Any] | None = None,
     filters: dict[str, str | None] | None = None,
     compact: bool = True,
+    saved: str | None = None,
 ) -> Any:
     """**분석** — 세어 둔 지표의 셀 위에서 통계까지 **플랫폼이** 한다(ADR 0014). 셀을 받아
     직접 계산하지 않는다 — 같은 물음에 같은 방법 · 같은 답 · 같은 주의가 나와야 한다.
@@ -4990,6 +5077,12 @@ async def metric_analyze(
     `filters`: `{기준 이름: 값}` — 지표 읽기와 같다(분모 · 두 모델에 함께 걸린다).
     `compact=true`(기본)는 대화에 맞게 줄인 응답이다 — 줄 · 곡선 · 점을 줄인다.
 
+    **저장한 분석**(ADR 0118) — `saved=<id>`(`metric_list` 의 `saved_analyses[].id`)면 사람이
+    이름 붙여 둔 인자로 돌린다(`recipe` 는 비워도 된다). 준 `options` · `filters` 는 그 위에
+    덮는다(「같은 분석을 이번 달로」). 결과는 저장된 것이 아니라 **지금 셀에서 다시 센
+    것**이다. 그 이름으로 묻는 사람에게는 저장한 분석을 먼저 쓴다 — 인자를 새로 고르면 회의마다
+    다른 답이 된다. 답에 `saved`(이름)가 붙는다.
+
     **옮길 때 규칙.**
     - `caveats[]` 의 `message` 를 **그대로** 전한다. `warn` 은 결과보다 먼저.
     - 수명: `status="unreachable"` 인 B수명은 **값이 없다** — 외삽으로 지어 말하지 않는다.
@@ -5018,17 +5111,62 @@ async def metric_analyze(
       `objects_list` 의 `conditions`(지표 읽기와 같다).
     - `url` 은 같은 인자의 분석 화면이다(사람이 눌러 확인한다) — 결론과 함께 준다.
       `link_missing` 이 있으면 화면이 그 인자 없이 연다고 말한다."""
+    picked: dict[str, Any] | None = None
+    given = dict(options or {})
+    if saved:
+        found = await _get(ctx, f"/api/metrics/{_seg(slug)}/saved-analyses/{_seg(saved)}")
+        if _failed(found):
+            return found
+        picked = _saved_brief(found)
+        if found.get("problem"):
+            return {
+                "error": f"저장한 분석 「{found.get('name')}」 이 지금 지표 정의와 안 "
+                f"맞습니다 — {found['problem']}",
+                "saved": picked,
+            }
+        if recipe and recipe.strip().lower() != found.get("recipe"):
+            return {
+                "error": f"저장한 분석 「{found.get('name')}」 은 {found.get('recipe')} "
+                f"분석입니다 — recipe 를 비우거나 그것으로 줍니다: {recipe!r}"
+            }
+        recipe = str(found.get("recipe") or "")
+        options = {**picked["options"], **given}
+        filters = {**picked["filters"], **(filters or {})}
+    built = _analysis_request(recipe, options, filters, given=given)
+    if isinstance(built, dict):
+        return built
+    name, scan, params = built
+    path = f"/api/metrics/{_seg(slug)}/analysis/{_seg(name)}"
+    if scan:
+        path += "/scan"  # 값마다 훑기 — 응답 모양이 달라 경로가 따로다
+    params.append(("compact", "true" if compact else "false"))
+    got = await _get(ctx, path, params=params)
+    if picked is not None and isinstance(got, dict) and not _failed(got):
+        got["saved"] = {"id": picked["id"], "name": picked["name"]}
+    return got
+
+
+def _analysis_request(
+    recipe: str,
+    options: dict[str, Any] | None,
+    filters: dict[str, str | None] | None,
+    *,
+    given: dict[str, Any] | None = None,
+) -> tuple[str, bool, list[tuple[str, str]]] | dict[str, Any]:
+    """(분석 이름, 값마다 훑기 경로인가, 쿼리 — 줄인 답 `compact` 는 빼고) — 안 되면
+    `{"error": …}`. 모르는 인자는 사람 · AI 가 준 것(`given`)만 본다 — 저장한 분석의 인자는
+    서버가 경로 그대로 검사했다."""
     name = (recipe or "").strip().lower()
     allowed = _RECIPE_OPTIONS.get(name)
     if allowed is None:
         return {"error": f"recipe 는 {', '.join(_RECIPE_OPTIONS)} 중 하나입니다: {recipe!r}"}
-    unknown = sorted(set(options or {}) - allowed)
+    unknown = sorted(set(options if given is None else given) - allowed)
     if unknown:
         return {
             "error": f"{name} 이 모르는 options: {', '.join(unknown)} — 받는 것: "
             f"{', '.join(sorted(allowed))}"
         }
-    params: list[tuple[str, Any]] = []
+    params: list[tuple[str, str]] = []
     for key, value in (options or {}).items():
         if value is None:
             continue
@@ -5040,11 +5178,30 @@ async def metric_analyze(
         params.append((key, str(value)))
     for dim_name, value in (filters or {}).items():
         params.append((f"d.{dim_name}", "" if value is None else str(value)))
-    params.append(("compact", "true" if compact else "false"))
-    path = f"/api/metrics/{_seg(slug)}/analysis/{_seg(name)}"
-    if name in ("sprt", "changes") and (options or {}).get("by"):
-        path += "/scan"  # 값마다 훑기 — 응답 모양이 달라 경로가 따로다
-    return await _get(ctx, path, params=params)
+    return name, name in ("sprt", "changes") and bool((options or {}).get("by")), params
+
+
+def _saved_brief(row: dict[str, Any]) -> dict[str, Any]:
+    """저장한 분석 한 줄 — `metric_analyze` 의 `options` · `filters` 모양으로 갈라 싣는다."""
+    stored = row.get("params") or {}
+    return {
+        "id": row.get("id"),
+        "name": row.get("name"),
+        "description": row.get("description") or "",
+        "recipe": row.get("recipe"),
+        "recipe_label": row.get("recipe_label"),
+        "options": {k: v for k, v in stored.items() if not str(k).startswith("d.")},
+        "filters": {
+            str(k)[2:]: (v if v != "" else None)
+            for k, v in stored.items()
+            if str(k).startswith("d.")
+        },
+        "owner": row.get("owner_label"),
+        "mine": row.get("mine"),
+        "workspace": row.get("workspace_slug"),
+        "problem": row.get("problem"),
+        "link": row.get("link"),
+    }
 
 
 @tool()
@@ -5542,10 +5699,61 @@ async def metric_alert_save(
     return await _post(ctx, f"/api/metrics/{_seg(slug)}/alerts", body)
 
 
+@tool(writes="id")
+async def metric_analysis_save(
+    ctx: Context,
+    slug: str,
+    name: str,
+    recipe: str,
+    options: dict[str, Any] | None = None,
+    filters: dict[str, str | None] | None = None,
+    description: str = "",
+    workspace: str | None = None,
+    apply: bool = False,
+) -> Any:
+    """**분석을 이름 붙여 저장한다**(ADR 0118) — 「이 대책 효과 분석, 다음 달에도 같은 인자로
+    보게 저장해 둬」. 인자는 `metric_analyze` 와 같은 `recipe` · `options` · `filters`.
+
+    - 미리 보기(`apply=False`)는 그 인자로 **지금 분석을 한 번 돌려**(`now`) 무엇을 저장하는지
+      보인다 — 사람이 확인한 뒤 `apply=True`.
+    - **결과는 저장하지 않는다** — 열 때마다(화면 · `metric_analyze(saved=…)`) 그 사람의 눈으로
+      지금 셀에서 다시 센다.
+    - 기본은 그 사람 것이다. `workspace=<부서 slug>` 면 그 부서 사람 모두의 목록에 실린다 — 그
+      부서의 **관리자만**. 사람이 「부서와 함께」 라고 하지 않았으면 비워 둔다.
+    - 같은 지표에 같은 이름의 내 것이 있으면 막힌다(409). 인자는 못 고친다 — 새로 저장하고 옛
+      것은 `config_delete(kind="metric_saved_analysis")`.
+    - 인자는 분석 경로가 받는 그대로 서버가 검사한다(이름 · 종류 · 범위 · 지표에 있는 기준)."""
+    built = _analysis_request(recipe, options, filters)
+    if isinstance(built, dict):
+        return built
+    recipe_name, scan, params = built
+    path = f"/api/metrics/{_seg(slug)}/analysis/{_seg(recipe_name)}"
+    if scan:
+        path += "/scan"
+    body: dict[str, Any] = {
+        "name": name,
+        "recipe": recipe_name,
+        "params": dict(params),
+        "description": description,
+    }
+    if workspace:
+        body["workspace_slug"] = workspace
+    if not apply:
+        now = await _get(ctx, path, params=[*params, ("compact", "true")])
+        return _preview(
+            body,
+            note="`now` 는 그 인자로 지금 돌린 분석이다 — 저장하는 것은 인자뿐이고, 열 때마다 "
+            "다시 센다.",
+        ) | {"now": now}
+    done = await _post(ctx, f"/api/metrics/{_seg(slug)}/saved-analyses", body)
+    return done if _failed(done) else _saved_brief(done)
+
+
 #: `config_delete` 가 지우는 것 — 종류마다 「무엇을 보고 확인하나 · 어디를 지우나」.
 _CONFIG_KINDS = (
     "metric",
     "metric_alert",
+    "metric_saved_analysis",
     "datasource",
     "view",
     "slide",
@@ -5555,6 +5763,7 @@ _CONFIG_KINDS = (
 _CONFIG_ARGS = {
     "metric": ("slug",),
     "metric_alert": ("slug", "id"),
+    "metric_saved_analysis": ("slug", "id"),
     "datasource": ("slug",),
     "view": ("slug", "id"),
     "slide": ("id",),
@@ -5570,13 +5779,15 @@ async def config_delete(
     id: str | None = None,
     apply: bool = False,
 ) -> Any:
-    """설정 하나를 **지운다** — 지표 · 경보 · 데이터 소스 · 저장된 뷰 · 장표 · 장표 틀.
+    """설정 하나를 **지운다** — 지표 · 경보 · 저장한 분석 · 데이터 소스 · 저장된 뷰 · 장표 ·
+    장표 틀.
     `apply=False`(기본)면 **무엇이 지워지나만** 보인다 — 사용자의 판단 뒤 `apply=True`.
 
     | kind | 인자 | 지우면 |
     | --- | --- | --- |
     | `metric` | `slug` | 지표 · 세어 둔 값 · 경보 · 홈 게시(기록은 남는다). 시스템 관리자 |
     | `metric_alert` | `slug`(지표) · `id`(경보) | 경보와 그 발생 기록. 내 경보만 |
+    | `metric_saved_analysis` | `slug`(지표) · `id` | 저장한 분석(이름 붙인 인자) |
     | `datasource` | `slug` | 소스 정의만 — **객체는 남는다**. 시스템 관리자 |
     | `view` | `slug`(타입) · `id`(뷰) | 저장된 거르기 조건. 데이터는 그대로 |
     | `slide` | `id`(장표) | 장표 한 장 — 글 · 고른 기록. **기록은 그대로다** |
@@ -5600,6 +5811,10 @@ async def config_delete(
     elif name == "metric_alert":
         path = f"/api/metrics/{_seg(slug)}/alerts/{_seg(id)}"
         current = _pick(await _get(ctx, f"/api/metrics/{_seg(slug)}/alerts"), "id", str(id))
+    elif name == "metric_saved_analysis":
+        path = f"/api/metrics/{_seg(slug)}/saved-analyses/{_seg(id)}"
+        found = await _get(ctx, path)
+        current = found if _failed(found) else _saved_brief(found)
     elif name == "datasource":
         path, current = (
             f"/api/datasources/{_seg(slug)}",
