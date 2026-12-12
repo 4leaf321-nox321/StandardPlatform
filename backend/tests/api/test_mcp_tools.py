@@ -2062,9 +2062,12 @@ def test_지표를_도구로_정의하고_읽으면_통계와_같은_수(bot: Bo
     # 사람의 「다시 세기」 는 전부 센다 — 계산 기록이 방식과 까닭을 말한다.
     job = bot.call(server.metric_recompute, slug)
     assert job["status"] == "done" and job["result"]["applied"] is True, job
+    # 그 작업의 기록으로 찾는다 — 맨 위 줄로 보면 기록이 시각 차례라, WSL 시계가 뒤로 뛸 때
+    # 앞 계산(처음 센다)이 위로 와 15번에 1번꼴로 떨어졌다(2026-12-13).
     runs = bot.call(server.metric_runs, slug)
-    assert runs[0]["mode"] == "full" and runs[0]["note"] == "전량 요청"
-    assert runs[0]["status"] == "ok" and runs[0]["rows"] == 4
+    [run] = [one for one in runs if one["job_id"] == job["job_id"]]
+    assert run["mode"] == "full" and run["note"] == "전량 요청"
+    assert run["status"] == "ok" and run["rows"] == 4
     found = bot.call(server.jobs_list, kind="metrics_recompute", status="done")
     assert any(one["job_id"] == job["job_id"] for one in found["items"])
     assert all(one["kind"] == "metrics_recompute" for one in found["items"])

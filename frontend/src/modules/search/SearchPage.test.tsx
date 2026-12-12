@@ -2,7 +2,7 @@
  * 검색 화면이 지키는 것 — **왜 걸렸는지 말하고, 주소가 상태고, 좁힐 수 있다.**
  */
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { cleanup, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter, Route, Routes } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -482,6 +482,19 @@ describe('검색', () => {
     await open('/search?q=ansys')
     expect(await screen.findByText(/뜻으로 찾기를 지금 사용할 수 없어/)).toBeInTheDocument()
     expect(screen.queryByRole('region', { name: '뜻이 가까운 것' })).not.toBeInTheDocument()
+  })
+
+  it('뜻으로 찾기가 꺼진 설치에서는 머리 설명이 뜻 찾기를 말하지 않는다', async () => {
+    searchApi.find.mockResolvedValue({ ...RESULT, meaning: [], meaning_state: 'ready' })
+    await open('/search?q=ansys')
+    expect(await screen.findByText(/뜻으로 찾기가 켜져 있으면/)).toBeInTheDocument()
+    cleanup()
+
+    searchApi.find.mockResolvedValue({ ...RESULT, meaning: [], meaning_state: 'off' })
+    await open('/search?q=ansys')
+    expect(await screen.findByText('ANSYS Inc.')).toBeInTheDocument()
+    expect(screen.getByText(/게시판 글은 제목·본문으로 함께 찾습니다/)).toBeInTheDocument()
+    expect(screen.queryByText(/뜻이 가까운 것을 함께/)).not.toBeInTheDocument()
   })
 
   it('문서의 절에서 걸리면 그 절로 가고, 같은 글은 수로 말한다', async () => {

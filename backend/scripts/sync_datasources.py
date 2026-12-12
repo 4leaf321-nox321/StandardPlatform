@@ -162,9 +162,19 @@ def _enqueue_round(
         workspace_id=None,
     )
     db.commit()
-    checked = f"코어 구독 {len(ids)}개를 확인한 뒤 " if ids else ""
-    print(f"작업 {job.id} 넣음 — {checked}이 순서로 돕니다: {' → '.join(slugs) or '(없음)'}")
+    print(f"작업 {job.id} 넣음 — {_round_plan(slugs, len(ids))}")
     return 0
+
+
+def _round_plan(slugs: list[str], subscriptions: int) -> str:
+    """차례가 할 일 — 데이터 소스 없이 코어 구독만 받는 쌍둥이에서 「이 순서로 돕니다: (없음)」
+    으로 찍히면 아무것도 안 도는 것처럼 읽혔다."""
+    order = " → ".join(slugs)
+    if subscriptions and slugs:
+        return f"코어 구독 {subscriptions}개를 확인한 뒤 이 순서로 돕니다: {order}"
+    if subscriptions:
+        return f"코어 구독 {subscriptions}개를 확인합니다(돌릴 데이터 소스 없음)"
+    return f"이 순서로 돕니다: {order}"
 
 
 def _run_now(db: Session, args: argparse.Namespace) -> int:
