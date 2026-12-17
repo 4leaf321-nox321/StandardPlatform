@@ -37,6 +37,7 @@ from app.modules.objects.models import (
     SavedView,
 )
 from app.modules.ontology.models import NavGroup, ObjectType
+from app.modules.rules.models import DataRule
 from app.modules.slides.models import Slide, SlideTemplate
 from app.modules.workspaces.models import Workspace
 from app.shared import filestore
@@ -656,6 +657,17 @@ def _left_out(
         out.append(
             f"저장한 보기 {views:,}개는 사람마다의 것이라 담지 않았습니다(계정을 옮기지 "
             "않는다)"
+        )
+    rules = int(
+        db.scalar(
+            select(func.count()).select_from(DataRule).where(DataRule.type_id.in_(type_ids))
+        )
+        or 0
+    )
+    if rules:
+        out.append(
+            f"데이터 규칙 {rules:,}개는 담지 않았습니다 — 가져온 설치에서 다시 만듭니다(그 "
+            "설치의 일하는 방식이다, ADR 0120)"
         )
     if kinds:
         src = aliased(ObjectInstance)

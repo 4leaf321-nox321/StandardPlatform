@@ -134,6 +134,7 @@ from app.modules.ontology.schemas import (
     RetypeValueOut,
     SnapshotOut,
     SystemSourceOut,
+    TypeRuleOut,
 )
 from app.modules.ontology.services import (
     InvalidValue,
@@ -942,6 +943,12 @@ def _type_deletion(db: Session, row: ObjectType, *, source: str = "") -> _Deleti
     owned = _owned_properties(db, "type", row.id)
     if owned:
         found.removes.append(f"속성 정의 {owned}개")
+    # 데이터 규칙(ADR 0120)은 타입과 함께 간다(외래키 CASCADE) — 누르기 전에 수를 안다.
+    from app.modules.rules import services as rule_services
+
+    rules = rule_services.rule_counts_for_type(db, row.id)
+    if rules:
+        found.removes.append(f"데이터 규칙 {rules}개(위반 추이 포함)")
     # **가리키는 정의는 막지 않는다** — 객체가 없으니 끊길 값은 없다. 그러나 그 칸은 고를 곳을
     # 잃고, 그 정의를 다음에 고칠 때 「참조 대상이 없다」 로 거절된다. 누르기 전에 안다.
     catalog = interfaces.load(db)
@@ -3956,7 +3963,7 @@ def export_everything(
 
 @router.get("/schema", response_model=OntologySchemaOut)
 def ontology_schema(
-    _: User = Depends(current_user), db: Session = Depends(get_db)
+    user: User = Depends(current_user), db: Session = Depends(get_db)
 ) -> OntologySchemaOut:
     """**자기 설명적 스키마 — MCP 의 입력.**
 
@@ -3974,6 +3981,10 @@ def ontology_schema(
         db.scalars(select(ObjectType).order_by(ObjectType.sort_order, ObjectType.label))
     )
     checked = checks.states(db, "type", rows)
+    # 데이터 규칙(ADR 0120) — 규칙 모듈이 정의를 읽으므로 여기서는 늦게 부른다.
+    from app.modules.rules import services as rule_services
+
+    rules = rule_services.schema_rules(db, user)
     for row in rows:
         base = _type_out(
             row,
@@ -3988,6 +3999,7 @@ def ontology_schema(
                 **base.model_dump(),
                 properties=_marked(_properties_of(db, row.id), wanted),
                 checked=DefinitionCheckOut.of(checked.get(row.id)),
+                rules=[TypeRuleOut(**one) for one in rules.get(row.id, [])],
             )
         )
 

@@ -127,6 +127,8 @@ TOOLS = {
     "review_decide",
     "metric_alert_save",
     "metric_analysis_save",
+    "data_rules",
+    "data_rule_save",
     "config_delete",
     "datasource_save",
     "core_status",
@@ -2483,6 +2485,106 @@ def test_설정_지우기는_미리_보기가_기본이고_종류마다_제_자�
     for kind in ("account", "workspace", "notice"):
         assert "error" in asyncio.run(server.config_delete(ctx, kind, slug="x", id="y"))
     assert "error" in asyncio.run(server.config_delete(ctx, "view", slug="part"))
+
+
+def test_데이터_규칙_저장은_미리_보기를_사람에게_보인_뒤_표시와_함께만() -> None:
+    """ADR 0120 — 표시(`confirm`) 없이 부르면 서버가 저장하지 않고 미리 보기를 돌려준다. 도구는
+    그것을 사람에게 보일 말과 표시로 나누고, 표시를 넣은 두 번째 부름만 저장된다."""
+    ctx = _ctx("Bearer t")
+    preview = {
+        "type_slug": "part",
+        "type_label": "부품",
+        "name": "양산인데 규격서 없음",
+        "scope": "전사(모든 객체)",
+        "summary": "단계 = 양산 · 규격서 = ∅",
+        "basis": "규정 4.2",
+        "severity": "warning",
+        "matching": 3,
+        "total_objects": 40,
+        "sample": [{"id": "o1", "type_slug": "part", "label": "볼트"}],
+        "notes": [],
+        "confirm": "1999999999.abc",
+        "list_url": "/o/part?f.stage.eq=양산",
+        "conditions": [],
+    }
+    bodies: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        if body.get("confirm"):
+            return httpx.Response(200, json={"saved": True, "rule": {"id": "r1"}})
+        return httpx.Response(200, json={"saved": False, "preview": preview, "note": "x"})
+
+    seen = _serve(respond)
+    conditions = [
+        {"field": "stage", "op": "eq", "value": "양산"},
+        {"field": "spec_doc", "op": "empty"},
+    ]
+    first = asyncio.run(
+        server.data_rule_save(
+            ctx, "part", "양산인데 규격서 없음", conditions, basis="규정 4.2"
+        )
+    )
+    assert first["saved"] is False and first["confirm"] == "1999999999.abc"
+    assert first["preview"]["matching"] == 3 and "confirm" not in first["preview"]
+    assert "「좋다」 고 한 뒤에만" in first["next"]
+    assert seen[-1].url.path == "/api/data-rules" and "confirm" not in bodies[-1]
+    assert bodies[-1]["workspace_slug"] is None
+
+    done = asyncio.run(
+        server.data_rule_save(
+            ctx,
+            "part",
+            "양산인데 규격서 없음",
+            conditions,
+            basis="규정 4.2",
+            confirm=first["confirm"],
+        )
+    )
+    assert done == {"saved": True, "rule": {"id": "r1"}}
+    assert bodies[-1]["confirm"] == "1999999999.abc"
+    # 안내가 AI 에게 「사람의 말 없이 · 짐작으로 넣지 않는다」 를 말한다.
+    described = server.data_rule_save.__doc__ or ""
+    assert "한 뒤에만" in described and "짐작으로" in described
+
+
+def test_데이터_규칙을_읽고_지운다() -> None:
+    ctx = _ctx("Bearer t")
+    rule = {
+        "id": "r1",
+        "name": "양산인데 규격서 없음",
+        "type_slug": "part",
+        "summary": "단계 = 양산",
+        "workspace_slug": None,
+        "violations": 3,
+        "objects": [],
+        "runs": [],
+    }
+    seen = _route(
+        {
+            ("GET", "/api/data-rules"): {"rules": [rule], "can_create": True},
+            ("GET", "/api/data-rules/r1"): rule,
+            ("DELETE", "/api/data-rules/r1"): 204,
+        }
+    )
+    listed = asyncio.run(server.data_rules(ctx, type_slug="part"))
+    assert listed["rules"][0]["id"] == "r1"
+    assert seen[-1].url.params["type_slug"] == "part"
+    assert asyncio.run(server.data_rules(ctx, rule="r1"))["violations"] == 3
+
+    got = asyncio.run(server.config_delete(ctx, "data_rule", id="r1"))
+    assert got["applied"] is False
+    assert got["current"] == {
+        "name": "양산인데 규격서 없음",
+        "type_slug": "part",
+        "summary": "단계 = 양산",
+        "workspace_slug": None,
+        "violations": 3,
+    }
+    done = asyncio.run(server.config_delete(ctx, "data_rule", id="r1", apply=True))
+    assert seen[-1].method == "DELETE" and seen[-1].url.path == "/api/data-rules/r1"
+    assert done["applied"] is True
 
 
 def test_장표와_틀은_id_로_지운다() -> None:

@@ -91,12 +91,14 @@ from app.modules.ontology.rename import (
     _chunks,
     _common_refusals,
     _metric_spec,
+    _rule_conditions,
     _setter,
     _view_specs,
 )
 from app.modules.ontology.retype import KIND_LABELS
 from app.modules.ontology.services import require_new_key
 from app.modules.ontology.similar import norm
+from app.modules.rules.models import DataRule
 from app.modules.semantic.models import ObjectEmbedding, SemanticMark, SemanticTarget
 from app.modules.slides.models import SlideTemplate
 from app.modules.webhooks.models import Webhook
@@ -863,6 +865,18 @@ def _addresses(db: Session, source: ObjectType, target: ObjectType, out: Plan) -
             if _fixable(pairs):
                 out.hints.append(_setter(view, "query", query))
                 out.hints.append(_setter(view, "summary", summary))
+    # 데이터 규칙(ADR 0120) — 저장된 뷰의 조건과 같은 모양이다.
+    for rule in db.scalars(select(DataRule).order_by(DataRule.name)):
+        owner = types.get(rule.type_id)
+        if owner is None or owner.id == source.id:
+            continue
+        before = list(rule.conditions or [])
+        after = _rule_conditions(before, walker, owner.slug)
+        pairs = _changed_texts(before, after)
+        if pairs:
+            found.append(f"데이터 규칙 「{rule.name}」({owner.label}): {_said(pairs)}")
+            if _fixable(pairs):
+                out.hints.append(_setter(rule, "conditions", after))
     for metric in db.scalars(select(MetricDef).order_by(MetricDef.label)):
         owner = types.get(metric.source_type_id)
         if owner is None or owner.id == source.id:
@@ -1005,6 +1019,12 @@ def _leftovers(db: Session, source: ObjectType, target: ObjectType, out: Plan) -
                 select(func.count())
                 .select_from(SlideTemplate)
                 .where(SlideTemplate.subject_type_id == source.id)
+            ),
+        ),
+        (
+            "데이터 규칙",
+            db.scalar(
+                select(func.count()).select_from(DataRule).where(DataRule.type_id == source.id)
             ),
         ),
     ):

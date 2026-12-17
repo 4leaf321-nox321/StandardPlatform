@@ -690,7 +690,17 @@ def build(
     db: Session, source: ObjectType, spec: MetricSpec, *, self_slug: str | None = None
 ) -> Built:
     """정의를 SQL 조각으로 — **첫 문제에서 멈춘다**(계산이 부른다). 전부 모으는 것은
-    `plan`."""
+    `plan`.
+
+    조건은 실제로 지어 보므로(`_filters` · 규칙 기준 · 비율) 오늘 기준 날짜(`today…`)가 든
+    지표는 여기서 거절된다(`conditions.fixed_dates`, ADR 0120)."""
+    with conditions.fixed_dates():
+        return _build(db, source, spec, self_slug=self_slug)
+
+
+def _build(
+    db: Session, source: ObjectType, spec: MetricSpec, *, self_slug: str | None
+) -> Built:
     _check_source(source)
     scope = of_type(db, source)
     plan = axes.JoinPlan(db, scope, prefix="mx")
@@ -776,7 +786,19 @@ def plan(
     estimate: bool = True,
 ) -> Plan:
     """정의를 **전부** 검사하고 셀 수를 어림한다. 오류는 모아서 한 번에 — 하나씩 고치고 다시
-    묻게 하면 여섯 번 왕복한다."""
+    묻게 하면 여섯 번 왕복한다. 오늘 기준 날짜는 `build` 처럼 거절한다."""
+    with conditions.fixed_dates():
+        return _plan(db, source, spec, self_slug=self_slug, estimate=estimate)
+
+
+def _plan(
+    db: Session,
+    source: ObjectType,
+    spec: MetricSpec,
+    *,
+    self_slug: str | None,
+    estimate: bool,
+) -> Plan:
     errors: list[str] = []
     warnings: list[str] = []
     try:

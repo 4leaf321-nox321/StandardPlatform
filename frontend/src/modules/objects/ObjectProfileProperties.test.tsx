@@ -23,6 +23,10 @@ const objectApi = vi.hoisted(() => ({
 const ontologyApi = vi.hoisted(() => ({ schema: vi.fn() }))
 vi.mock('@/modules/objects/api', () => ({ objectApi }))
 vi.mock('@/modules/ontology/api', () => ({ ontologyApi }))
+// 데이터 규칙 위반 띠는 따로 시험한다(`modules/rules/rules.test`).
+vi.mock('@/modules/rules/api', () => ({
+  ruleApi: { ofObject: vi.fn().mockResolvedValue([]) },
+}))
 vi.mock('@/modules/metrics/api', () => ({
   metricsApi: { list: vi.fn().mockResolvedValue([]) },
 }))

@@ -59,11 +59,14 @@
 
 from __future__ import annotations
 
+import calendar
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from contextvars import ContextVar
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, timedelta
 from typing import Any
 
 from sqlalchemy import (
@@ -265,7 +268,83 @@ def _number(field: str, raw: str) -> float:
         raise InvalidValue(code("OBJECTS", 71), f"{field}: 숫자여야 합니다: {raw!r}") from None
 
 
+#: 「오늘 기준 날짜」(ADR 0120) — `today` · `today-30d` · `today+7d` · `today-6m` · `today-1y`.
+#: 「1년 넘게 점검하지 않은 설비」 는 날짜를 적어서는 규칙이 되지 않는다. 전에는 날짜가
+#: 아니라고 거절하던 값이라, 받기 시작해도 옛 주소 · 옛 저장된 뷰의 뜻은 그대로다.
+RELATIVE_DATE = re.compile(r"^today(?:([+-])([0-9]{1,4})([dmy]))?$")
+_FIXED_DATES: ContextVar[bool] = ContextVar("conditions_fixed_dates", default=False)
+
+
+def today() -> date:
+    """조건의 「오늘」 — 서버 지역 시간의 오늘(밤 그래프 계산의 시각과 같은 기준). 시험이
+    바꿔 끼운다."""
+    return datetime.now().astimezone().date()
+
+
+def _months_later(day: date, months: int) -> date:
+    """달을 더한다 — 없는 날이면 그 달의 끝날(3월 31일에서 1달 앞 = 2월 28 · 29일)."""
+    index = day.year * 12 + (day.month - 1) + months
+    year, month = divmod(index, 12)
+    last = calendar.monthrange(year, month + 1)[1]
+    return date(year, month + 1, min(day.day, last))
+
+
+def relative_date(raw: str) -> date | None:
+    """`today…` 면 그날, 아니면 None. 지표 안이면(`fixed_dates`) 거절한다."""
+    found = RELATIVE_DATE.match(raw.strip())
+    if found is None:
+        return None
+    if _FIXED_DATES.get():
+        raise InvalidValue(
+            code("OBJECTS", 174),
+            f"지표 조건에는 오늘 기준 날짜({raw.strip()})를 쓸 수 없습니다 — 기록이 "
+            "그대로여도 값이 날마다 바뀌어 바뀐 기간만 다시 세는 계산과 맞지 않습니다. "
+            "날짜(YYYY-MM-DD)를 적으세요.",
+        )
+    base = today()
+    sign, amount, unit = found.groups()
+    if sign is None:
+        return base
+    count = int(amount) * (1 if sign == "+" else -1)
+    if unit == "d":
+        return base + timedelta(days=count)
+    return _months_later(base, count if unit == "m" else count * 12)
+
+
+def has_relative_date(raw: str) -> bool:
+    """값(여럿이면 그중 하나라도)이 오늘 기준 날짜 모양인가 — 칸의 종류는 안 본다."""
+    return any(RELATIVE_DATE.match(one) for one in [raw.strip(), *_values(raw)])
+
+
+@contextmanager
+def fixed_dates() -> Iterator[None]:
+    """이 안에서 지은 조건은 오늘 기준 날짜를 거절한다 — **지표**(ADR 0120). 지표는 바뀐 기간만
+    다시 센다(ADR 0024) — 날짜가 저절로 움직이면 기록이 그대로여도 값이 날마다 바뀐다. 목록 ·
+    저장된 뷰 · 데이터 규칙은 열 때마다 지금 세므로 받는다."""
+    token = _FIXED_DATES.set(True)
+    try:
+        yield
+    finally:
+        _FIXED_DATES.reset(token)
+
+
+def _resolved_dates(raw: str, op: str) -> str:
+    """날짜 · 시각 칸의 값에서 `today…` 를 그날(`YYYY-MM-DD`)로 — 같음 · 다름 · 그 중 하나는
+    글자로 견주므로 여기서 바꿔 둔다(범위는 `_date` 가 읽는다). 시각 칸은 ISO 문자열이라 그날
+    0시의 경계로 견준다."""
+    if op == "in":
+        return MULTI_SEP.join(
+            (found.isoformat() if (found := relative_date(one)) else one)
+            for one in _values(raw)
+        )
+    found = relative_date(raw)
+    return found.isoformat() if found else raw
+
+
 def _date(field: str, raw: str) -> date:
+    found = relative_date(raw)
+    if found is not None:
+        return found
     try:
         return date.fromisoformat(raw.strip()[:10])
     except ValueError:
@@ -319,6 +398,9 @@ def clause(
 
     column = _column(field, entity)
     json_col = entity.properties[field]
+
+    if data_type in ("date", "datetime") and op not in OPS_ANY:
+        raw = _resolved_dates(raw, op)
 
     if op == "empty":
         if is_fixed:

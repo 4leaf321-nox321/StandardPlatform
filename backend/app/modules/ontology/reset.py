@@ -57,6 +57,7 @@ from app.modules.ontology.models import (
     PropertyDef,
     RelationType,
 )
+from app.modules.rules.models import DataRule
 from app.modules.slides.models import Slide, SlideTemplate
 from app.shared.errors import AppError, Conflict, code
 
@@ -110,6 +111,9 @@ def plan(db: Session) -> ResetPlan:
             ResetItem("object_aliases", "별칭", _count(db, ObjectAlias)),
             ResetItem("object_years", "연도 배정", _count(db, ObjectYear)),
             ResetItem("saved_views", "저장된 뷰", _count(db, SavedView)),
+            # 데이터 규칙(ADR 0120)은 타입을 가리킨다(CASCADE) — 계획에 안 보이면 소리 없이
+            # 간다.
+            ResetItem("data_rules", "데이터 규칙", _count(db, DataRule)),
             ResetItem("data_sources", "데이터 소스", _count(db, DataSource)),
             # 지표 정의는 **타입을 가리킨다**(`source_type_id`, RESTRICT) — 세지 않으면
             # 계획에는 안 보이고 적용만 FK 로 막힌다.
@@ -152,6 +156,7 @@ def apply(db: Session, *, confirm: str) -> ResetPlan:
         db.execute(delete(Slide))
         db.execute(delete(SlideTemplate))
         db.execute(delete(SavedView))
+        db.execute(delete(DataRule))
         db.execute(delete(ObjectYear))
         db.execute(delete(ObjectAlias))
         db.execute(delete(ObjectLink))

@@ -966,6 +966,29 @@ def _sources_touching(db: Session, targets: list[Target]) -> list[str]:
     return out
 
 
+def _rule_error(db: Session, rule: Any) -> str | None:
+    """데이터 규칙(ADR 0120)을 지금 정의로 지으면 나는 오류 — 밤 확인이 「깨짐」 으로 적을
+    것."""
+    from app.modules.objects import conditions, paths
+    from app.modules.objects.services import properties_of
+    from app.shared.errors import AppError
+
+    owner = db.get(ObjectType, rule.type_id)
+    if owner is None:
+        return None
+    asked = [conditions.of(one) for one in rule.conditions or [] if isinstance(one, dict)]
+    try:
+        conditions.apply(
+            select(ObjectInstance),
+            properties_of(db, owner.id),
+            asked,
+            paths.Resolver(db, owner),
+        )
+    except AppError as caught:
+        return caught.message
+    return None
+
+
 def _view_error(db: Session, view: Any) -> str | None:
     """저장된 뷰를 지금 정의로 열면 나는 오류 — 없으면 None. 저장할 때의 검사와 같은 함수다."""
     from app.modules.objects import conditions, paths, summary
@@ -1095,7 +1118,7 @@ def _around(db: Session, near: Collection[str]) -> set[uuid.UUID] | None:
 def breaking(
     db: Session, mutate: Callable[[], None], *, near: Collection[str] | None = None
 ) -> list[str]:
-    """저장된 뷰 · 홈 위젯 · **지표** 가운데 `mutate` 로 **새로** 깨지는 것.
+    """저장된 뷰 · 홈 위젯 · **지표** · 데이터 규칙 가운데 `mutate` 로 **새로** 깨지는 것.
 
     손으로 견주지 않고 **흉내 낸다** — 세이브포인트 안에서 바꾼 뒤, 저장할 때 · 계산할 때와
     같은 검사를 다시 돌리고 되돌린다. 칸은 이어진 칸 주소(`ref.개발사.국가`)일 수도 있어서,
@@ -1110,12 +1133,15 @@ def breaking(
     """
     from app.modules.metrics.models import MetricDef
     from app.modules.objects.models import SavedView
+    from app.modules.rules.models import DataRule
 
     saved = list(db.scalars(select(SavedView)))
     metrics = list(db.scalars(select(MetricDef)))
+    rules = list(db.scalars(select(DataRule)))
     roots = _around(db, near) if near is not None else None
     if roots is not None:
         saved = [one for one in saved if one.type_id in roots]
+        rules = [one for one in rules if one.type_id in roots]
         source_of = {one.slug: one.source_type_id for one in metrics}
 
         def reaches(metric: MetricDef) -> bool:
@@ -1126,13 +1152,14 @@ def breaking(
             return source_of.get(str(wanted)) in roots
 
         metrics = [one for one in metrics if reaches(one)]
-    if not saved and not metrics:
+    if not saved and not metrics and not rules:
         return []
     # 설치 전체의 정의는 바꾸기 전 · 뒤에 **한 번씩만** 읽는다(`interfaces.held`) — 지표 하나를
     # 지을 때마다 다시 읽으면 뷰 · 지표 수 x 타입 수가 된다.
     with interfaces.held(db):
         before = {one.id: _view_error(db, one) for one in saved}
         counted = {one.id: _metric_error(db, one) for one in metrics}
+        checked = {one.id: _rule_error(db, one) for one in rules}
     savepoint = db.begin_nested()
     try:
         mutate()
@@ -1140,6 +1167,7 @@ def breaking(
         with interfaces.held(db):
             after = {one.id: _view_error(db, one) for one in saved}
             recounted = {one.id: _metric_error(db, one) for one in metrics}
+            rechecked = {one.id: _rule_error(db, one) for one in rules}
     finally:
         savepoint.rollback()
     broken = [one for one in saved if before[one.id] is None and after[one.id] is not None]
@@ -1159,6 +1187,14 @@ def breaking(
     )
     if len(failing) > 10:
         out.append(f"그 밖에 지표 {len(failing) - 10}개도 이 변경 뒤 계산이 실패합니다.")
+    cut = [one for one in rules if checked[one.id] is None and rechecked[one.id] is not None]
+    out.extend(
+        f"데이터 규칙 「{one.name}」 은(는) 이 변경 뒤 확인하지 못합니다(깨짐) — "
+        f"{rechecked[one.id]}"
+        for one in cut[:10]
+    )
+    if len(cut) > 10:
+        out.append(f"그 밖에 데이터 규칙 {len(cut) - 10}개도 이 변경 뒤 확인하지 못합니다.")
     return out
 
 

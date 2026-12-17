@@ -57,6 +57,11 @@ METRIC_INSIGHT = "metric.insight"
 """알림 받기를 켠 지표의 훑기에서 새 눈여겨볼 것이 섰다(ADR 0109). **훑기 한 번에 한 통** —
 지표를 처음 훑거나 원천이 크게 바뀐 날은 수십 건이 한 번에 서서, 결론마다 보내면 그 종은 곧
 잡음이 된다. 판정 유보로 선 결론은 세지 않는다(풀리면 그때 온다)."""
+#: 데이터 규칙에 새 위반이 섰다 — 「알림 받기」 를 선택한 사람에게, 확인 한 번에 한 통
+#: (ADR 0120).
+DATA_RULE_VIOLATION = "data_rule.violation"
+#: 데이터 규칙을 확인하지 못했다(없는 칸 등) — 만든 사람에게 한 번.
+DATA_RULE_BROKEN = "data_rule.broken"
 BOARD_COMMENT = "board.comment"
 """내 게시글에 남이 댓글을 작성했다(ADR 0033). 내가 단 댓글은 안 알린다."""
 FILES_CLEANUP_HALTED = "files.cleanup_halted"

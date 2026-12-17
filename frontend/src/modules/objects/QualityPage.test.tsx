@@ -30,6 +30,11 @@ vi.mock('@/modules/objects/api', () => ({
   fillApi,
   aliasCandidateApi,
 }))
+// 데이터 규칙 구역은 따로 시험한다(`modules/rules/rules.test`) — 규칙이 없고 만들 수도 없는 사람.
+vi.mock('@/modules/rules/api', () => ({
+  ruleApi: { list: vi.fn().mockResolvedValue({ rules: [], can_create: false }) },
+  runText: () => '',
+}))
 
 describe('데이터 품질', () => {
   it('걸린 것이 없으면 이유를 말한다', async () => {

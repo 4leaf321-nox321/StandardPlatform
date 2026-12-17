@@ -7,11 +7,22 @@
  */
 
 import { useState } from 'react'
-import { Bookmark, BookmarkPlus, Check, ClipboardCopy, House, Trash2, Users } from 'lucide-react'
+import { Link } from 'react-router-dom'
+import {
+  Bookmark,
+  BookmarkPlus,
+  Check,
+  ClipboardCopy,
+  House,
+  ShieldAlert,
+  Trash2,
+  Users,
+} from 'lucide-react'
 
 import { viewApi } from '@/modules/objects/api'
 import { CopiedMarker, embedMarker, useMarkerCopy } from '@/modules/objects/DocEmbeds'
-import type { SavedView, SavedViewQuery, SavedViewSummary } from '@/modules/objects/api'
+import type { Condition, SavedView, SavedViewQuery, SavedViewSummary } from '@/modules/objects/api'
+import { SaveRuleDialog } from '@/modules/rules/SaveRuleDialog'
 import { useAuth } from '@/shared/auth/AuthContext'
 import { OwnerWorkspacePicker } from '@/modules/workspaces/OwnerWorkspacePicker'
 import { defaultOwnerWorkspace, isAnyManager } from '@/shared/auth/roles'
@@ -60,7 +71,11 @@ export function ViewPicker({
   homeWorkspace = null,
 }: ViewPickerProps) {
   const views = useResource(() => viewApi.list(typeSlug), [typeSlug])
+  const { user } = useAuth()
   const [saving, setSaving] = useState(false)
+  /** 데이터 규칙으로 저장(ADR 0120) — 관리자만. 저장한 규칙의 이름은 안내 한 줄로. */
+  const [ruling, setRuling] = useState(false)
+  const [ruled, setRuled] = useState<string | null>(null)
   const [error, setError] = useState<Error | null>(null)
   const marker = useMarkerCopy()
   const list = views.data ?? []
@@ -69,6 +84,11 @@ export function ViewPicker({
   const active = list.find((one) => one.id === activeId) ?? null
   const hasSomething =
     current.q.trim() !== '' || current.conditions.length > 0 || Boolean(current.status)
+  // 규칙은 조건만 담는다 — 상태 거르기는 조건 한 줄로, 검색어는 담지 않는다(알린다).
+  const ruleConditions: Condition[] = [
+    ...current.conditions,
+    ...(current.status ? [{ field: 'status', op: 'eq' as const, value: current.status }] : []),
+  ]
 
   return (
     <>
@@ -118,6 +138,19 @@ export function ViewPicker({
           </DropdownMenuItem>
           {active && (
             <DropdownMenuItem onSelect={onClear}>뷰 해제 — 조건 전부 삭제</DropdownMenuItem>
+          )}
+          {/* 「이 조건에 맞는 것이 있으면 안 된다」 로 저장 — 밤마다 확인한다(ADR 0120). */}
+          {isAnyManager(user) && (
+            <DropdownMenuItem
+              disabled={ruleConditions.length === 0}
+              onSelect={() => {
+                setRuled(null)
+                setRuling(true)
+              }}
+            >
+              <ShieldAlert className="mr-1 size-3.5" />
+              지금 조건을 데이터 규칙으로 저장…
+            </DropdownMenuItem>
           )}
           {/* **부서 뷰만 홈에 오른다.** 개인 뷰를 부서 홈에 붙이면 같은 화면을 보는
               사람마다 다른 것이 뜨고, 그때 「내 홈에는 왜 그게 없지」 를 아무도 설명
@@ -184,6 +217,28 @@ export function ViewPicker({
             personal={marker.shown.personal}
           />
         </span>
+      )}
+      {ruled && (
+        <p className="text-muted-foreground basis-full text-xs">
+          데이터 규칙 「{ruled}」 을 저장했습니다 — 위반은{' '}
+          <Link to="/quality#data-rules" className="underline">
+            데이터 품질
+          </Link>
+          에서 확인합니다.
+        </p>
+      )}
+      {ruling && (
+        <SaveRuleDialog
+          typeSlug={typeSlug}
+          conditions={ruleConditions}
+          droppedQuery={current.q.trim()}
+          homeWorkspace={homeWorkspace}
+          onClose={() => setRuling(false)}
+          onSaved={(rule) => {
+            setRuling(false)
+            setRuled(rule.name)
+          }}
+        />
       )}
       {saving && (
         <SaveViewDialog

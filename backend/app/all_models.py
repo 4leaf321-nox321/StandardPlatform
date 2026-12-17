@@ -94,6 +94,7 @@ from app.modules.ontology.models import (
     ViewRestriction,
 )
 from app.modules.review.models import ReviewAutoRule, ReviewDecision
+from app.modules.rules.models import DataRule, DataRuleHit, DataRuleRun, DataRuleWatch
 from app.modules.semantic.models import ObjectEmbedding, SemanticMark, SemanticTarget
 from app.modules.server.models import ExtensionState, PlatformProfile
 from app.modules.slides.models import Slide, SlideRef, SlideTemplate
@@ -119,6 +120,10 @@ __all__ = [
     "CallExample",
     "CoreSubscription",
     "CutQuestion",
+    "DataRule",
+    "DataRuleHit",
+    "DataRuleRun",
+    "DataRuleWatch",
     "DataSource",
     "DataSourceRun",
     "DefinitionCheck",

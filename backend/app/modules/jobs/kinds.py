@@ -1613,6 +1613,30 @@ register(
         stop_midway=True,
     )
 )
+
+
+def data_rule_check(work: Work) -> dict[str, Any]:
+    """데이터 규칙의 확인(ADR 0120) — 켜진 규칙 전부(타이머)이거나 하나(저장 직후 · 「지금
+    확인」). 규칙 하나의 실패는 결과에 적고 다음 규칙으로 간다. 규칙마다 커밋한다."""
+    from app.modules.rules import check
+
+    return check.run(work.db, work.params, work.progress)
+
+
+# 데이터 규칙의 확인 — 타이머(워커가 5분마다 `rules.check.schedule`)가 밤에 넣고, 저장 직후 ·
+# 「지금 확인」 은 그 규칙을 고칠 수 있는 사람(부서 관리자도)이 전용 경로로. 취소하면 도는
+# 질의까지 끊는다.
+register(
+    Kind(
+        "data_rule_check",
+        "데이터 규칙 확인",
+        False,
+        False,
+        data_rule_check,
+        allow_system=True,
+        stop_midway=True,
+    )
+)
 register(
     Kind(
         "metric_insights",

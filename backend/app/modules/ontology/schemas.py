@@ -330,6 +330,19 @@ class RelationTypePatchRequest(BaseModel):
     is_active: bool | None = None
 
 
+class TypeRuleOut(BaseModel):
+    """그 타입의 켜진 데이터 규칙 하나(ADR 0120) — **이 조건에 맞는 객체는 위반**이다. AI 가
+    데이터를 넣기 전에 이 설치의 약속을 안다. 위반 수는 `GET /api/data-rules`."""
+
+    name: str
+    summary: str
+    conditions: list[dict[str, Any]]
+    basis: str
+    severity: str
+    workspace_slug: str | None
+    """있으면 그 부서가 가진 객체만 보는 규칙."""
+
+
 class ObjectTypeSchema(ObjectTypeOut):
     """타입 하나 + 그 속성 정의 전부. 스키마 응답의 원소."""
 
@@ -337,6 +350,8 @@ class ObjectTypeSchema(ObjectTypeOut):
     checked: DefinitionCheckOut | None = None
     """사람이 뜻을 확인했나(ADR 0118) — 「검증 뒤 바뀜」 은 늘, 「미검증」 은 검증된 타입이
     하나라도 있는 설치에서만 싣는다. null 이면 이 설치는 타입 검증을 쓰지 않는다."""
+    rules: list[TypeRuleOut] = Field(default_factory=list)
+    """켜진 데이터 규칙(ADR 0120) — 보는 사람이 못 보는 칸을 쓰는 규칙은 빠진다."""
 
 
 # --- 인터페이스 (ADR 0006) ------------------------------------------------------

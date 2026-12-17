@@ -21,6 +21,10 @@ const objectApi = vi.hoisted(() => ({
 const ontologyApi = vi.hoisted(() => ({ schema: vi.fn() }))
 vi.mock('@/modules/objects/api', () => ({ objectApi }))
 vi.mock('@/modules/ontology/api', () => ({ ontologyApi }))
+// 데이터 규칙 위반 띠는 따로 시험한다(`modules/rules/rules.test`).
+vi.mock('@/modules/rules/api', () => ({
+  ruleApi: { ofObject: vi.fn().mockResolvedValue([]) },
+}))
 // 축 객체의 「기록 요약」 이 지표 목록을 묻는다 — 여기서는 지표가 없다.
 vi.mock('@/modules/metrics/api', () => ({ metricsApi: { list: vi.fn().mockResolvedValue([]) } }))
 

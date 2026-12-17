@@ -5847,6 +5847,111 @@ async def metric_analysis_save(
     return done if _failed(done) else _saved_brief(done)
 
 
+@tool()
+async def data_rules(
+    ctx: Context, type_slug: str | None = None, rule: str | None = None
+) -> Any:
+    """**데이터 규칙**(ADR 0120) — 「이 조건에 맞는 객체가 있으면 안 된다」 를 저장해 두고
+    밤마다 센 것(「양산인데 규격서 없는 부품」 · 「담당 부서가 없는 객체」).
+
+    - 인자 없이 — 규칙 목록: 조건(사람의 말 `summary`) · 근거 · 범위(전사 · 부서) · **위반
+      수**(이 토큰 주인의 눈으로 — 볼 수 없는 칸을 쓰는 규칙은 수가 없다) · 지난 확인
+      (`last_run.state` — `ok` · `time`(시간 넘음) · `broken`(정의가 바뀌어 못 셈) · `error`).
+    - `type_slug` — 그 타입의 규칙만.
+    - `rule=<id>` — 하나의 상세: 위반 객체(처음 본 때가 최근인 것부터 200개) · 확인 기록.
+
+    위반을 고치는 것은 객체 도구로 한다. 조건은 `objects_list` 의 거르기와 같은 문법이고,
+    `list_url` 이 그 조건을 건 목록 화면이다. 규칙이 없으면 빈 목록 — 만들기는
+    `data_rule_save`."""
+    if rule:
+        return await _get(ctx, f"/api/data-rules/{_seg(rule)}")
+    return await _get(
+        ctx, "/api/data-rules", params=[("type_slug", type_slug)] if type_slug else None
+    )
+
+
+def _rule_brief(found: dict[str, Any]) -> dict[str, Any]:
+    """미리 보기에서 사람에게 보일 것 — 저장 표시는 따로 둔다."""
+    keep = (
+        "type_slug",
+        "type_label",
+        "name",
+        "scope",
+        "summary",
+        "basis",
+        "severity",
+        "matching",
+        "total_objects",
+        "sample",
+        "notes",
+        "list_url",
+    )
+    return {key: found[key] for key in keep if key in found}
+
+
+@tool(writes="id")
+async def data_rule_save(
+    ctx: Context,
+    type_slug: str,
+    name: str,
+    conditions: list[dict[str, Any]],
+    basis: str = "",
+    severity: str = "warning",
+    workspace: str | None = None,
+    confirm: str | None = None,
+) -> Any:
+    """**데이터 규칙을 저장한다**(ADR 0120) — 사람이 말한 점검(「양산 단계인데 규격서가 없는
+    부품은 없어야 해」)을 규칙으로 두면 밤마다 세고, 새로 선 위반을 알린다.
+
+    **두 번 부른다.** 저장은 사람이 대화에서 미리 보기를 보고 「좋다」 고 한 뒤에만.
+
+    1. `confirm` 없이 부르면 **저장하지 않고** 미리 보기를 돌려준다 — 무엇을 저장하나(범위 ·
+       조건을 사람의 말로 · 근거) · 지금 몇 건이 걸리나(`matching` · 예 `sample`) · 주의
+       (`notes`) · 저장 표시(`confirm`). 이것을 사람에게 그대로 보이고 저장할지 묻는다.
+    2. 사람이 「좋다」 고 하면 **같은 인자**에 그 `confirm` 을 넣어 다시 부른다. 무엇이든
+       하나라도 바꾸면 서버가 거절한다 — 바꾸려면 다시 미리 보고 다시 묻는다.
+
+    사람의 말 없이, 짐작으로, 앞서 다른 규칙에 받은 「좋다」 로 `confirm` 을 넣지 않는다 —
+    「좋다」 하나는 그 미리 보기 하나다. 표시는 24시간 산다.
+
+    - `conditions` — `objects_list` 의 거르기와 같은 조건 `[{field, op, value, exclude?,
+      edge?}]`. **맞으면 위반**이다 — 「있으면 안 되는 것」 을 적는다. 날짜 칸에는 오늘 기준
+      `today` · `today-30d` · `today+1m` · `today-1y` 를 쓸 수 있다(열 때마다 그날로).
+    - `workspace` 를 비우면 전사 규칙(시스템 관리자), `<부서 slug>` 면 그 부서가 가진 객체만(그
+      부서 관리자). 사람이 범위를 말하지 않았으면 미리 보기의 `scope` 를 보이고 묻는다.
+    - `severity` — `warning`(기본) · `info`. `basis` — 근거(규정 · 문서의 몇 장).
+    - 미리 보기의 `notes` 가 「절반이 넘게 맞는다」 면 조건이 거꾸로일 수 있다 — 먼저 전한다.
+      큰 타입이라 상한 안에 다 세지 못했으면 `matching` 이 null 이다 — 「몇 건인지는 밤 확인이
+      센다」 고 전하고, 수를 짐작해 말하지 않는다.
+    - 저장하면 바로 한 번 센다. 첫 확인은 기준선이라 알리지 않고, 그 뒤 새로 선 위반만 알린다.
+    - 고치기 · 끄기는 사람이 화면(데이터 품질 › 데이터 규칙)에서, 지우기는
+      `config_delete(kind="data_rule")`."""
+    body: dict[str, Any] = {
+        "type_slug": type_slug,
+        "name": name,
+        "conditions": list(conditions or []),
+        "basis": basis,
+        "severity": severity,
+        "workspace_slug": workspace or None,
+    }
+    if confirm:
+        body["confirm"] = confirm
+    done = await _post(ctx, "/api/data-rules", body)
+    if _failed(done) or not isinstance(done, dict):
+        return done
+    if done.get("saved"):
+        return {"saved": True, "rule": done.get("rule")}
+    preview = done.get("preview") or {}
+    return {
+        "saved": False,
+        "preview": _rule_brief(preview),
+        "confirm": preview.get("confirm"),
+        "next": "아직 저장하지 않았다. 이 미리 보기(범위 · 조건 · 지금 걸리는 수 · 주의)를 "
+        "사용자에게 그대로 보이고 저장할지 묻는다. 사용자가 「좋다」 고 한 뒤에만 같은 인자에 "
+        "confirm 을 넣어 다시 부른다.",
+    }
+
+
 #: `config_delete` 가 지우는 것 — 종류마다 「무엇을 보고 확인하나 · 어디를 지우나」.
 _CONFIG_KINDS = (
     "metric",
@@ -5856,6 +5961,7 @@ _CONFIG_KINDS = (
     "view",
     "slide",
     "slide_template",
+    "data_rule",
 )
 #: 종류마다 있어야 하는 인자.
 _CONFIG_ARGS = {
@@ -5866,6 +5972,7 @@ _CONFIG_ARGS = {
     "view": ("slug", "id"),
     "slide": ("id",),
     "slide_template": ("id",),
+    "data_rule": ("id",),
 }
 
 
@@ -5878,7 +5985,7 @@ async def config_delete(
     apply: bool = False,
 ) -> Any:
     """설정 하나를 **지운다** — 지표 · 경보 · 저장한 분석 · 데이터 소스 · 저장된 뷰 · 장표 ·
-    장표 틀.
+    장표 틀 · 데이터 규칙.
     `apply=False`(기본)면 **무엇이 지워지나만** 보인다 — 사용자의 판단 뒤 `apply=True`.
 
     | kind | 인자 | 지우면 |
@@ -5890,6 +5997,7 @@ async def config_delete(
     | `view` | `slug`(타입) · `id`(뷰) | 저장된 거르기 조건. 데이터는 그대로 |
     | `slide` | `id`(장표) | 장표 한 장 — 글 · 고른 기록. **기록은 그대로다** |
     | `slide_template` | `id`(틀) | 틀 — 이 틀로 만든 장표가 있으면 몇 장인지 말하며 막힌다 |
+    | `data_rule` | `id`(규칙) | 데이터 규칙과 그 확인 기록 · 알림 받기. 객체는 그대로다 |
 
     되살리는 길이 없다 — **사용자가 지우라고 한 것만** 지운다. 위험 도구라 MCP 로는 시스템
     관리자만 쓴다 — 장표를 만든 사람은 화면에서 지운다. 부서 · 공지 · 웹훅 같은 관리 설정은
@@ -5924,6 +6032,17 @@ async def config_delete(
     elif name == "slide":
         path = f"/api/slides/{_seg(id)}"
         current = _slide_head(await _get(ctx, path))
+    elif name == "data_rule":
+        path = f"/api/data-rules/{_seg(id)}"
+        found = await _get(ctx, path)
+        current = (
+            found
+            if _failed(found) or not isinstance(found, dict)
+            else {
+                key: found.get(key)
+                for key in ("name", "type_slug", "summary", "workspace_slug", "violations")
+            }
+        )
     else:
         path = f"/api/slides/templates/{_seg(id)}"
         current = _template_brief(await _get(ctx, path))

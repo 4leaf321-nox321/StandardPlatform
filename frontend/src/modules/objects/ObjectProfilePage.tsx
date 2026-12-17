@@ -31,6 +31,7 @@ import { PropertyFields, groupBySection, propertyText } from '@/modules/objects/
 import type { PropertyValues } from '@/modules/objects/PropertyFields'
 import { ObjectDeleteDialog } from '@/modules/objects/ObjectDeleteDialog'
 import { DeletedNotice } from '@/modules/objects/DeletedNotice'
+import { RuleViolations } from '@/modules/rules/RuleViolations'
 import { ObjectHistory } from '@/modules/objects/ObjectHistory'
 import { DocumentPanel } from '@/modules/objects/DocumentPanel'
 import { MentionsPanel } from '@/modules/objects/MentionsPanel'
@@ -315,6 +316,8 @@ function ObjectProfile() {
       />
 
       {error && <ErrorNotice error={error} />}
+      {/* 지금 위반 중인 데이터 규칙(ADR 0120) — 없으면 아무것도 띄우지 않는다. */}
+      {!isSystem && <RuleViolations objectId={row.id} />}
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem] xl:items-start">
         <div className="min-w-0 space-y-6">

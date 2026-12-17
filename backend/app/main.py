@@ -77,6 +77,8 @@ from app.modules.rdf import routes as rdf_routes
 from app.modules.review import links as review_links
 from app.modules.review import registry as review_registry
 from app.modules.review import routes as review_routes
+from app.modules.rules import routes as rules_routes
+from app.modules.rules import services as rules_services
 from app.modules.search import routes as search_routes
 from app.modules.semantic import routes as semantic_routes
 from app.modules.server import performance as server_performance
@@ -194,6 +196,8 @@ def _api_router(settings: Settings) -> APIRouter:
     router.include_router(aiexamples_routes.router)
     # 사람이 뜻을 확인한 정의 · 지표 — 확인한 때의 지문과 지금을 견준다(ADR 0118).
     router.include_router(checks_routes.router)
+    # 데이터 규칙 — 목록 조건을 밤마다 확인해 늘어난 위반만 알린다(ADR 0120).
+    router.include_router(rules_routes.router)
 
     # --- 확장의 라우터 ---------------------------------------------------
     # 코어는 확장을 import 하지 않는다. 이름으로 찾아 붙이는 자리가 여기 하나다.
@@ -311,6 +315,11 @@ def _register_extensions() -> None:
     extensions.register_maintenance(metrics_services.maintenance)
     # 검증 뒤 바뀐 정의 · 지표(ADR 0118) — 확인한 사람이 다시 본다.
     extensions.register_maintenance(checks_services.maintenance)
+    # 데이터 규칙의 위반(ADR 0120) — 고칠 수 있는 관리자에게. 부서 규칙은 부서 삭제 확인 ·
+    # 통폐합에도 뜬다.
+    extensions.register_maintenance(rules_services.maintenance)
+    extensions.register_workspace_reference(rules_services.workspace_reference)
+    extensions.register_workspace_content(rules_services.workspace_content)
     extensions.register_stats(metrics_services.stats)
     # 플랫폼 자기소개의 자동 요약(ADR 0019) — 담긴 것 · 들어오는 곳 · 지표. 서버 모듈은
     # 모으기만 한다(도메인 표를 모른다).
@@ -378,6 +387,11 @@ def _register_extensions() -> None:
     scopes.register_read_scope("/api/core", coreapi_routes.SCOPE)
     # 동기화는 객체를 넣는 일이다 — 같은 범위. 소스 정의 자체는 시스템 관리자만.
     scopes.register_write_scope("/api/datasources", "objects:write")
+    # 데이터 규칙(ADR 0120) — 쓰기를 막지 않고 세기만 하는 조건이라 객체 범위다. 누가 만드나
+    # (관리자)는 라우트가 보고, 토큰의 저장은 미리 본 그 내용(`confirm`)에만 묶인다. 미리
+    # 보기는    # 세어 보이기만 하는 읽기다.
+    scopes.register_write_scope("/api/data-rules", "objects:write")
+    scopes.register_read_only_post("/api/data-rules/preview")
     # 그러나 **정의를 바꾸는 두 자리는 정의 범위다** — RA 보고서 기록 타입 만들기와 코어 구독
     # (허브의 정의를 받아 적용 · 보류된 정의 변경 승인). 전에는 `objects:write` 만 받은 토큰이
     # 이 길로 타입 · 칸을 만들었다(「객체만 넣게」 하려던 토큰).
@@ -481,6 +495,10 @@ _TOKEN_ADMIN_ONLY: tuple[tuple[str, str], ...] = (
     ("DELETE", "/api/objects/*/views/*"),
     ("DELETE", "/api/slides/*"),
     ("DELETE", "/api/slides/templates/*"),
+    # 데이터 규칙의 수정 · 삭제(ADR 0120) — 토큰의 저장은 미리 본 내용에만 묶이므로, 그 밖의
+    # 바꾸기는 사람이 화면에서(시스템 관리자의 토큰만 예외).
+    ("PATCH", "/api/data-rules/*"),
+    ("DELETE", "/api/data-rules/*"),
 )
 
 

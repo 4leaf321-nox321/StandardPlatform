@@ -61,6 +61,7 @@ from app.modules.ontology.models import (
     RelationType,
 )
 from app.modules.review.models import ReviewDecision
+from app.modules.rules.models import DataRule
 from app.modules.semantic.models import SemanticTarget
 from app.modules.slides.models import SlideTemplate
 from app.modules.webhooks.models import Webhook
@@ -310,6 +311,16 @@ def list_view(spec: dict[str, Any] | None, rename: Rename, walker: Walker, owner
     return out
 
 
+def _rule_conditions(raw: list[Any], walker: Walker, root: str | None) -> list[Any]:
+    """데이터 규칙의 조건 주소(ADR 0120) — 저장된 뷰의 조건과 같은 모양이라 같은 길로
+    고친다."""
+    found = copy.deepcopy(raw)
+    for one in found:
+        if isinstance(one, dict) and "field" in one:
+            one["field"] = walker.address(one["field"], root)
+    return found
+
+
 def _view_specs(view: SavedView, walker: Walker, root: str | None) -> tuple[Any, Any]:
     query = copy.deepcopy(view.query or {})
     for one in query.get("conditions") or []:
@@ -468,6 +479,16 @@ def _common_places(db: Session, rename: Rename, walker: Walker, out: Plan) -> No
             out.edits.append(_setter(view, "query", query))
             out.edits.append(_setter(view, "summary", summary))
     out.place("저장된 뷰(조건 · 통계 기준)", views)
+
+    # 데이터 규칙(ADR 0120) — 주소만 고친다. 뜻이 같으니 다음 확인을 기준선으로 돌리지 않는다.
+    rules = 0
+    for rule in db.scalars(select(DataRule)):
+        root = types[rule.type_id].slug if rule.type_id in types else None
+        conditions = _rule_conditions(list(rule.conditions or []), walker, root)
+        if conditions != list(rule.conditions or []):
+            rules += 1
+            out.edits.append(_setter(rule, "conditions", conditions))
+    out.place("데이터 규칙(조건)", rules)
 
     metrics = 0
     for metric in db.scalars(select(MetricDef)):

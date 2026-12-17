@@ -211,6 +211,7 @@ class Worker:
             Step("map_schedule", "지식 그래프 지도 자동 계산", MAP_CHECK_EVERY),
             Step("calc_schedule", "밤 그래프 계산 자동 실행", MAP_CHECK_EVERY),
             Step("review_schedule", "검토함 자동 확인", MAP_CHECK_EVERY),
+            Step("rule_schedule", "데이터 규칙 밤 확인", MAP_CHECK_EVERY),
             Step("semantic", "뜻으로 찾기 자동 계산", SEMANTIC_CHECK_EVERY),
             Step("alias_suggest", "별칭 후보 「이것 아닐까」 계산", ALIAS_SUGGEST_CHECK_EVERY),
             Step("overrun", "오래 실행 중인 작업 알림", OVERRUN_CHECK_EVERY),
@@ -336,6 +337,15 @@ class Worker:
             auto = review_services.schedule_auto(db)
         if auto:
             log.info("검토함 자동 확인을 넣었습니다: %s", auto)
+
+    def _rule_schedule(self) -> None:
+        # 데이터 규칙의 밤 확인(ADR 0120) — 켜진 규칙이 없으면 안 넣는다.
+        from app.modules.rules import check as rule_check
+
+        with SessionLocal() as db:
+            queued = rule_check.schedule(db)
+        if queued:
+            log.info("데이터 규칙 확인을 넣었습니다: %s", queued)
 
     def _semantic(self) -> None:
         # 뜻으로 찾기의 계산도 **넣기만** 한다 — 켠 타입이 없거나 끔이면 아무것도 안 넣는다.
