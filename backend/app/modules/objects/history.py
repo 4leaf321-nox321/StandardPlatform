@@ -33,6 +33,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
 from app.modules.audit.models import AuditEntry
+from app.modules.flows import services as flow_services
 from app.modules.objects import humanedits, lifecycle, system
 from app.modules.objects import keys as key_history
 from app.modules.objects.models import ObjectInstance
@@ -830,6 +831,10 @@ def restore(
         changes={**audit.diff(before, after), "restored_from": str(entry.id)},
         reason=note,
     )
+    # 상태 흐름(ADR 0121) — 예전 값으로 돌아가는 일이라 막지 않고 적기만 한다.
+    recorder = flow_services.Recorder(db, object_type.id, path="revert", user=user)
+    recorder.add(row.id, before["properties"], after["properties"])
+    recorder.flush()
     db.commit()
 
 

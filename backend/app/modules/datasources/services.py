@@ -1053,6 +1053,7 @@ def _apply_chunk(
             pending=pending,
             commit=False,
             system_feed=True,
+            flow_path="datasource",
         )
         if plan.ok:
             run.applied = True
@@ -1084,6 +1085,7 @@ def _apply_chunk(
             pending=pending,
             before_apply=captured.append,
             system_feed=True,
+            flow_path="datasource",
         )
     finally:
         event.remove(db, "before_commit", ride)

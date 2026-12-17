@@ -35,6 +35,7 @@ from app.modules.bundles.models import BundleRun, BundleUndoEntry
 from app.modules.checks.models import DefinitionCheck
 from app.modules.datasources.models import CoreSubscription, DataSource, DataSourceRun
 from app.modules.files.models import Attachment, AttachmentTicket
+from app.modules.flows.models import StateFlow, StateFlowChange
 from app.modules.graph.models import (
     GraphCalcCluster,
     GraphCalcRun,
@@ -196,6 +197,8 @@ __all__ = [
     "Slide",
     "SlideRef",
     "SlideTemplate",
+    "StateFlow",
+    "StateFlowChange",
     "User",
     "ViewRestriction",
     "Webhook",

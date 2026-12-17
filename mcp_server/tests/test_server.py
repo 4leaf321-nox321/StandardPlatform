@@ -2611,6 +2611,41 @@ def test_고치기의_저장_때_경고는_별칭을_함께_바꿔도_남는다(
     assert "rule_warnings" in doc and "저장은 됐다" in doc and "짐작으로" in doc
 
 
+def test_고치기의_흐름_밖_변경도_별칭과_함께_남고_막기는_토큰으로_못_넘는다고_말한다() -> None:
+    """ADR 0121 — 경고만의 흐름 밖 변경(`flow_warnings`)을 별칭의 답이 덮으면 AI 는 「흐름대로
+    저장됐다」 고 말한다. 막기(FLOWS-0001)는 토큰으로 못 넘는다는 것과 사이 값을 거쳐 맞추지
+    않는다는 것이 도구 설명에 있어야 한다."""
+    ctx = _ctx("Bearer t")
+    flowed = [
+        {
+            "property": "stage",
+            "label": "단계",
+            "before": "양산",
+            "after": "개발",
+            "kind": "not_in_flow",
+            "mode": "warn",
+            "message": "단계: 양산 → 개발 은 상태 흐름에 없는 걸음입니다",
+        }
+    ]
+    _route(
+        {
+            ("PATCH", "/api/objects/part/o1"): {"id": "o1", "flow_warnings": flowed},
+            ("PUT", "/api/objects/part/o1/aliases"): {"id": "o1", "aliases": ["볼트"]},
+        }
+    )
+    got = asyncio.run(
+        server.object_update(ctx, "part", "o1", properties={"stage": "개발"}, aliases=["볼트"])
+    )
+    assert got["aliases"] == ["볼트"] and got["flow_warnings"] == flowed
+    assert "rule_warnings" not in got
+    update_doc = server.object_update.__doc__ or ""
+    create_doc = server.object_create.__doc__ or ""
+    for doc in (update_doc, create_doc):
+        assert "flow_warnings" in doc and "FLOWS-0001" in doc and "토큰으로는 넘지 못" in doc
+    assert "사이 값을 거쳐" in update_doc
+    assert "flows" in (server.ontology_schema.__doc__ or "")
+
+
 def test_장표와_틀은_id_로_지운다() -> None:
     ctx = _ctx("Bearer t")
     seen = _route(

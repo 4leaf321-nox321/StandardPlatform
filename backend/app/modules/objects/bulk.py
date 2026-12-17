@@ -40,6 +40,7 @@ from sqlalchemy.orm import Session, load_only
 
 from app.modules.accounts.models import User
 from app.modules.bundles import journal
+from app.modules.flows import services as flow_services
 from app.modules.objects import (
     aliases,
     edges,
@@ -1843,8 +1844,12 @@ def apply_objects(
     lock: bool = True,
     evidence: Sequence[dict[str, Any] | None] | None = None,
     system_feed: bool = False,
+    flow_path: str = "import",
 ) -> Plan:
     """계획을 다시 세우고, 오류가 없을 때만 **한 트랜잭션으로** 넣는다.
+
+    `flow_path` 는 상태 흐름(ADR 0121)의 기록에 적을 길 — 파일 가져오기(`import`) · 묶음
+    (`bundle`) · 데이터 소스(`datasource`). 이 길은 흐름 밖이어도 막지 않고 적기만 한다.
 
     `evidence` 는 행과 같은 차례의 근거(ADR 0110 — 묶음의 `sources`) — 그 줄이 만든 · 고친
     객체의 감사 기록에 `_evidence` 로 싣는다. 「그대로」 인 줄은 기록이 없어 안 남는다.
@@ -1898,6 +1903,8 @@ def apply_objects(
     # 이 적용에서 이미 고친 객체 — 같은 객체를 두 줄이 가리키면(id 로 하나, 식별자로 하나)
     # 뒷줄은 앞줄이 고친 값 위에 다시 맞춘다(계획이 검증한 것은 앞줄 전의 값이다).
     touched: set[uuid.UUID] = set()
+    # 상태 흐름의 기록 — 흐름이 없는 타입이면 질의 하나 뒤로 아무 일도 없다.
+    flows = flow_services.Recorder(db, object_type.id, path=flow_path, user=user)
 
     for row_plan, row in zip(plan.rows, rows, strict=True):
         _tick(on_progress, "적용", row_plan.row, len(rows))
@@ -1959,6 +1966,7 @@ def apply_objects(
                 changes=proof,
                 reason="일괄 가져오기",
             )
+            flows.add(made, None, index_data.fresh[row_plan.row], creating=True)
             writes.maybe()
             continue
 
@@ -2052,6 +2060,7 @@ def apply_objects(
             # 안 지우면 다음 적재가 또 「사람이 고친 칸」 으로 보고 비켜 간다.
             humanedits.release(target, humanedits.changed_fields(before, after))
         moved = audit.diff(before, after)
+        flows.add(target.id, before["properties"], after["properties"])
         journal.changed(
             db,
             "objects",
@@ -2076,9 +2085,10 @@ def apply_objects(
     # 남은 것을 넣는다 — **묶음 한 줄(`object.import`)보다 먼저**: 감사의 차례(`seq`)는 넣는
     # 차례다.
     writes.write()
-    # 객체가 들어간 **뒤에** 별칭을 붙인다(외래키).
+    # 객체가 들어간 **뒤에** 별칭 · 흐름의 기록을 넣는다(외래키).
     for made, values in fresh_aliases:
         aliases.add_fresh(db, made, object_type, values)
+    flows.flush()
 
     counts = plan.counts
     audit.record(

@@ -35,6 +35,11 @@ vi.mock('@/modules/rules/api', () => ({
   ruleApi: { list: vi.fn().mockResolvedValue({ rules: [], can_create: false }) },
   runText: () => '',
 }))
+// 상태 흐름 구역은 따로 시험한다(`modules/flows/flows.test`) — 흐름이 없는 설치.
+vi.mock('@/modules/flows/api', async (original) => ({
+  ...(await original<typeof import('@/modules/flows/api')>()),
+  flowApi: { quality: vi.fn().mockResolvedValue([]) },
+}))
 
 describe('데이터 품질', () => {
   it('걸린 것이 없으면 이유를 말한다', async () => {

@@ -24,6 +24,7 @@ from app.modules.checks import services as checks
 from app.modules.checks.schemas import DefinitionCheckOut
 from app.modules.coreapi.schemas import CoreStatusOut
 from app.modules.datasources.models import DataSource
+from app.modules.flows import services as flow_services
 from app.modules.jobs import routes as jobs_routes
 from app.modules.jobs import services as job_services
 from app.modules.jobs.schemas import JobOut
@@ -134,6 +135,7 @@ from app.modules.ontology.schemas import (
     RetypeValueOut,
     SnapshotOut,
     SystemSourceOut,
+    TypeFlowOut,
     TypeRuleOut,
 )
 from app.modules.ontology.services import (
@@ -949,6 +951,9 @@ def _type_deletion(db: Session, row: ObjectType, *, source: str = "") -> _Deleti
     rules = rule_services.rule_counts_for_type(db, row.id)
     if rules:
         found.removes.append(f"데이터 규칙 {rules}개(위반 추이 포함)")
+    flows, records = flow_services.counts_for_type(db, row.id)
+    if flows:
+        found.removes.append(f"상태 흐름 {flows}개(변경 기록 {records:,}건 포함)")
     # **가리키는 정의는 막지 않는다** — 객체가 없으니 끊길 값은 없다. 그러나 그 칸은 고를 곳을
     # 잃고, 그 정의를 다음에 고칠 때 「참조 대상이 없다」 로 거절된다. 누르기 전에 안다.
     catalog = interfaces.load(db)
@@ -2217,6 +2222,13 @@ def update_property(
         multi=payload.multi,
         label=payload.label,
     )
+    # 상태 흐름(ADR 0121)이 있으면 여러 값으로 못 바꾼다 — 흐름을 먼저 삭제한다.
+    if flow_services.of_property(db, row.id) is not None:
+        refused = flow_services.shape_refusal(
+            row.label, data_type=payload.data_type, multi=payload.multi
+        )
+        if refused:
+            raise Conflict(code("ONTOLOGY", 124), refused)
     row.label = payload.label
     row.unit = payload.unit
     row.help = payload.help
@@ -2236,6 +2248,8 @@ def update_property(
     row.section = payload.section
     row.sort_order = payload.sort_order
     _check_default(row)
+    # 선택할 값에서 뺀 값의 걸음은 상태 흐름에서도 뺀다(ADR 0121).
+    flow_services.follow_options(db, row)
     if moved_section:
         # 옛 묶음의 마지막 속성을 옮겼으면 그 묶음이 폼 · 상세에 빈 채로 남는다 — 지울 때와
         # 같이 걷는다(안 걷으면 다음 타입 수정이 거절된다).
@@ -3721,6 +3735,11 @@ def _property_deletion(
             "없어지면 그 타입은 뜻으로 찾기에서 멈춥니다(서버 › 뜻으로 찾기에서 칸을 다시 "
             "고르세요)."
         )
+    flow = flow_services.of_property(db, row.id)
+    if flow is not None:
+        # 상태 흐름(ADR 0121)은 속성과 함께 간다(외래키 CASCADE) — 누르기 전에 안다.
+        records = flow_services.change_count(db, flow.id)
+        found.removes.append(f"상태 흐름(변경 기록 {records:,}건 포함)")
     # 막지는 않는다 — 확인을 받는다(`accept_core`). 그 확인은 삭제 경로가 따로 묻는다.
     found.core_consumers = _core_consumers(db, owner)
     if owner.core:
@@ -3985,6 +4004,8 @@ def ontology_schema(
     from app.modules.rules import services as rule_services
 
     rules = rule_services.schema_rules(db, user)
+    # 상태 흐름(ADR 0121) — AI 가 값을 바꾸기 전에 갈 수 있는 값을 안다.
+    flows = flow_services.schema_flows(db, user)
     for row in rows:
         base = _type_out(
             row,
@@ -4000,6 +4021,7 @@ def ontology_schema(
                 properties=_marked(_properties_of(db, row.id), wanted),
                 checked=DefinitionCheckOut.of(checked.get(row.id)),
                 rules=[TypeRuleOut(**one) for one in rules.get(row.id, [])],
+                flows=[TypeFlowOut(**one) for one in flows.get(row.id, [])],
             )
         )
 

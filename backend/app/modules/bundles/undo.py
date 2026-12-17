@@ -29,7 +29,7 @@
 from __future__ import annotations
 
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import UTC, date, datetime
 from typing import Any
 
@@ -38,6 +38,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
 from app.modules.bundles.models import BundleRun, BundleUndoEntry
+from app.modules.flows import services as flow_services
 from app.modules.objects import aliases, bulk, lifecycle
 from app.modules.objects import edges as edge_rule
 from app.modules.objects import relations as rel
@@ -78,11 +79,20 @@ class _Context:
     """관계 종류 — slug 로. 선을 다시 이을 때 규칙(허용 타입 · 개수 제약 · 순환)을 본다."""
     ends: interfaces.Ends | None = None
     """허용 타입 판정에 쓰는 정의 — 처음 쓸 때 한 번 읽는다(줄마다 읽으면 수만 번이다)."""
+    flows: dict[uuid.UUID, flow_services.Recorder] = field(default_factory=dict)
+    """타입마다 상태 흐름의 기록(ADR 0121) — 흐름은 타입마다 한 번 읽는다."""
 
     def ends_of(self, db: Session) -> interfaces.Ends:
         if self.ends is None:
             self.ends = interfaces.load_ends(db)
         return self.ends
+
+    def flows_of(self, db: Session, user: User, type_id: uuid.UUID) -> flow_services.Recorder:
+        found = self.flows.get(type_id)
+        if found is None:
+            found = flow_services.Recorder(db, type_id, path="revert", user=user)
+            self.flows[type_id] = found
+        return found
 
 
 def recent(db: Session, user: User, *, limit: int = 30) -> list[BundleRun]:
@@ -345,6 +355,7 @@ def _object(
         for key, value in entry.before.items():
             _restore(row, key, value)
         db.flush()
+        after = audit_state(row)
         audit.record(
             db,
             action="object.update",
@@ -353,9 +364,13 @@ def _object(
             target_id=row.id,
             target_label=f"{object_type.slug}:{row.label}",
             workspace_id=row.owner_workspace_id,
-            changes=audit.diff(before, audit_state(row)),
+            changes=audit.diff(before, after),
             reason="묶음 한 판 되돌리기",
         )
+        # 상태 흐름 — 예전 값으로 돌아가는 일이라 적기만 한다.
+        flows = ctx.flows_of(db, user, row.type_id)
+        flows.add(row.id, before["properties"], after["properties"])
+        flows.flush()
     return bulk.RowPlan(
         row=index,
         action="update",

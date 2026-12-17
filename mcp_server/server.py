@@ -1403,7 +1403,9 @@ async def ontology_schema(ctx: Context) -> Any:
     사람이 그 말로 물으면 이 정의다(`search` 의 `definitions` 가 그 줄로도 찾는다).
     타입의 `checked` 는 사람이 뜻을 확인했나(ADR 0118) — `changed` 면 **확인한 뒤 이름 · 설명 ·
     칸이 바뀐 타입**이라 그 뜻을 확정된 것으로 말하지 않는다. null 이면 이 설치는 타입 검증을
-    안 쓴다."""
+    안 쓴다. 타입의 `flows` 는 상태 흐름(ADR 0121) — 그 선택 칸이 바뀔 수 있는 걸음(`steps`) ·
+    처음 값(`initial`) · 방식(`warn` 경고만 · `block` 막기). 그 칸을 고치기 전에 지금 값에서 갈
+    수 있는 값을 본다(`get_guide(topic="objects")`)."""
     return await _get(ctx, "/api/ontology/schema")
 
 
@@ -3479,7 +3481,11 @@ async def object_create(
     답의 **`rule_warnings`** 는 만든 객체가 맞지 않는 이 설치의 데이터 규칙이다(ADR 0120) —
     **저장은 됐다**(막지 않는다). 사람에게 규칙 이름 · 근거를 알리고 고칠지 묻는다. 짐작으로
     값을 지어 넣어 맞추지 않는다. `rule_warnings_note` 가 있으면 시간 안에 다 못 본 규칙이
-    있다는 말이다(밤 확인이 센다)."""
+    있다는 말이다(밤 확인이 센다).
+
+    상태 흐름(ADR 0121, 스키마의 `types[].flows`)이 있는 칸은 처음 값(`initial`)으로 만든다.
+    경고만이면 그 밖의 값도 만들어지고 답의 **`flow_warnings`** 에 온다 — 사람에게 전한다.
+    막기면 409(FLOWS-0001)로 거절되고 아무것도 안 만들어진다 — 토큰으로는 넘지 못한다."""
     extra = {"Idempotency-Key": idempotency_key} if idempotency_key else None
     return await _post(
         ctx,
@@ -3533,7 +3539,12 @@ async def object_update(
     주면 지금 값 위에 보낸 칸만 병합한다(다른 칸을 함께 고친 것은 둘 다 남는다).
 
     답의 **`rule_warnings`** 는 고친 뒤 이 객체가 맞지 않는 데이터 규칙이다(ADR 0120) — 저장은
-    됐다. `object_create` 와 같이 사람에게 알리고 고칠지 묻는다."""
+    됐다. `object_create` 와 같이 사람에게 알리고 고칠지 묻는다.
+
+    상태 흐름(ADR 0121, 스키마의 `types[].flows`)이 있는 칸은 **지금 값에서 갈 수 있는 값**으로만
+    고친다. 경고만이면 흐름 밖도 저장되고 답의 **`flow_warnings`** 에 온다 — 사람에게 전한다.
+    막기면 409(FLOWS-0001)로 거절되고 아무것도 안 바뀐다. 토큰으로는 넘지 못하고, 사이 값을 거쳐
+    가며 맞추지도 않는다 — 그 객체의 관리자가 화면에서 사유를 적고 저장한다고 전한다."""
     body: dict[str, Any] = {
         name: value
         for name, value in (
@@ -3555,13 +3566,16 @@ async def object_update(
     got = patched
     if aliases is not None:
         got = await _put(ctx, f"{path}/aliases", {"aliases": aliases})
-        # 별칭의 답에는 저장 때 경고가 없다 — 앞의 고치기가 받은 경고를 잃지 않게 옮겨 싣는다.
+        # 별칭의 답에는 저장 때 경고 · 흐름 밖 변경이 없다 — 앞의 고치기가 받은 것을 잃지 않게
+        # 옮겨 싣는다.
         if isinstance(patched, dict) and isinstance(got, dict) and "rule_warnings" in patched:
             got = {
                 **got,
                 "rule_warnings": patched["rule_warnings"],
                 "rule_warnings_note": patched.get("rule_warnings_note", ""),
             }
+        if isinstance(patched, dict) and isinstance(got, dict) and "flow_warnings" in patched:
+            got = {**got, "flow_warnings": patched["flow_warnings"]}
     return got if got is not None else {"ok": True, "message": "바꿀 것이 없었습니다"}
 
 

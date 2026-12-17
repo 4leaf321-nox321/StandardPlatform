@@ -1,5 +1,6 @@
 /** 객체 API. */
 
+import type { FlowWarning } from '@/modules/flows/api'
 import { jobsApi } from '@/modules/jobs/api'
 import type { Job } from '@/modules/jobs/api'
 import type { PropertyDef } from '@/modules/ontology/api'
@@ -23,6 +24,8 @@ export interface SavedObject extends ObjectRow {
   rule_warnings?: RuleWarning[]
   /** 규칙을 시간(0.5초) 안에 다 보지 못했으면 그 말 — 못 본 규칙은 오늘 밤 확인이 센다. */
   rule_warnings_note?: string
+  /** 흐름 밖 변경(ADR 0121) — 경고만에서 받은 것과 관리자 사유로 막기를 넘은 것. */
+  flow_warnings?: FlowWarning[]
 }
 
 export interface ObjectRow {

@@ -436,6 +436,7 @@ def _stages(
                     # 미리 보기는 바깥이 롤백한다 — 남지 않을 쓰기로 타입을 세우지 않는다.
                     lock=bundle.apply,
                     evidence=proofs,
+                    flow_path="bundle",
                 )
             )
         except AppError as caught:

@@ -54,6 +54,11 @@ interface Props {
    * **속성이 40개인 폼이 일렬로 서면 사람은 그 폼을 안 채운다.**
    */
   view?: SectionView
+  /**
+   * 칸 아래의 한 줄 — 속성 키마다. 상태 흐름(ADR 0121)이 「지금 「시험」 에서 갈 수 있는 값: …」 을
+   * 싣는다. 도움말(`help`) 아래에 선다.
+   */
+  hints?: Record<string, string>
 }
 
 /** 값 하나짜리 입력. 종류마다 위젯이 다르다. */
@@ -435,7 +440,7 @@ function FilePick({
   )
 }
 
-export function PropertyFields({ defs, values, onChange, disabled, view, files }: Props) {
+export function PropertyFields({ defs, values, onChange, disabled, view, files, hints }: Props) {
   if (defs.length === 0) {
     return (
       <p className="text-muted-foreground text-sm">
@@ -509,6 +514,9 @@ export function PropertyFields({ defs, values, onChange, disabled, view, files }
                 )}
 
                 {def.help && <p className="text-muted-foreground text-xs">{def.help}</p>}
+                {hints?.[def.key] && (
+                  <p className="text-muted-foreground text-xs">{hints[def.key]}</p>
+                )}
               </div>
             ))}
           </div>

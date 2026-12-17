@@ -39,6 +39,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.datasources.models import DataSource
 from app.modules.files.models import Attachment
+from app.modules.flows.models import StateFlow, StateFlowChange
 from app.modules.metrics.models import MetricDef, MetricRun, MetricValue
 from app.modules.objects.models import (
     ObjectAlias,
@@ -114,6 +115,11 @@ def plan(db: Session) -> ResetPlan:
             # 데이터 규칙(ADR 0120)은 타입을 가리킨다(CASCADE) — 계획에 안 보이면 소리 없이
             # 간다.
             ResetItem("data_rules", "데이터 규칙", _count(db, DataRule)),
+            # 상태 흐름(ADR 0121)도 타입 · 속성을 가리킨다(CASCADE) — 변경 기록과 함께 간다.
+            ResetItem("state_flows", "상태 흐름", _count(db, StateFlow)),
+            ResetItem(
+                "state_flow_changes", "상태 흐름의 변경 기록", _count(db, StateFlowChange)
+            ),
             ResetItem("data_sources", "데이터 소스", _count(db, DataSource)),
             # 지표 정의는 **타입을 가리킨다**(`source_type_id`, RESTRICT) — 세지 않으면
             # 계획에는 안 보이고 적용만 FK 로 막힌다.
@@ -157,6 +163,8 @@ def apply(db: Session, *, confirm: str) -> ResetPlan:
         db.execute(delete(SlideTemplate))
         db.execute(delete(SavedView))
         db.execute(delete(DataRule))
+        db.execute(delete(StateFlowChange))
+        db.execute(delete(StateFlow))
         db.execute(delete(ObjectYear))
         db.execute(delete(ObjectAlias))
         db.execute(delete(ObjectLink))

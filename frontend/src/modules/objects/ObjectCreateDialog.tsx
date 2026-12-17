@@ -19,6 +19,8 @@ import { attachmentApi } from '@/modules/files/api'
 import { tooLargeMessage, useAttachmentLimit } from '@/modules/files/limit'
 import type { ObjectType, PropertyDef } from '@/modules/ontology/api'
 import { objectApi } from '@/modules/objects/api'
+import type { FlowWarning } from '@/modules/flows/api'
+import { FlowWarningsNotice } from '@/modules/flows/ObjectFlows'
 import type { RuleWarning, SavedObject } from '@/modules/objects/api'
 import { PropertyFields } from '@/modules/objects/PropertyFields'
 import type { PickedFiles, PropertyValues } from '@/modules/objects/PropertyFields'
@@ -55,8 +57,9 @@ interface Props {
 }
 
 /**
- * 객체는 만들었는데 알릴 것이 있는 상태 — 파일 일부가 실패했거나, 데이터 규칙에 맞지 않는다(저장 때
- * 경고, ADR 0120). 창을 닫지 않고 알린다 — 닫으면 목록으로 돌아가 상세의 위반 띠를 못 본다.
+ * 객체는 만들었는데 알릴 것이 있는 상태 — 파일 일부가 실패했거나, 데이터 규칙에 맞지 않거나(저장 때
+ * 경고, ADR 0120), 상태 흐름 밖이다(ADR 0121). 창을 닫지 않고 알린다 — 닫으면 목록으로 돌아가 상세의
+ * 위반 띠를 못 본다.
  */
 interface PartialFailure {
   id: string
@@ -64,6 +67,8 @@ interface PartialFailure {
   failed: string[]
   warnings: RuleWarning[]
   note: string
+  /** 흐름 밖 변경(ADR 0121) — 처음 값이 아닌 값으로 만들었다(경고만). */
+  flows: FlowWarning[]
 }
 
 export function ObjectCreateDialog({
@@ -154,7 +159,8 @@ export function ObjectCreateDialog({
     setProgress(null)
     setSaving(false)
     const warnings = created.rule_warnings ?? []
-    if (failed.length === 0 && warnings.length === 0) {
+    const flows = created.flow_warnings ?? []
+    if (failed.length === 0 && warnings.length === 0 && flows.length === 0) {
       onCreated({ id: created.id, label: created.label })
       return
     }
@@ -164,6 +170,7 @@ export function ObjectCreateDialog({
       failed,
       warnings,
       note: created.rule_warnings_note ?? '',
+      flows,
     })
   }
 
@@ -194,12 +201,13 @@ export function ObjectCreateDialog({
               </AlertDescription>
             </Alert>
           )}
-          {partial.warnings.length > 0 && (
-            <>
-              <p className="text-sm">「{partial.label}」 을(를) 만들었습니다.</p>
-              <RuleWarningsNotice warnings={partial.warnings} note={partial.note} />
-            </>
+          {(partial.warnings.length > 0 || partial.flows.length > 0) && (
+            <p className="text-sm">「{partial.label}」 을(를) 만들었습니다.</p>
           )}
+          {partial.warnings.length > 0 && (
+            <RuleWarningsNotice warnings={partial.warnings} note={partial.note} />
+          )}
+          <FlowWarningsNotice warnings={partial.flows} />
           <DialogFooter>
             <Button variant="outline" onClick={() => onCreated(partial)}>
               닫기

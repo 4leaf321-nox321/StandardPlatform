@@ -35,6 +35,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
+from app.modules.flows import services as flow_services
 from app.modules.objects import bulk, rewrite, typecounts
 from app.modules.objects.models import ObjectInstance
 from app.modules.ontology import conversion, interfaces, views
@@ -559,6 +560,20 @@ def plan(
             out.errors.append(f"{name}: 객체 참조로 바꾸려면 가리킬 타입을 정해야 합니다.")
             out.counts.append(counts)
             continue
+        refused = (
+            flow_services.shape_refusal(
+                target.label,
+                data_type=target.after.data_type,
+                multi=bool(target.after.multi),
+            )
+            if flow_services.of_key(db, target.type_id, target.key) is not None
+            else ""
+        )
+        if refused:
+            # 상태 흐름(ADR 0121)은 선택 속성에만 둔다 — 흐름을 먼저 삭제해야 바꾼다.
+            out.errors.append(f"{name}: {refused}")
+            out.counts.append(counts)
+            continue
         for row_chunk in _rows(db, target):
             if on_progress is not None:
                 on_progress("계획", seen, total)
@@ -784,6 +799,8 @@ def apply(
             return planned
         for name, value in interfaces.shape_of(target.after).written().items():
             setattr(definition, name, value)
+        # 선택할 값이 바뀌었으면 상태 흐름의 걸음도 따라간다(ADR 0121).
+        flow_services.follow_options(db, definition)
         definition.unique = bool(target.after.unique)
         definition.inverse_label = target.after.inverse_label or ""
         definition.default_value = planned.defaults.get((target.type_id, target.key))

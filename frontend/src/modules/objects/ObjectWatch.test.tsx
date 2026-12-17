@@ -25,6 +25,11 @@ vi.mock('@/modules/ontology/api', () => ({ ontologyApi }))
 vi.mock('@/modules/rules/api', () => ({
   ruleApi: { ofObject: vi.fn().mockResolvedValue([]) },
 }))
+// 상태 흐름 패널은 따로 시험한다(`modules/flows/flows.test`).
+vi.mock('@/modules/flows/api', async (original) => ({
+  ...(await original<typeof import('@/modules/flows/api')>()),
+  flowApi: { ofObject: vi.fn().mockResolvedValue([]) },
+}))
 // 축 객체의 「기록 요약」 이 지표 목록을 묻는다 — 여기서는 지표가 없다.
 vi.mock('@/modules/metrics/api', () => ({ metricsApi: { list: vi.fn().mockResolvedValue([]) } }))
 

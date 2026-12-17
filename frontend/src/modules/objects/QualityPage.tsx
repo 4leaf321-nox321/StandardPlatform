@@ -8,7 +8,8 @@
  * **볼 수 있는 것만 센다.** 남의 부서 것을 세어 주면 수가 새고, 고칠 수도 없다.
  *
  * 위에는 「채울 곳」(어디부터 채우나 — `FillPriorities`)과 「AI 활용 현황」(시스템 관리자만 —
- * `AiUsage`, ADR 0115) · 「데이터 규칙」(밤마다 확인한 위반 — `DataRulesSection`, ADR 0120)이, 아래에는 「못 찾은 이름」(검색 ·
+ * `AiUsage`, ADR 0115) · 「데이터 규칙」(밤마다 확인한 위반 — `DataRulesSection`, ADR 0120) ·
+ * 「상태 흐름」(정한 걸음 밖으로 바뀐 것 — `StateFlowsSection`, ADR 0121)이, 아래에는 「못 찾은 이름」(검색 ·
  * 이름 풀이가 못 찾은 말 — 별칭으로 추가하면 다음부터 찾힌다)이 선다(ADR 0025). 셋 다 「데이터를
  * 손볼 자리」 라 한 화면에 둔다 — 화면을 따로 두면 관리자가 여는 화면이 하나 더 는다.
  */
@@ -24,6 +25,7 @@ import { candidateSummary } from '@/modules/objects/aliasCandidateText'
 import { aliasCandidateApi, qualityApi } from '@/modules/objects/api'
 import type { QualityFinding } from '@/modules/objects/api'
 import { FillPriorities } from '@/modules/objects/FillPriorities'
+import { StateFlowsSection } from '@/modules/flows/StateFlowsSection'
 import { DataRulesSection } from '@/modules/rules/DataRulesSection'
 import { ApiError } from '@/shared/api/client'
 import { EmptyState } from '@/shared/components/EmptyState'
@@ -100,6 +102,7 @@ export default function QualityPage() {
       <FillPriorities />
       <AiUsage />
       <DataRulesSection />
+      <StateFlowsSection />
       {report.error && <ErrorNotice error={report.error} />}
       {(report.data?.skipped?.length ?? 0) > 0 && (
         <p className="text-muted-foreground text-sm">

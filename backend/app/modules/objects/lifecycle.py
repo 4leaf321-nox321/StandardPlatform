@@ -29,6 +29,7 @@ from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
 from app.modules.files import services as files_services
+from app.modules.flows import services as flow_services
 from app.modules.objects import aliases, documents, links, proposals, rewrite, system
 from app.modules.objects import edges as edge_rule
 from app.modules.objects import relations as rel
@@ -681,6 +682,10 @@ def merge_into(
             filled[key] = value
     if filled != before:
         target.properties = filled
+        # 상태 흐름(ADR 0121) — 빈 칸을 채운 것도 값의 변경이다. 막지 않고 적기만 한다.
+        flows = flow_services.Recorder(db, target.type_id, path="merge", user=user)
+        flows.add(target.id, before, filled)
+        flows.flush()
     if not target.description and row.description:
         target.description = row.description
 

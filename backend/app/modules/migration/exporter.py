@@ -25,6 +25,7 @@ from sqlalchemy.orm import Session, aliased
 from app.config import get_settings
 from app.modules.bundles import export as bundle_export
 from app.modules.files.models import Attachment
+from app.modules.flows.models import StateFlow
 from app.modules.metrics.models import MetricDef
 from app.modules.migration import package
 from app.modules.objects.models import (
@@ -668,6 +669,17 @@ def _left_out(
         out.append(
             f"데이터 규칙 {rules:,}개는 담지 않았습니다 — 가져온 설치에서 다시 만듭니다(그 "
             "설치의 일하는 방식이다, ADR 0120)"
+        )
+    flows = int(
+        db.scalar(
+            select(func.count()).select_from(StateFlow).where(StateFlow.type_id.in_(type_ids))
+        )
+        or 0
+    )
+    if flows:
+        out.append(
+            f"상태 흐름 {flows:,}개와 그 변경 기록은 담지 않았습니다 — 가져온 설치에서 다시 "
+            "정합니다(그 설치의 일하는 방식이다, ADR 0121)"
         )
     if kinds:
         src = aliased(ObjectInstance)

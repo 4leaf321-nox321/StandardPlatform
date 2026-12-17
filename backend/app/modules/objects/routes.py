@@ -35,6 +35,7 @@ from app.modules.audit.models import AuditEntry
 from app.modules.datasources import services as datasource_services
 from app.modules.files import services as files_services
 from app.modules.files.models import Attachment
+from app.modules.flows import services as flow_services
 from app.modules.jobs import routes as jobs_routes
 from app.modules.jobs import services as job_services
 from app.modules.jobs.schemas import JobOut
@@ -164,6 +165,7 @@ from app.modules.objects.schemas import (
     MergeResultOut,
     ObjectCreateRequest,
     ObjectEvidenceOut,
+    ObjectFlowWarningOut,
     ObjectOut,
     ObjectPageOut,
     ObjectPatchRequest,
@@ -2462,6 +2464,24 @@ def _editable_rows(
     return list(db.scalars(stmt))
 
 
+def _record_flows(
+    db: Session,
+    user: User,
+    object_type: ObjectType,
+    rows: list[ObjectInstance],
+    before_state: dict[uuid.UUID, dict[str, Any]],
+    changed: set[uuid.UUID],
+    *,
+    path: str,
+) -> None:
+    """일괄 수정 · 그 복원의 상태 흐름 기록(ADR 0121) — 흐름이 없는 타입이면 질의 하나."""
+    recorder = flow_services.Recorder(db, object_type.id, path=path, user=user)
+    for row in rows:
+        if row.id in changed:
+            recorder.add(row.id, before_state[row.id].get("properties"), row.properties)
+    recorder.flush()
+
+
 def _bulk_out(
     db: Session,
     user: User,
@@ -2552,6 +2572,7 @@ def bulk_edit(
         )
         db.flush()
         batch_id = uuid.uuid4()
+        changed = {one.id for one in planned.rows if one.action == "change"}
         bulkedit.record(
             db,
             user,
@@ -2559,12 +2580,13 @@ def bulk_edit(
             rows=rows,
             before_state=before_state,
             before_raw=before_raw,
-            changed={one.id for one in planned.rows if one.action == "change"},
+            changed=changed,
             field_name=payload.field,
             field_label=planned.field_label,
             batch_id=batch_id,
             reason=f"일괄 수정 — {planned.field_label}",
         )
+        _record_flows(db, user, object_type, rows, before_state, changed, path="bulk_edit")
         db.commit()
         planned.applied = True
     return _bulk_out(db, user, object_type, planned, payload.field, batch_id)
@@ -2613,6 +2635,7 @@ def bulk_edit_undo(
         bulkedit.apply_undo(db, user, object_type, rows=rows, undo=undo)
         db.flush()
         new_batch = uuid.uuid4()
+        changed = {one.id for one in planned.rows if one.action == "change"}
         bulkedit.record(
             db,
             user,
@@ -2620,12 +2643,13 @@ def bulk_edit_undo(
             rows=rows,
             before_state=before_state,
             before_raw=before_raw,
-            changed={one.id for one in planned.rows if one.action == "change"},
+            changed=changed,
             field_name=undo.field_name,
             field_label=planned.field_label,
             batch_id=new_batch,
             reason=f"일괄 수정 복원 — {planned.field_label}",
         )
+        _record_flows(db, user, object_type, rows, before_state, changed, path="revert")
         db.commit()
         planned.applied = True
     return _bulk_out(db, user, object_type, planned, undo.field_name, new_batch)
@@ -3649,7 +3673,14 @@ def create_object(
     # **다시 보낸 만들기**(ADR 0107) — 권한 검사 뒤 · 값 잠금(`keylock`) 앞에서 키를 잠그고
     # 본다. 차례가 늘 같아 서로 기다리다 멈추지 않는다.
     scope = idempotency.object_create_scope(object_type.id)
-    request_digest = idempotency.digest(payload.model_dump(mode="json"))
+    # 막기를 넘는 사유(ADR 0121)가 없으면 지문에 넣지 않는다 — 그 칸이 생기기 전에 받은 같은
+    # 만들기와 지문이 같게.
+    request_digest = idempotency.digest(
+        payload.model_dump(
+            mode="json",
+            exclude={"flow_override_reason"} if payload.flow_override_reason is None else None,
+        )
+    )
     if replay_key is not None:
         made = idempotency.claim(db, user, scope, replay_key, request_digest)
         if made is not None:
@@ -3674,6 +3705,17 @@ def create_object(
     require_unique_properties(
         db, object_type, defs, properties, owner_workspace_id=owner_workspace_id
     )
+    # 상태 흐름(ADR 0121) — 처음 값이 아니면 경고만은 받아 적고, 막기는 거절한다.
+    flowed = flow_services.check(
+        db,
+        user,
+        object_type,
+        owner_workspace_id=owner_workspace_id,
+        before=None,
+        after=properties,
+        creating=True,
+        override_reason=payload.flow_override_reason,
+    )
 
     row = ObjectInstance(
         type_id=object_type.id,
@@ -3697,6 +3739,7 @@ def create_object(
         target_label=f"{object_type.slug}:{row.label}",
         workspace_id=owner_workspace_id,
     )
+    flow_services.record(db, row.id, flowed, path="create", user=user, creating=True)
     # **만든 사람은 자동으로 지켜본다.** 스스로 켜야만 하는 기능은 켜는 법을 아는
     # 사람만 쓰고, 그 사람은 대개 이미 알고 있는 사람이다.
     watches.watch_own(db, object_id=row.id, user_id=user.id)
@@ -3715,17 +3758,31 @@ def create_object(
             shown=display.labels(db, user, [row]),
             viewer=user,
         ),
+        flow_warnings=flow_services.warnings(flowed),
     )
 
 
-def _saved(db: Session, user: User, row: ObjectInstance, out: ObjectOut) -> ObjectSavedOut:
+def _saved(
+    db: Session,
+    user: User,
+    row: ObjectInstance,
+    out: ObjectOut,
+    *,
+    flow_warnings: list[dict[str, Any]] | None = None,
+) -> ObjectSavedOut:
     """저장한 객체의 답에 **저장 때 경고**(ADR 0120 2단계)를 붙인다 — 객체 하나에 그 타입의
     켜진 데이터 규칙을 지금 값으로 걸어 본다(합쳐 0.5초 상한, 넘긴 규칙은 밤 확인이 센다).
-    저장은 이미 커밋했고 막지 않는다. 일괄 · 동기화 · 묶음 · 키트는 이 길을 타지 않는다."""
+    저장은 이미 커밋했고 막지 않는다. 일괄 · 동기화 · 묶음 · 키트는 이 길을 타지 않는다.
+    `flow_warnings` 는 흐름 밖 변경(ADR 0121 — 경고만 · 관리자 사유)."""
     from app.modules.rules import services as rule_services
 
     warnings, note = rule_services.save_warnings(db, user, row)
-    return ObjectSavedOut(**dict(out), rule_warnings=warnings, rule_warnings_note=note)
+    return ObjectSavedOut(
+        **dict(out),
+        rule_warnings=warnings,
+        rule_warnings_note=note,
+        flow_warnings=[ObjectFlowWarningOut(**one) for one in flow_warnings or []],
+    )
 
 
 def _replayed(
@@ -3835,6 +3892,7 @@ def update_object(
     if payload.valid_to_year is not None:
         row.valid_to_year = payload.valid_to_year
 
+    flowed = flow_services.Checked()
     if payload.properties is not None:
         defs = properties_of(db, object_type.id)
         merged = merge_properties(row.properties or {}, payload.properties)
@@ -3847,6 +3905,17 @@ def update_object(
             cleaned,
             owner_workspace_id=row.owner_workspace_id,
             exclude_id=row.id,
+        )
+        # 상태 흐름(ADR 0121) — 흐름 밖이면 경고만은 받아 적고, 막기는 거절한다(관리자는
+        # 화면에서 사유를 적고 넘는다).
+        flowed = flow_services.check(
+            db,
+            user,
+            object_type,
+            owner_workspace_id=row.owner_workspace_id,
+            before=row.properties or {},
+            after=cleaned,
+            override_reason=payload.flow_override_reason,
         )
         row.properties = cleaned
 
@@ -3864,6 +3933,7 @@ def update_object(
         workspace_id=row.owner_workspace_id,
         changes=audit.diff(before, after),
     )
+    flow_services.record(db, row.id, flowed, path="edit", user=user)
     db.commit()
     db.refresh(row)
     return _saved(
@@ -3877,6 +3947,7 @@ def update_object(
             shown=display.labels(db, user, [row]),
             viewer=user,
         ),
+        flow_warnings=flow_services.warnings(flowed),
     )
 
 

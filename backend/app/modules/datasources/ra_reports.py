@@ -38,6 +38,7 @@ from app.modules.accounts.models import User
 from app.modules.datasources import odata, retry
 from app.modules.datasources.models import DataSource
 from app.modules.datasources.odata import Auth, Fetched
+from app.modules.flows import services as flow_services
 from app.modules.objects import aliases, bulk
 from app.modules.objects.models import ObjectAlias, ObjectInstance
 from app.modules.objects.services import audit_state, properties_of
@@ -677,6 +678,8 @@ def reconcile(
             # **표시하지 않고 멈춘다** — 부르는 쪽이 실패로 적고 사람에게 알린다.
             full = False
             gone = -candidates
+    # 상태 흐름(ADR 0121) — 원천이 정본이라 막지 않고 적기만 한다.
+    flows = flow_services.Recorder(db, object_type.id, path="datasource", user=actor)
     for row in held:
         properties = dict(row.properties or {})
         if row.id in came:
@@ -706,6 +709,8 @@ def reconcile(
             changes=audit.diff(before, audit_state(row)),
             reason=reason,
         )
+        flows.add(row.id, before["properties"], properties)
+    flows.flush()
     if gone < 0:
         return {"gone": 0, "back": back, "gone_held_back": -gone}
     return {"gone": gone, "back": back}

@@ -42,6 +42,7 @@ from sqlalchemy.orm import Session
 from app.config import get_settings
 from app.modules.accounts.models import User
 from app.modules.files.models import Attachment
+from app.modules.flows import services as flow_services
 from app.modules.migration import package, planner
 from app.modules.objects import documents as object_documents
 from app.modules.objects.models import (
@@ -286,6 +287,16 @@ def _objects(
     out = _section()
     names = _section()
     blocked = 0
+    # 상태 흐름(ADR 0121) — 타입마다 한 번 읽는다. 흐름이 있는 타입만 고치기 전 값을 읽는다.
+    recorders: dict[uuid.UUID, flow_services.Recorder] = {}
+
+    def flows_of(type_id: uuid.UUID) -> flow_services.Recorder:
+        found = recorders.get(type_id)
+        if found is None:
+            found = flow_services.Recorder(db, type_id, path="migration", user=user)
+            recorders[type_id] = found
+        return found
+
     for batch in planner.object_decisions(db, ctx, remaps, resolve, None, progress):
         creates: list[dict[str, Any]] = []
         updates: list[dict[str, Any]] = []
@@ -355,11 +366,25 @@ def _objects(
                         else None,
                     }
                 )
+        flowed = _flowed_before(db, batch, ctx, flows_of)
         if creates:
             db.execute(insert(ObjectInstance), creates)
         for group in (updates, touched):
             if group:
                 db.execute(update(ObjectInstance), group)
+        for one in batch:
+            if one.action == "create" or (one.action == "update" and one.core):
+                recorder = flows_of(ctx.targets[one.type_slug].id)
+                if not recorder.flows or "properties" not in one.values:
+                    continue
+                recorder.add(
+                    one.target_id,
+                    flowed.get(one.target_id),
+                    one.values["properties"] or {},
+                    creating=one.action == "create",
+                )
+        for recorder in recorders.values():
+            recorder.flush()
         if years:
             db.execute(
                 pg_insert(ObjectYear)
@@ -385,6 +410,30 @@ def _objects(
             f"별칭 {blocked:,}개는 같은 타입의 다른 객체가 이미 쓰고 있어 추가하지 않았습니다"
         )
     return out, names
+
+
+def _flowed_before(
+    db: Session,
+    batch: list[planner.ObjectDecision],
+    ctx: planner.Context,
+    flows_of: Callable[[uuid.UUID], flow_services.Recorder],
+) -> dict[uuid.UUID, dict[str, Any]]:
+    """고칠 객체 중 상태 흐름이 있는 타입의 것 — 고치기 전 속성(질의 하나, 없으면
+    질의 없음)."""
+    ids = [
+        one.target_id
+        for one in batch
+        if one.action == "update"
+        and one.core
+        and "properties" in one.values
+        and flows_of(ctx.targets[one.type_slug].id).flows
+    ]
+    if not ids:
+        return {}
+    found = db.execute(
+        select(ObjectInstance.id, ObjectInstance.properties).where(ObjectInstance.id.in_(ids))
+    )
+    return {object_id: dict(properties or {}) for object_id, properties in found}
 
 
 def _relations(

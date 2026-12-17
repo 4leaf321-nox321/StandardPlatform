@@ -9,6 +9,9 @@ import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Bell, BellOff, EyeOff, Pencil, Trash2, Waypoints } from 'lucide-react'
 
 import { AttachmentList } from '@/modules/files/AttachmentList'
+import { flowHint, flowRefusal } from '@/modules/flows/api'
+import type { FlowWarning } from '@/modules/flows/api'
+import { FlowWarningsNotice, ObjectFlows } from '@/modules/flows/ObjectFlows'
 import { GraphMetricsPanel } from '@/modules/graph/GraphMetricsPanel'
 import { GraphPanel } from '@/modules/graph/GraphPanel'
 import { AxisProfile } from '@/modules/metrics/AxisProfile'
@@ -102,6 +105,11 @@ function ObjectProfile() {
   const [watchBusy, setWatchBusy] = useState(false)
   const [saving, setSaving] = useState(false)
   const [confirming, setConfirming] = useState(false)
+  /** 방금 저장한 수정의 흐름 밖 변경(ADR 0121) — 저장은 됐다. 다음 수정을 열면 지운다. */
+  const [flowWarnings, setFlowWarnings] = useState<FlowWarning[]>([])
+  /** 막기에 걸린 저장(FLOWS-0001) — 관리자면 사유를 적고 다시 저장한다. */
+  const [refusal, setRefusal] = useState<ReturnType<typeof flowRefusal>>(null)
+  const [overrideReason, setOverrideReason] = useState('')
 
   // 매 렌더 새 배열이면 관계도가 글자 하나 칠 때마다 다시 흔들린다 — 정의가 바뀔 때만.
   // **색의 근거는 묶음이다** — 타입 순서로 주면 열셋째부터 전부 회색이다.
@@ -212,23 +220,40 @@ function ObjectProfile() {
   /** 문서 속성(ADR 0053) — 본문은 따로 담겨 기본 정보에 서지 않고, 아래에 제 칸으로 선다. */
   const documentDefs = defs.filter((def) => def.data_type === 'document')
   const valueDefs = defs.filter((def) => !isDetached(def.data_type))
+  /**
+   * 상태 흐름이 있는 칸의 안내(ADR 0121) — 저장된 지금 값에서 갈 수 있는 값. 선택지는 숨기지 않는다
+   * (경고만이면 흐름 밖도 저장되고, 막기면 관리자가 사유로 넘는다).
+   */
+  const flowHints = Object.fromEntries(
+    (objectType?.flows ?? []).map((flow) => {
+      const def = valueDefs.find((one) => one.key === flow.property)
+      return [flow.property, flowHint(flow, def?.enum_options ?? [], row.properties[flow.property])]
+    }),
+  )
 
   async function save() {
     setError(null)
     setStale(null)
     setSaving(true)
+    const reason = refusal?.canOverride ? overrideReason.trim() : ''
     try {
-      await objectApi.update(typeSlug, objectId, {
+      const saved = await objectApi.update(typeSlug, objectId, {
         label,
         description,
         properties: values,
         ...(base ? { base_updated_at: base } : {}),
+        ...(reason ? { flow_override_reason: reason } : {}),
       })
       setEditing(false)
+      setRefusal(null)
+      setOverrideReason('')
+      setFlowWarnings(saved.flow_warnings ?? [])
       profile.reload()
     } catch (caught) {
       // 그 사이 누가 수정했다 — 덮지 않았다. 내 입력은 그대로 두고, 다시 불러올지 묻는다.
+      const refused = flowRefusal(caught)
       if (isStaleEdit(caught)) setStale(caught)
+      else if (refused) setRefusal(refused)
       else setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
     } finally {
       setSaving(false)
@@ -300,7 +325,14 @@ function ObjectProfile() {
               </Button>
             )}
             {profile.data.can_edit && !editing && (
-              <Button size="sm" variant="outline" onClick={() => setEditing(true)}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  setFlowWarnings([])
+                  setEditing(true)
+                }}
+              >
                 <Pencil className="mr-1 size-4" />
                 수정
               </Button>
@@ -318,6 +350,8 @@ function ObjectProfile() {
       {error && <ErrorNotice error={error} />}
       {/* 지금 위반 중인 데이터 규칙(ADR 0120) — 저장하면 다시 확인한다(저장 때 경고). */}
       {!isSystem && <RuleViolations objectId={row.id} version={row.updated_at} />}
+      {/* 방금 저장한 수정이 상태 흐름 밖이었다(ADR 0121) — 저장은 됐다. */}
+      <FlowWarningsNotice warnings={flowWarnings} />
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem] xl:items-start">
         <div className="min-w-0 space-y-6">
@@ -372,10 +406,32 @@ function ObjectProfile() {
                 <PropertyFields
                   defs={valueDefs}
                   values={values}
-                  onChange={setValues}
+                  onChange={(next) => {
+                    setValues(next)
+                    setRefusal(null)
+                  }}
                   disabled={saving}
                   view={objectType?.form_view}
+                  hints={flowHints}
                 />
+
+                {refusal && (
+                  <div className="border-destructive/40 space-y-2 rounded-md border p-3 text-sm">
+                    <p className="text-destructive">{refusal.message}</p>
+                    {refusal.canOverride && (
+                      <div className="space-y-1.5">
+                        <Label htmlFor="flow-override">관리자 사유</Label>
+                        <Textarea
+                          id="flow-override"
+                          rows={2}
+                          value={overrideReason}
+                          placeholder="흐름 밖으로 저장하는 까닭 — 기록에 남고 데이터 품질에서 보입니다"
+                          onChange={(event) => setOverrideReason(event.target.value)}
+                        />
+                      </div>
+                    )}
+                  </div>
+                )}
 
                 {stale && (
                   <div className="space-y-2">
@@ -397,13 +453,22 @@ function ObjectProfile() {
                     onClick={() => {
                       setEditing(false)
                       setStale(null)
+                      setRefusal(null)
+                      setOverrideReason('')
                     }}
                     disabled={saving}
                   >
                     취소
                   </Button>
-                  <Button onClick={save} disabled={saving || !label.trim()}>
-                    저장
+                  <Button
+                    onClick={save}
+                    disabled={
+                      saving ||
+                      !label.trim() ||
+                      Boolean(refusal && (!refusal.canOverride || !overrideReason.trim()))
+                    }
+                  >
+                    {refusal?.canOverride ? '사유와 함께 저장' : '저장'}
                   </Button>
                 </div>
               </div>
@@ -548,6 +613,8 @@ function ObjectProfile() {
 
         {/* 오른쪽 단 — 이 객체 **둘레의** 것. 좁은 화면(xl 아래 — 사이드바 240px 를 빼면 본문이 360px 로 찌그러진다)에서는 본문 아래로 내려간다. */}
         <aside className="min-w-0 space-y-6" aria-label="둘레">
+          {/* 상태 흐름(ADR 0121) — 지금 값 · 그 값이 된 때 · 갈 수 있는 값. 없으면 안 선다. */}
+          {!isSystem && <ObjectFlows objectId={row.id} version={row.updated_at} />}
           <LogCounts objectId={objectId} counts={profile.data.log_counts ?? []} />
 
           {/* 이 객체를 링크로 가리킨 문서(ADR 0053) — 없으면 안 선다. */}

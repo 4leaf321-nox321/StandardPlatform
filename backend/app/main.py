@@ -44,6 +44,7 @@ from app.modules.datasources import routes as datasources_routes
 from app.modules.datasources import services as datasources_services
 from app.modules.files import routes as files_routes
 from app.modules.files import services as files_services
+from app.modules.flows import routes as flows_routes
 from app.modules.graph import calcroutes as graph_calc_routes
 from app.modules.graph import cypherroutes as graph_cypher_routes
 from app.modules.graph import routes as graph_routes
@@ -198,6 +199,8 @@ def _api_router(settings: Settings) -> APIRouter:
     router.include_router(checks_routes.router)
     # 데이터 규칙 — 목록 조건을 밤마다 확인해 늘어난 위반만 알린다(ADR 0120).
     router.include_router(rules_routes.router)
+    # 상태 흐름 — 선택 속성이 바뀔 수 있는 값의 걸음, 흐름 밖 변경의 기록(ADR 0121).
+    router.include_router(flows_routes.router)
 
     # --- 확장의 라우터 ---------------------------------------------------
     # 코어는 확장을 import 하지 않는다. 이름으로 찾아 붙이는 자리가 여기 하나다.
@@ -392,6 +395,10 @@ def _register_extensions() -> None:
     # 보기는    # 세어 보이기만 하는 읽기다.
     scopes.register_write_scope("/api/data-rules", "objects:write")
     scopes.register_read_only_post("/api/data-rules/preview")
+    # 상태 흐름(ADR 0121)은 타입 정의의 일부다 — 정의 범위. 정하기는 시스템 관리자만(라우트),
+    # 미리 보기는 지난 기록에 대어 보는 읽기다.
+    scopes.register_write_scope("/api/state-flows", "ontology:write")
+    scopes.register_read_only_post("/api/state-flows/preview")
     # 그러나 **정의를 바꾸는 두 자리는 정의 범위다** — RA 보고서 기록 타입 만들기와 코어 구독
     # (허브의 정의를 받아 적용 · 보류된 정의 변경 승인). 전에는 `objects:write` 만 받은 토큰이
     # 이 길로 타입 · 칸을 만들었다(「객체만 넣게」 하려던 토큰).
@@ -499,6 +506,8 @@ _TOKEN_ADMIN_ONLY: tuple[tuple[str, str], ...] = (
     # 바꾸기는 사람이 화면에서(시스템 관리자의 토큰만 예외).
     ("PATCH", "/api/data-rules/*"),
     ("DELETE", "/api/data-rules/*"),
+    # 상태 흐름의 삭제(ADR 0121) — 흐름 밖 변경의 기록도 함께 간다.
+    ("DELETE", "/api/state-flows/*"),
 )
 
 

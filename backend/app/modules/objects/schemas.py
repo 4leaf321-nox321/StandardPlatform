@@ -75,6 +75,21 @@ class ObjectRuleWarningOut(BaseModel):
     """조건을 사람의 말로 — 「단계 = 양산 · 규격서 = ∅」."""
 
 
+class ObjectFlowWarningOut(BaseModel):
+    """흐름 밖 변경 하나(ADR 0121) — 저장은 됐고 기록에 남았다."""
+
+    property: str
+    label: str
+    before: str | None
+    after: str | None
+    kind: str
+    """`not_in_flow`(흐름에 없음) · `not_initial`(처음 값 아님) · `cleared`(비움) ·
+    `action_only`(행동으로만)."""
+    mode: str
+    """`warn`(경고만) · `block`(막기 — 관리자 사유로 넘은 것)."""
+    message: str
+
+
 class ObjectSavedOut(ObjectOut):
     """만들기 · 고치기의 답 — 객체와 함께 **저장 때 경고**(ADR 0120 2단계)."""
 
@@ -83,6 +98,9 @@ class ObjectSavedOut(ObjectOut):
     사람에게 알리고 고칠지 묻는다. 다른 객체의 변경이 만드는 위반은 밤 확인이 센다."""
     rule_warnings_note: str = ""
     """규칙을 시간(0.5초) 안에 다 보지 못했으면 그 말 — 못 본 규칙은 오늘 밤 확인이 센다."""
+    flow_warnings: list[ObjectFlowWarningOut] = Field(default_factory=list)
+    """**흐름 밖 변경**(상태 흐름, ADR 0121) — 경고만인 흐름에서 받은 것과 관리자 사유로 막기를
+    넘은 것. 저장은 됐고 기록에 남았다. 사람에게 알린다."""
 
 
 class ObjectCreateRequest(BaseModel):
@@ -94,6 +112,10 @@ class ObjectCreateRequest(BaseModel):
     """어느 부서 것으로 만들 것인가. **NULL 이면 전역이고 시스템 관리자만** 만든다."""
     valid_from_year: int | None = None
     valid_to_year: int | None = None
+    flow_override_reason: str | None = Field(default=None, max_length=500)
+    """**막기를 넘는 사유**(상태 흐름, ADR 0121) — 그 객체의 관리자(소유 부서 관리자 · 시스템
+    관리자)가 **화면에서** 흐름 밖으로 수정할 때 적는다. 사유는 기록에 남는다. 토큰(AI ·
+    스크립트)으로는 넘지 못한다(FLOWS-0001). 흐름 밖이 아니면 쓰지 않는다."""
 
 
 class ObjectPatchRequest(BaseModel):
@@ -116,6 +138,10 @@ class ObjectPatchRequest(BaseModel):
     그대로 돌려보낸다. 지금 값과 다르면 409(OBJECTS-0162, `details.updated_at` 이 지금 값). 안
     보내면 예전처럼 받는다(보낸 칸만 지금 값에 병합). 화면의 수정 폼은 늘 보낸다 — 폼은 칸
     전부를 실어 보내므로, 안 보내면 그 사이 AI 가 바꾼 칸을 폼을 연 때의 값으로 되돌린다."""
+    flow_override_reason: str | None = Field(default=None, max_length=500)
+    """**막기를 넘는 사유**(상태 흐름, ADR 0121) — 그 객체의 관리자(소유 부서 관리자 · 시스템
+    관리자)가 **화면에서** 흐름 밖으로 수정할 때 적는다. 사유는 기록에 남는다. 토큰(AI ·
+    스크립트)으로는 넘지 못한다(FLOWS-0001). 흐름 밖이 아니면 쓰지 않는다."""
 
 
 class AttachmentBrief(BaseModel):

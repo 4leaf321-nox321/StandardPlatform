@@ -322,11 +322,30 @@ export interface ImplementPlan {
   warnings: string[]
 }
 
+/** 상태 흐름의 걸음 하나(ADR 0121) — 「시험 → 양산」. `action` 이 있으면 그 행동으로만. */
+export interface FlowStep {
+  from: string
+  to: string
+  action?: string | null
+}
+
+/** 타입의 상태 흐름 하나(ADR 0121) — 스키마에 실린다. 그 사람이 못 보는 칸의 흐름은 빠진다. */
+export interface TypeFlow {
+  property: string
+  label: string
+  /** warn(경고만) · block(막기). */
+  mode: 'warn' | 'block'
+  /** 만들 때 · 빈 값에서 처음 정할 때 쓸 수 있는 값 — 비면 아무 값. */
+  initial: string[]
+  steps: FlowStep[]
+}
+
 export interface OntologySchema {
   groups: NavGroupRow[]
   /** 여러 타입이 따르는 공통 모양 — 구현 타입은 `types[].interface_slugs`. */
   interfaces?: (ObjectInterface & { properties: PropertyDef[] })[]
-  types: (ObjectType & { properties: PropertyDef[] })[]
+  /** `flows` 는 상태 흐름(ADR 0121) — 시험 자료에는 없을 수 있다. */
+  types: (ObjectType & { properties: PropertyDef[]; flows?: TypeFlow[] })[]
   relation_types: RelationType[]
   /** 참조 칸을 관계 모양으로 — 타입 사이의 길은 이것과 relation_types 를 합친 것. */
   reference_edges?: ReferenceEdge[]

@@ -343,6 +343,28 @@ class TypeRuleOut(BaseModel):
     """있으면 그 부서가 가진 객체만 보는 규칙."""
 
 
+class TypeFlowStepOut(BaseModel):
+    model_config = ConfigDict(populate_by_name=True)
+
+    source: str = Field(alias="from")
+    target: str = Field(alias="to")
+    action: str | None = None
+    """있으면 그 행동(키)으로만 간다."""
+
+
+class TypeFlowOut(BaseModel):
+    """그 타입의 상태 흐름 하나(ADR 0121) — **이 속성은 이 걸음으로만 바뀐다.** AI 가 값을
+    바꾸기 전에 갈 수 있는 값을 안다. 막기(`block`)면 흐름 밖 수정은 409(FLOWS-0001)로
+    거절되고, 경고만(`warn`)이면 받되 기록에 남는다."""
+
+    property: str
+    label: str
+    mode: str
+    initial: list[str]
+    """만들 때 · 빈 값에서 처음 정할 때 쓸 수 있는 값 — 비면 아무 값."""
+    steps: list[TypeFlowStepOut]
+
+
 class ObjectTypeSchema(ObjectTypeOut):
     """타입 하나 + 그 속성 정의 전부. 스키마 응답의 원소."""
 
@@ -352,6 +374,8 @@ class ObjectTypeSchema(ObjectTypeOut):
     하나라도 있는 설치에서만 싣는다. null 이면 이 설치는 타입 검증을 쓰지 않는다."""
     rules: list[TypeRuleOut] = Field(default_factory=list)
     """켜진 데이터 규칙(ADR 0120) — 보는 사람이 못 보는 칸을 쓰는 규칙은 빠진다."""
+    flows: list[TypeFlowOut] = Field(default_factory=list)
+    """상태 흐름(ADR 0121) — 보는 사람이 못 보는 칸의 흐름은 빠진다."""
 
 
 # --- 인터페이스 (ADR 0006) ------------------------------------------------------

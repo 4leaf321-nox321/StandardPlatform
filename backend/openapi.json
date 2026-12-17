@@ -28424,6 +28424,579 @@
         ]
       }
     },
+    "/api/state-flows": {
+      "get": {
+        "tags": [
+          "state-flows"
+        ],
+        "summary": "List Flows",
+        "description": "흐름 목록 — `type_slug` 로 좁힌다. 수정 폼이 선택할 값을 줄이고, 정의 화면이 그린다.",
+        "operationId": "list_flows_api_state_flows_get",
+        "parameters": [
+          {
+            "name": "type_slug",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Type Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/StateFlowOut"
+                  },
+                  "title": "Response List Flows Api State Flows Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      },
+      "post": {
+        "tags": [
+          "state-flows"
+        ],
+        "summary": "Create Flow",
+        "description": "흐름을 정한다 — 새 흐름은 경고만으로 두기를 권한다(쌓인 기록을 보고 막기로).",
+        "operationId": "create_flow_api_state_flows_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateFlowIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateFlowOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
+      }
+    },
+    "/api/state-flows/preview": {
+      "post": {
+        "tags": [
+          "state-flows"
+        ],
+        "summary": "Preview Flow",
+        "description": "저장하기 전에 — 지난 90일의 감사 기록(수정만)에 이 흐름을 대어 본다: 흐름 밖 변경이\n길마다 몇 건이었고 그중 막기에서 거절됐을 것이 몇 건인지.",
+        "operationId": "preview_flow_api_state_flows_preview_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateFlowIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateFlowPreviewOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
+      }
+    },
+    "/api/state-flows/quality": {
+      "get": {
+        "tags": [
+          "state-flows"
+        ],
+        "summary": "Quality",
+        "description": "데이터 품질의 「상태 흐름」 — 흐름마다 최근 30일의 변경 · 흐름 밖 변경 · 길별 수, 그\n사람이 볼 수 있는 객체로.",
+        "operationId": "quality_api_state_flows_quality_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/FlowQualityOut"
+                  },
+                  "type": "array",
+                  "title": "Response Quality Api State Flows Quality Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      }
+    },
+    "/api/state-flows/objects/{object_id}": {
+      "get": {
+        "tags": [
+          "state-flows"
+        ],
+        "summary": "Object Flows",
+        "description": "객체 하나의 흐름 — 지금 값 · 언제부터 · 갈 수 있는 값 · 최근 변경. 객체를 볼 수 있어야\n한다.",
+        "operationId": "object_flows_api_state_flows_objects__object_id__get",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ObjectFlowOut"
+                  },
+                  "title": "Response Object Flows Api State Flows Objects  Object Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      }
+    },
+    "/api/state-flows/{flow_id}": {
+      "get": {
+        "tags": [
+          "state-flows"
+        ],
+        "summary": "Get Flow",
+        "operationId": "get_flow_api_state_flows__flow_id__get",
+        "parameters": [
+          {
+            "name": "flow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Flow Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateFlowOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      },
+      "patch": {
+        "tags": [
+          "state-flows"
+        ],
+        "summary": "Update Flow",
+        "description": "걸음 · 처음 값 · 방식을 바꾼다 — 보낸 것만. 방식이 바뀌면 그때부터 다시 센다.",
+        "operationId": "update_flow_api_state_flows__flow_id__patch",
+        "parameters": [
+          {
+            "name": "flow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Flow Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/StateFlowPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateFlowOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
+      },
+      "delete": {
+        "tags": [
+          "state-flows"
+        ],
+        "summary": "Delete Flow",
+        "description": "흐름을 지운다 — 그 기록(흐름 밖 변경 · 머문 날의 근거)도 함께. 값은 그대로다.",
+        "operationId": "delete_flow_api_state_flows__flow_id__delete",
+        "parameters": [
+          {
+            "name": "flow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Flow Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
+      }
+    },
+    "/api/state-flows/{flow_id}/impact": {
+      "get": {
+        "tags": [
+          "state-flows"
+        ],
+        "summary": "Flow Impact",
+        "description": "지금 방식이 된 뒤의 흐름 밖 변경 — 막기로 바꾸기 전에: 막기에서 거절됐을 것(사람 · AI\n의 수정)과 그 토큰의 주인.",
+        "operationId": "flow_impact_api_state_flows__flow_id__impact_get",
+        "parameters": [
+          {
+            "name": "flow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Flow Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FlowImpactOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
+      }
+    },
+    "/api/state-flows/{flow_id}/changes": {
+      "get": {
+        "tags": [
+          "state-flows"
+        ],
+        "summary": "Flow Changes",
+        "description": "흐름 밖 변경 — 최근 것부터 200건, 그 사람이 볼 수 있는 객체만.",
+        "operationId": "flow_changes_api_state_flows__flow_id__changes_get",
+        "parameters": [
+          {
+            "name": "flow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Flow Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FlowChangeOut"
+                  },
+                  "title": "Response Flow Changes Api State Flows  Flow Id  Changes Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      }
+    },
+    "/api/state-flows/{flow_id}/stays": {
+      "get": {
+        "tags": [
+          "state-flows"
+        ],
+        "summary": "Flow Stays",
+        "description": "값마다 머문 날(중앙값)과 지금 머무는 수 — 흐름을 정한 뒤의 기록으로.",
+        "operationId": "flow_stays_api_state_flows__flow_id__stays_get",
+        "parameters": [
+          {
+            "name": "flow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Flow Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/FlowStayOut"
+                  },
+                  "title": "Response Flow Stays Api State Flows  Flow Id  Stays Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      }
+    },
     "/api/ext/caegroup/dt/defs": {
       "get": {
         "tags": [
@@ -46132,6 +46705,387 @@
         ],
         "title": "FilterIn"
       },
+      "FlowChangeOut": {
+        "properties": {
+          "id": {
+            "type": "integer",
+            "title": "Id"
+          },
+          "object_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Object Id"
+          },
+          "object_label": {
+            "type": "string",
+            "title": "Object Label"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          },
+          "on_flow": {
+            "type": "boolean",
+            "title": "On Flow"
+          },
+          "kind": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Kind"
+          },
+          "kind_label": {
+            "type": "string",
+            "title": "Kind Label"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "path_label": {
+            "type": "string",
+            "title": "Path Label"
+          },
+          "by_token": {
+            "type": "boolean",
+            "title": "By Token"
+          },
+          "actor": {
+            "type": "string",
+            "title": "Actor"
+          },
+          "override_reason": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Override Reason"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "object_id",
+          "object_label",
+          "before",
+          "after",
+          "on_flow",
+          "kind",
+          "kind_label",
+          "path",
+          "path_label",
+          "by_token",
+          "actor",
+          "override_reason",
+          "at"
+        ],
+        "title": "FlowChangeOut"
+      },
+      "FlowImpactOut": {
+        "properties": {
+          "days": {
+            "type": "integer",
+            "title": "Days"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "off": {
+            "type": "integer",
+            "title": "Off"
+          },
+          "blocked": {
+            "type": "integer",
+            "title": "Blocked"
+          },
+          "paths": {
+            "items": {
+              "$ref": "#/components/schemas/PathCountOut"
+            },
+            "type": "array",
+            "title": "Paths"
+          },
+          "tokens": {
+            "items": {
+              "$ref": "#/components/schemas/TokenCountOut"
+            },
+            "type": "array",
+            "title": "Tokens"
+          },
+          "samples": {
+            "items": {
+              "$ref": "#/components/schemas/FlowSampleOut"
+            },
+            "type": "array",
+            "title": "Samples"
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "days",
+          "total",
+          "off",
+          "blocked",
+          "paths",
+          "tokens",
+          "samples",
+          "complete"
+        ],
+        "title": "FlowImpactOut",
+        "description": "흐름 밖 변경이 길마다 몇 건이었나."
+      },
+      "FlowNextOut": {
+        "properties": {
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          }
+        },
+        "type": "object",
+        "required": [
+          "value",
+          "action"
+        ],
+        "title": "FlowNextOut"
+      },
+      "FlowQualityOut": {
+        "properties": {
+          "flow": {
+            "$ref": "#/components/schemas/StateFlowOut"
+          },
+          "changes": {
+            "type": "integer",
+            "title": "Changes"
+          },
+          "off": {
+            "type": "integer",
+            "title": "Off"
+          },
+          "overrides": {
+            "type": "integer",
+            "title": "Overrides"
+          },
+          "paths": {
+            "items": {
+              "$ref": "#/components/schemas/PathCountOut"
+            },
+            "type": "array",
+            "title": "Paths"
+          }
+        },
+        "type": "object",
+        "required": [
+          "flow",
+          "changes",
+          "off",
+          "overrides",
+          "paths"
+        ],
+        "title": "FlowQualityOut",
+        "description": "데이터 품질의 「상태 흐름」 한 줄 — 최근 30일, 보는 사람이 볼 수 있는 객체로."
+      },
+      "FlowSampleOut": {
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Object Id"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "kind_label": {
+            "type": "string",
+            "title": "Kind Label"
+          },
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "path_label": {
+            "type": "string",
+            "title": "Path Label"
+          },
+          "by_token": {
+            "type": "boolean",
+            "title": "By Token"
+          },
+          "actor": {
+            "type": "string",
+            "title": "Actor"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "object_id",
+          "label",
+          "before",
+          "after",
+          "kind",
+          "kind_label",
+          "path",
+          "path_label",
+          "by_token",
+          "actor",
+          "at"
+        ],
+        "title": "FlowSampleOut"
+      },
+      "FlowStayOut": {
+        "properties": {
+          "value": {
+            "type": "string",
+            "title": "Value"
+          },
+          "finished": {
+            "type": "integer",
+            "title": "Finished"
+          },
+          "median_days": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Median Days"
+          },
+          "staying": {
+            "type": "integer",
+            "title": "Staying"
+          }
+        },
+        "type": "object",
+        "required": [
+          "value",
+          "finished",
+          "median_days",
+          "staying"
+        ],
+        "title": "FlowStayOut"
+      },
+      "FlowStep": {
+        "properties": {
+          "from": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "From"
+          },
+          "to": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "To"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          }
+        },
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "title": "FlowStep",
+        "description": "걸음 하나 — 「시험 → 양산」. `action` 이 있으면 그 행동(키)으로만 간다(2단계)."
+      },
       "ForecastBacktestOut": {
         "properties": {
           "start": {
@@ -54527,6 +55481,18 @@
               }
             ],
             "title": "Valid To Year"
+          },
+          "flow_override_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flow Override Reason"
           }
         },
         "type": "object",
@@ -54550,6 +55516,139 @@
           "fields"
         ],
         "title": "ObjectEvidenceOut"
+      },
+      "ObjectFlowOut": {
+        "properties": {
+          "flow_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Flow Id"
+          },
+          "property_key": {
+            "type": "string",
+            "title": "Property Key"
+          },
+          "property_label": {
+            "type": "string",
+            "title": "Property Label"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "current": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Current"
+          },
+          "since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Since"
+          },
+          "nexts": {
+            "items": {
+              "$ref": "#/components/schemas/FlowNextOut"
+            },
+            "type": "array",
+            "title": "Nexts"
+          },
+          "recent": {
+            "items": {
+              "$ref": "#/components/schemas/FlowChangeOut"
+            },
+            "type": "array",
+            "title": "Recent"
+          },
+          "can_override": {
+            "type": "boolean",
+            "title": "Can Override"
+          }
+        },
+        "type": "object",
+        "required": [
+          "flow_id",
+          "property_key",
+          "property_label",
+          "mode",
+          "current",
+          "since",
+          "nexts",
+          "recent",
+          "can_override"
+        ],
+        "title": "ObjectFlowOut"
+      },
+      "ObjectFlowWarningOut": {
+        "properties": {
+          "property": {
+            "type": "string",
+            "title": "Property"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "before": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Before"
+          },
+          "after": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "After"
+          },
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "property",
+          "label",
+          "before",
+          "after",
+          "kind",
+          "mode",
+          "message"
+        ],
+        "title": "ObjectFlowWarningOut",
+        "description": "흐름 밖 변경 하나(ADR 0121) — 저장은 됐고 기록에 남았다."
       },
       "ObjectInterfaceOut": {
         "properties": {
@@ -55207,6 +56306,18 @@
               }
             ],
             "title": "Base Updated At"
+          },
+          "flow_override_reason": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 500
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Flow Override Reason"
           }
         },
         "type": "object",
@@ -55531,6 +56642,13 @@
             "type": "string",
             "title": "Rule Warnings Note",
             "default": ""
+          },
+          "flow_warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectFlowWarningOut"
+            },
+            "type": "array",
+            "title": "Flow Warnings"
           }
         },
         "type": "object",
@@ -56178,6 +57296,13 @@
             },
             "type": "array",
             "title": "Rules"
+          },
+          "flows": {
+            "items": {
+              "$ref": "#/components/schemas/TypeFlowOut"
+            },
+            "type": "array",
+            "title": "Flows"
           }
         },
         "type": "object",
@@ -57604,6 +58729,39 @@
           "revoked_at"
         ],
         "title": "PatOut"
+      },
+      "PathCountOut": {
+        "properties": {
+          "path": {
+            "type": "string",
+            "title": "Path"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "by_token": {
+            "type": "boolean",
+            "title": "By Token"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "blocked": {
+            "type": "boolean",
+            "title": "Blocked"
+          }
+        },
+        "type": "object",
+        "required": [
+          "path",
+          "label",
+          "by_token",
+          "count",
+          "blocked"
+        ],
+        "title": "PathCountOut"
       },
       "PathOut": {
         "properties": {
@@ -70699,6 +71857,226 @@
         ],
         "title": "StaffSummaryOut"
       },
+      "StateFlowIn": {
+        "properties": {
+          "type_slug": {
+            "type": "string",
+            "title": "Type Slug"
+          },
+          "property_key": {
+            "type": "string",
+            "title": "Property Key"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/FlowStep"
+            },
+            "type": "array",
+            "maxItems": 400,
+            "title": "Steps"
+          },
+          "initial": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Initial"
+          },
+          "mode": {
+            "type": "string",
+            "enum": [
+              "warn",
+              "block"
+            ],
+            "title": "Mode",
+            "default": "warn"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type_slug",
+          "property_key"
+        ],
+        "title": "StateFlowIn"
+      },
+      "StateFlowOut": {
+        "properties": {
+          "id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Id"
+          },
+          "type_slug": {
+            "type": "string",
+            "title": "Type Slug"
+          },
+          "type_label": {
+            "type": "string",
+            "title": "Type Label"
+          },
+          "property_key": {
+            "type": "string",
+            "title": "Property Key"
+          },
+          "property_label": {
+            "type": "string",
+            "title": "Property Label"
+          },
+          "options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Options"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "mode_since": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode Since"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/FlowStep"
+            },
+            "type": "array",
+            "title": "Steps"
+          },
+          "initial": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Initial"
+          },
+          "created_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Created At"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type_slug",
+          "type_label",
+          "property_key",
+          "property_label",
+          "options",
+          "mode",
+          "mode_since",
+          "steps",
+          "initial",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "StateFlowOut"
+      },
+      "StateFlowPatch": {
+        "properties": {
+          "steps": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/FlowStep"
+                },
+                "type": "array",
+                "maxItems": 400
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Steps"
+          },
+          "initial": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string"
+                },
+                "type": "array",
+                "maxItems": 200
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Initial"
+          },
+          "mode": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "warn",
+                  "block"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Mode"
+          }
+        },
+        "type": "object",
+        "title": "StateFlowPatch",
+        "description": "보낸 칸만 바뀐다 — 안 보낸 것(None)은 그대로."
+      },
+      "StateFlowPreviewOut": {
+        "properties": {
+          "flow": {
+            "$ref": "#/components/schemas/StateFlowOut"
+          },
+          "impact": {
+            "$ref": "#/components/schemas/FlowImpactOut"
+          }
+        },
+        "type": "object",
+        "required": [
+          "flow",
+          "impact"
+        ],
+        "title": "StateFlowPreviewOut"
+      },
       "StayIn": {
         "properties": {
           "periods": {
@@ -71941,6 +73319,24 @@
         ],
         "title": "TimeAxisIn"
       },
+      "TokenCountOut": {
+        "properties": {
+          "actor": {
+            "type": "string",
+            "title": "Actor"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "actor",
+          "count"
+        ],
+        "title": "TokenCountOut"
+      },
       "TokenRevokeRequest": {
         "properties": {
           "reason": {
@@ -72279,6 +73675,75 @@
           "count"
         ],
         "title": "TypeEdgeOut"
+      },
+      "TypeFlowOut": {
+        "properties": {
+          "property": {
+            "type": "string",
+            "title": "Property"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "mode": {
+            "type": "string",
+            "title": "Mode"
+          },
+          "initial": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Initial"
+          },
+          "steps": {
+            "items": {
+              "$ref": "#/components/schemas/TypeFlowStepOut"
+            },
+            "type": "array",
+            "title": "Steps"
+          }
+        },
+        "type": "object",
+        "required": [
+          "property",
+          "label",
+          "mode",
+          "initial",
+          "steps"
+        ],
+        "title": "TypeFlowOut",
+        "description": "그 타입의 상태 흐름 하나(ADR 0121) — **이 속성은 이 걸음으로만 바뀐다.** AI 가 값을\n바꾸기 전에 갈 수 있는 값을 안다. 막기(`block`)면 흐름 밖 수정은 409(FLOWS-0001)로\n거절되고, 경고만(`warn`)이면 받되 기록에 남는다."
+      },
+      "TypeFlowStepOut": {
+        "properties": {
+          "from": {
+            "type": "string",
+            "title": "From"
+          },
+          "to": {
+            "type": "string",
+            "title": "To"
+          },
+          "action": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action"
+          }
+        },
+        "type": "object",
+        "required": [
+          "from",
+          "to"
+        ],
+        "title": "TypeFlowStepOut"
       },
       "TypeNodeOut": {
         "properties": {

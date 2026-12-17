@@ -27,6 +27,11 @@ vi.mock('@/modules/ontology/api', () => ({ ontologyApi }))
 vi.mock('@/modules/rules/api', () => ({
   ruleApi: { ofObject: vi.fn().mockResolvedValue([]) },
 }))
+// 상태 흐름 패널은 따로 시험한다(`modules/flows/flows.test`).
+vi.mock('@/modules/flows/api', async (original) => ({
+  ...(await original<typeof import('@/modules/flows/api')>()),
+  flowApi: { ofObject: vi.fn().mockResolvedValue([]) },
+}))
 vi.mock('@/modules/metrics/api', () => ({
   metricsApi: { list: vi.fn().mockResolvedValue([]) },
 }))

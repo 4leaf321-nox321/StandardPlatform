@@ -33,6 +33,8 @@ from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
 from app.modules.audit.models import AuditEntry
+from app.modules.flows import judge as flow_judge
+from app.modules.flows import services as flow_services
 from app.modules.objects import humanedits, keylock
 from app.modules.objects.models import OBJECT_STATUSES, ObjectInstance
 from app.modules.objects.services import (
@@ -135,6 +137,8 @@ def plan(
     defs = properties_of(db, object_type.id)
     found = EditPlan(field_label=_field_label(object_type, defs, field_name))
     by_id = {row.id: row for row in rows}
+    # 상태 흐름(ADR 0121) — 속성 칸일 때만 읽는다(흐름은 선택 속성에만 있다).
+    flows = [] if field_name in FIXED_FIELDS else flow_services.flows_of(db, object_type.id)
     for object_id in ids:
         row = by_id.get(object_id)
         if row is None:
@@ -148,7 +152,9 @@ def plan(
                 )
             )
             continue
-        found.rows.append(_one(db, user, object_type, defs, row, field_name, value))
+        found.rows.append(
+            _one(db, user, object_type, defs, row, field_name, value, flows=flows)
+        )
     _refuse_same_in_batch(object_type, defs, found, by_id, field_name, value)
     return found
 
@@ -232,7 +238,12 @@ def _one(
     row: ObjectInstance,
     field_name: str,
     value: Any,
+    *,
+    flows: list[flow_judge.Flow] | None = None,
 ) -> RowPlan:
+    """한 줄의 계획. `flows` 를 주면 상태 흐름에 대어 본다(ADR 0121) — 막기면 그 줄은 오류,
+    경고만이면 바뀌되 줄에 적는다. 되돌리기(`undo_plan`)는 주지 않는다 — 예전 값으로
+    돌아가는 일은 막지 않는다."""
     try:
         require_owner_edit(
             db, user, row.owner_workspace_id, what="객체", code_value=code("OBJECTS", 16)
@@ -275,7 +286,27 @@ def _one(
         )
     except AppError as caught:
         return RowPlan(id=row.id, label=row.label, action="error", message=caught.message)
-    return _diff(row, (row.properties or {}).get(key), cleaned.get(key))
+    planned = _diff(row, (row.properties or {}).get(key), cleaned.get(key))
+    flow = next((one for one in flows or [] if one.key == key), None)
+    if planned.action != "change" or flow is None:
+        return planned
+    verdict = flow_judge.judge(flow, (row.properties or {}).get(key), cleaned.get(key))
+    if verdict is None or verdict.on_flow:
+        return planned
+    if flow.mode == "block":
+        # 일괄 수정에는 관리자 사유가 없다 — 사유는 한 건씩 수정에서 그 객체마다 적는다.
+        return RowPlan(
+            id=row.id,
+            label=row.label,
+            action="error",
+            before=planned.before,
+            after=planned.after,
+            message=flow_judge.message(verdict),
+        )
+    planned.message = (
+        f"{planned.before} → {planned.after} · 상태 흐름 밖(경고만 — 기록에 남습니다)"
+    )
+    return planned
 
 
 def _workspace(

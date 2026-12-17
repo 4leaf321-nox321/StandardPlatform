@@ -27,6 +27,7 @@ from sqlalchemy import or_, select
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
+from app.modules.flows import services as flow_services
 from app.modules.objects.models import ObjectInstance
 from app.modules.ontology import interfaces, managed
 from app.modules.ontology.models import NavGroup, ObjectInterface, ObjectType, PropertyDef
@@ -134,6 +135,9 @@ def rename_values(
     ]
     # 여러 값 칸의 기본값(목록)도 함께 — 같은 자리를 `_swap` 이 본다.
     definition.default_value = _swap(definition.default_value, from_value, to_value)
+    # 상태 흐름(ADR 0121)의 걸음 · 처음 값 · 기록의 값도 새 이름으로 — 안 바꾸면 흐름이 옛
+    # 이름의 값을 찾지 못해 모든 변경이 흐름 밖이 된다.
+    flow_services.rename_value(db, definition.id, from_value, to_value)
     audit.record(
         db,
         action="ontology.property.update",
@@ -234,6 +238,14 @@ def plan_promote(
     options = list(definition.enum_options or [])
     if not options:
         plan.errors.append("고를 값이 하나도 없습니다.")
+        return plan
+    if flow_services.of_property(db, definition.id) is not None:
+        # 상태 흐름(ADR 0121)은 선택 속성에만 둔다 — 승격하면 판정할 수 없게 된다. 말없이
+        # 흐름을 지우면 쌓인 기록(흐름 밖 변경 · 머문 날)이 함께 사라진다.
+        plan.errors.append(
+            f"「{definition.label}」 에 상태 흐름이 있어 승격하지 않습니다 — 흐름을 먼저 "
+            "삭제하세요(데이터 품질 · 타입의 속성 화면)."
+        )
         return plan
 
     existing_by_label: dict[str, ObjectInstance] = {}
