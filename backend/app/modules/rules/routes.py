@@ -116,26 +116,28 @@ def object_violations(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> list[ObjectRuleViolationOut]:
-    """이 객체가 지금 위반 중인 규칙 — 객체를 볼 수 있어야 하고, 그 사람의 눈으로 다시 센다."""
+    """이 객체가 위반 중인 규칙 — 객체를 볼 수 있어야 하고, **지금 값으로** 그 사람의 눈으로
+    걸어 본다(합쳐 0.5초 — 시간 안에 못 본 규칙은 지난 확인이 적은 것, `checked_now=false`)."""
     querycap.cap(db)
-    visible = db.scalar(
-        select(ObjectInstance.id).where(
+    row = db.scalar(
+        select(ObjectInstance).where(
             ObjectInstance.id == object_id,
             ObjectInstance.deleted_at.is_(None),
             visible_owner_clause(user, ObjectInstance.owner_workspace_id),
         )
     )
-    if visible is None:
+    if row is None:
         raise NotFound(code("RULES", 12), "그 객체가 없습니다.")
     return [
         ObjectRuleViolationOut(
-            rule_id=row.id,
-            name=row.name,
-            basis=row.basis,
-            severity=row.severity,
+            rule_id=rule.id,
+            name=rule.name,
+            basis=rule.basis,
+            severity=rule.severity,
             first_seen_at=first_seen,
+            checked_now=now,
         )
-        for row, first_seen in services.object_violations(db, user, object_id)
+        for rule, first_seen, now in services.object_violations(db, user, row)
     ]
 
 

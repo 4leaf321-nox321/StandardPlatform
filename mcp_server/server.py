@@ -3474,7 +3474,12 @@ async def object_create(
     때 **같은 인자 · 같은 키로 다시** 부르면 새로 만들지 않고 처음 만든 객체를 돌려준다
     (24시간). 식별자가 없는 기록 타입은 이것 없이 다시 부르면 같은 기록이 둘 생긴다. 같은
     키로 다른 내용을 보내면 422(OBJECTS-0168), 처음 만든 것을 그 뒤에 지웠으면
-    409(OBJECTS-0169) — 둘 다 새 키로 다시 만든다."""
+    409(OBJECTS-0169) — 둘 다 새 키로 다시 만든다.
+
+    답의 **`rule_warnings`** 는 만든 객체가 맞지 않는 이 설치의 데이터 규칙이다(ADR 0120) —
+    **저장은 됐다**(막지 않는다). 사람에게 규칙 이름 · 근거를 알리고 고칠지 묻는다. 짐작으로
+    값을 지어 넣어 맞추지 않는다. `rule_warnings_note` 가 있으면 시간 안에 다 못 본 규칙이
+    있다는 말이다(밤 확인이 센다)."""
     extra = {"Idempotency-Key": idempotency_key} if idempotency_key else None
     return await _post(
         ctx,
@@ -3525,7 +3530,10 @@ async def object_update(
     `base_updated_at` 에는 **읽을 때 받은 `updated_at` 을 글자 그대로** 넣는다(`object_get`
     의 값 — 시각으로 바꿔 다시 쓰면 자릿수가 잘려 늘 거절된다). 그 사이 다른 사람이 고쳤으면
     아무것도 안 바꾸고 409(OBJECTS-0162)다 — 다시 읽고 무엇이 바뀌었는지 본 뒤 고친다. 안
-    주면 지금 값 위에 보낸 칸만 병합한다(다른 칸을 함께 고친 것은 둘 다 남는다)."""
+    주면 지금 값 위에 보낸 칸만 병합한다(다른 칸을 함께 고친 것은 둘 다 남는다).
+
+    답의 **`rule_warnings`** 는 고친 뒤 이 객체가 맞지 않는 데이터 규칙이다(ADR 0120) — 저장은
+    됐다. `object_create` 와 같이 사람에게 알리고 고칠지 묻는다."""
     body: dict[str, Any] = {
         name: value
         for name, value in (
@@ -3543,9 +3551,17 @@ async def object_update(
         # 바꿀 것이 있을 때만 싣는다 — 이것만으로는 고칠 것이 없다.
         body["base_updated_at"] = base_updated_at
     path = f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}"
-    got = await _patch(ctx, path, body) if body else None
+    patched = await _patch(ctx, path, body) if body else None
+    got = patched
     if aliases is not None:
         got = await _put(ctx, f"{path}/aliases", {"aliases": aliases})
+        # 별칭의 답에는 저장 때 경고가 없다 — 앞의 고치기가 받은 경고를 잃지 않게 옮겨 싣는다.
+        if isinstance(patched, dict) and isinstance(got, dict) and "rule_warnings" in patched:
+            got = {
+                **got,
+                "rule_warnings": patched["rule_warnings"],
+                "rule_warnings_note": patched.get("rule_warnings_note", ""),
+            }
     return got if got is not None else {"ok": True, "message": "바꿀 것이 없었습니다"}
 
 

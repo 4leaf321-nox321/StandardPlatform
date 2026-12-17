@@ -316,8 +316,8 @@ function ObjectProfile() {
       />
 
       {error && <ErrorNotice error={error} />}
-      {/* 지금 위반 중인 데이터 규칙(ADR 0120) — 없으면 아무것도 띄우지 않는다. */}
-      {!isSystem && <RuleViolations objectId={row.id} />}
+      {/* 지금 위반 중인 데이터 규칙(ADR 0120) — 저장하면 다시 확인한다(저장 때 경고). */}
+      {!isSystem && <RuleViolations objectId={row.id} version={row.updated_at} />}
 
       <div className="grid gap-6 xl:grid-cols-[minmax(0,1fr)_22rem] xl:items-start">
         <div className="min-w-0 space-y-6">

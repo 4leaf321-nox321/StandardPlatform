@@ -19,6 +19,7 @@ import { attachmentApi } from '@/modules/files/api'
 import { tooLargeMessage, useAttachmentLimit } from '@/modules/files/limit'
 import type { ObjectType, PropertyDef } from '@/modules/ontology/api'
 import { objectApi } from '@/modules/objects/api'
+import type { RuleWarning, SavedObject } from '@/modules/objects/api'
 import { PropertyFields } from '@/modules/objects/PropertyFields'
 import type { PickedFiles, PropertyValues } from '@/modules/objects/PropertyFields'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
@@ -35,6 +36,7 @@ import { Input } from '@/shared/components/ui/input'
 import { Label } from '@/shared/components/ui/label'
 import { Textarea } from '@/shared/components/ui/textarea'
 import { OwnerWorkspacePicker } from '@/modules/workspaces/OwnerWorkspacePicker'
+import { RuleWarningsNotice } from '@/modules/rules/RuleWarningsNotice'
 import { useAuth } from '@/shared/auth/AuthContext'
 import { defaultOwnerWorkspace, isSystemAdmin } from '@/shared/auth/roles'
 
@@ -44,7 +46,7 @@ interface Props {
   onClose: () => void
   /** 만든 객체 — 장표가 그 객체를 영역에 잇는다(ADR 0037). 목록은 다시 읽기만 한다. */
   onCreated: (created: { id: string; label: string }) => void
-  /** 만든 객체의 상세로 — 파일 업로드가 실패했을 때 「상세 열기」 가 쓴다. */
+  /** 만든 객체의 상세로 — 파일 업로드가 실패했거나 데이터 규칙에 맞지 않을 때 「상세 열기」 가 쓴다. */
   onOpen?: (id: string) => void
   /** 미리 채운 값 — 장표의 「새 기록」 이 주제 · 따라갈 기록을, 「기록으로 저장」 가 글을 넣는다. */
   initial?: { label?: string; values?: PropertyValues }
@@ -52,11 +54,16 @@ interface Props {
   title?: string
 }
 
-/** 객체는 만들었는데 파일 일부가 실패한 상태 — 창을 닫지 않고 알린다. */
+/**
+ * 객체는 만들었는데 알릴 것이 있는 상태 — 파일 일부가 실패했거나, 데이터 규칙에 맞지 않는다(저장 때
+ * 경고, ADR 0120). 창을 닫지 않고 알린다 — 닫으면 목록으로 돌아가 상세의 위반 띠를 못 본다.
+ */
 interface PartialFailure {
   id: string
   label: string
   failed: string[]
+  warnings: RuleWarning[]
+  note: string
 }
 
 export function ObjectCreateDialog({
@@ -112,7 +119,7 @@ export function ObjectCreateDialog({
       return
     }
     setSaving(true)
-    let created: { id: string; label: string }
+    let created: SavedObject
     try {
       created = await objectApi.create(type.slug, {
         key: type.key_policy === 'none' ? null : key || null,
@@ -146,11 +153,18 @@ export function ObjectCreateDialog({
     }
     setProgress(null)
     setSaving(false)
-    if (failed.length === 0) {
+    const warnings = created.rule_warnings ?? []
+    if (failed.length === 0 && warnings.length === 0) {
       onCreated({ id: created.id, label: created.label })
       return
     }
-    setPartial({ id: created.id, label: created.label, failed })
+    setPartial({
+      id: created.id,
+      label: created.label,
+      failed,
+      warnings,
+      note: created.rule_warnings_note ?? '',
+    })
   }
 
   if (partial) {
@@ -162,22 +176,30 @@ export function ObjectCreateDialog({
           <DialogHeader>
             <DialogTitle>{title ?? `${type.label} 생성`}</DialogTitle>
           </DialogHeader>
-          <Alert variant="destructive">
-            <AlertTitle>
-              「{partial.label}」 은(는) 만들었지만 파일 {partial.failed.length}개를 업로드하지
-              못했습니다
-            </AlertTitle>
-            <AlertDescription>
-              <ul className="mt-1 list-disc space-y-0.5 pl-4">
-                {partial.failed.map((one) => (
-                  <li key={one}>{one}</li>
-                ))}
-              </ul>
-              <p className="mt-2">
-                객체는 그대로 있습니다 — 상세 화면의 그 칸에서 다시 업로드하세요.
-              </p>
-            </AlertDescription>
-          </Alert>
+          {partial.failed.length > 0 && (
+            <Alert variant="destructive">
+              <AlertTitle>
+                「{partial.label}」 은(는) 만들었지만 파일 {partial.failed.length}개를 업로드하지
+                못했습니다
+              </AlertTitle>
+              <AlertDescription>
+                <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                  {partial.failed.map((one) => (
+                    <li key={one}>{one}</li>
+                  ))}
+                </ul>
+                <p className="mt-2">
+                  객체는 그대로 있습니다 — 상세 화면의 그 칸에서 다시 업로드하세요.
+                </p>
+              </AlertDescription>
+            </Alert>
+          )}
+          {partial.warnings.length > 0 && (
+            <>
+              <p className="text-sm">「{partial.label}」 을(를) 만들었습니다.</p>
+              <RuleWarningsNotice warnings={partial.warnings} note={partial.note} />
+            </>
+          )}
           <DialogFooter>
             <Button variant="outline" onClick={() => onCreated(partial)}>
               닫기

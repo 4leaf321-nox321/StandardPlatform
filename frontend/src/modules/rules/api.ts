@@ -110,7 +110,10 @@ export interface ObjectRuleViolation {
   name: string
   basis: string
   severity: RuleSeverity
+  /** 밤 확인이 처음 본 때 — 그 뒤 지금 값으로만 본 위반이면 비어 있다. */
   first_seen_at: string | null
+  /** 지금 값으로 봤나 — 아니면(시간 안에 못 봄) 지난 확인이 적은 것. 시험 자료에는 없을 수 있다. */
+  checked_now?: boolean
 }
 
 export interface DataRulePatch {

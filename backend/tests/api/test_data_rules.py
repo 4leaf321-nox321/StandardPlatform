@@ -511,3 +511,137 @@ def test_다_세지_못한_미리_보기도_저장_표시와_까닭을_준다(
     assert body["matching"] is None and body["total_objects"] is None
     assert body["confirm"]
     assert any("다 세지 못했습니다" in one for one in body["notes"])
+
+
+# --- 저장 때 경고(2단계) -------------------------------------------------------------------
+
+
+def _create(client: TestClient, who: Signed, slug: str, **body: Any) -> dict[str, Any]:
+    made = client.post(f"/api/objects/{slug}", json=body, headers=who.headers)
+    assert made.status_code == 201, made.text
+    return dict(made.json())
+
+
+def _patch_object(
+    client: TestClient, who: Signed, slug: str, object_id: str, **body: Any
+) -> dict[str, Any]:
+    done = client.patch(f"/api/objects/{slug}/{object_id}", json=body, headers=who.headers)
+    assert done.status_code == 200, done.text
+    return dict(done.json())
+
+
+def test_저장하면_그_객체가_맞지_않는_규칙을_바로_알리고_막지_않는다(
+    client: TestClient, admin: Signed, member: Signed, tidy: None
+) -> None:
+    slug = _parts(client, admin)
+    rule = _save(client, admin.headers, _rule_body(slug, None))
+
+    bolt = _create(client, admin, slug, label="볼트", properties={"stage": "양산"})
+    assert [one["name"] for one in bolt["rule_warnings"]] == ["양산인데 규격서 없음"]
+    warning = bolt["rule_warnings"][0]
+    assert warning["rule_id"] == rule["id"] and warning["severity"] == "warning"
+    assert warning["summary"] == "단계 = 양산 · 규격서 = ∅"
+    assert warning["basis"].startswith("품질 규정 4.2")
+    assert bolt["rule_warnings_note"] == ""
+    # 막지 않는다 — 저장은 됐다.
+    got = client.get(f"/api/objects/{slug}/{bolt['id']}", headers=admin.headers)
+    assert got.status_code == 200, got.text
+    nut = _create(
+        client, admin, slug, label="너트", properties={"stage": "양산", "spec_doc": "S-1"}
+    )
+    assert nut["rule_warnings"] == []
+
+    # 객체 상세의 위반도 지금 값이다 — 밤 확인 전에 서고, 처음 본 때는 아직 없다.
+    banner = client.get(f"{PATH}/objects/{bolt['id']}", headers=member.headers).json()
+    assert [(one["name"], one["checked_now"], one["first_seen_at"]) for one in banner] == [
+        ("양산인데 규격서 없음", True, None)
+    ]
+
+    # 고치면 답에 경고가 없고 상세의 위반도 바로 빠진다.
+    fixed = _patch_object(client, admin, slug, bolt["id"], properties={"spec_doc": "S-2"})
+    assert fixed["rule_warnings"] == []
+    assert client.get(f"{PATH}/objects/{bolt['id']}", headers=member.headers).json() == []
+    # 고쳐서 어기게 되면 그 답이 알린다.
+    broke = _patch_object(client, admin, slug, nut["id"], properties={"spec_doc": None})
+    assert [one["rule_id"] for one in broke["rule_warnings"]] == [rule["id"]]
+
+    # 다시 보낸 만들기(멱등 키)의 답도 지금 값으로 알린다.
+    again = {"label": "와셔", "properties": {"stage": "양산"}}
+    keyed = {**admin.headers, "Idempotency-Key": f"rule-{uuid.uuid4().hex[:8]}"}
+    first = client.post(f"/api/objects/{slug}", json=again, headers=keyed)
+    second = client.post(f"/api/objects/{slug}", json=again, headers=keyed)
+    assert second.headers.get("Idempotent-Replayed") == "true", second.text
+    assert first.json()["id"] == second.json()["id"]
+    assert [one["name"] for one in second.json()["rule_warnings"]] == ["양산인데 규격서 없음"]
+
+    # 꺼진 규칙은 알리지 않는다.
+    off = client.patch(
+        f"{PATH}/{rule['id']}", json={"is_active": False}, headers=admin.headers
+    )
+    assert off.status_code == 200, off.text
+    pin = _create(client, admin, slug, label="핀", properties={"stage": "양산"})
+    assert pin["rule_warnings"] == []
+    assert client.get(f"{PATH}/objects/{pin['id']}", headers=member.headers).json() == []
+
+
+def test_부서_규칙은_그_부서가_가진_객체를_저장할_때만_알린다(
+    client: TestClient, admin: Signed, manager: Signed, db: Session, tidy: None
+) -> None:
+    slug = _parts(client, admin)
+    _save(client, manager.headers, _rule_body(slug, manager))
+    elsewhere = Workspace(slug=f"team-{uuid.uuid4().hex[:8]}", name="다른팀")
+    db.add(elsewhere)
+    db.commit()
+
+    mine = _create(
+        client,
+        admin,
+        slug,
+        label="볼트",
+        properties={"stage": "양산"},
+        workspace_slug=manager.workspace,
+    )
+    assert [one["name"] for one in mine["rule_warnings"]] == ["양산인데 규격서 없음"]
+    theirs = _create(
+        client,
+        admin,
+        slug,
+        label="볼트",
+        properties={"stage": "양산"},
+        workspace_slug=elsewhere.slug,
+    )
+    assert theirs["rule_warnings"] == [], "남의 부서 객체는 그 부서 규칙이 보지 않는다"
+
+
+def test_시간_안에_못_본_규칙은_그_말을_싣고_상세는_지난_확인으로_갈음한다(
+    client: TestClient,
+    admin: Signed,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    tidy: None,
+) -> None:
+    slug = _parts(client, admin)
+    rule = _save(client, admin.headers, _rule_body(slug, None))
+    bolt = _create(client, admin, slug, label="볼트", properties={"stage": "양산"})
+    _checked(db, rule["id"])  # 기준선 — 밤 확인이 적은 위반
+
+    monkeypatch.setattr(services, "_capped", lambda db, seconds, run: None)
+    renamed = _patch_object(client, admin, slug, bolt["id"], label="볼트 M8")
+    assert renamed["rule_warnings"] == []
+    assert "데이터 규칙 1개는 0.5초 안에 보지 못했습니다" in renamed["rule_warnings_note"]
+
+    banner = client.get(f"{PATH}/objects/{bolt['id']}", headers=admin.headers).json()
+    assert [(one["name"], one["checked_now"]) for one in banner] == [
+        ("양산인데 규격서 없음", False)
+    ]
+    assert banner[0]["first_seen_at"]
+
+
+def test_좁힌_시간_상한은_끝나면_되돌린다(db: Session) -> None:
+    """저장 응답의 나머지 질의가 0.5초 상한을 물려받지 않게."""
+    before = db.scalar(text("SELECT current_setting('statement_timeout')"))
+    assert services._capped(db, 0.05, lambda: db.execute(text("SELECT pg_sleep(1)"))) is None
+    assert db.scalar(text("SELECT current_setting('statement_timeout')")) == before
+    assert services._capped(db, 2.0, lambda: db.scalar(text("SELECT 1"))) == 1
+    assert db.scalar(text("SELECT current_setting('statement_timeout')")) == before
+    db.rollback()

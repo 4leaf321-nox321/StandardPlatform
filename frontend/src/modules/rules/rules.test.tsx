@@ -244,6 +244,37 @@ describe('객체 상세의 위반 띠', () => {
     await waitFor(() => expect(ruleApi.ofObject).toHaveBeenCalledWith('o2'))
     expect(container).toBeEmptyDOMElement()
   })
+
+  it('저장하면(수정한 때가 바뀌면) 다시 묻고, 지난 확인으로 갈음한 것은 그렇게 밝힌다', async () => {
+    const { RuleViolations } = await import('@/modules/rules/RuleViolations')
+    ruleApi.ofObject.mockReset()
+    ruleApi.ofObject.mockResolvedValue([
+      {
+        rule_id: 'r1',
+        name: '양산인데 규격서 없음',
+        basis: '',
+        severity: 'warning',
+        first_seen_at: '2026-12-17T05:00:00Z',
+        checked_now: false,
+      },
+    ])
+    const { rerender } = render(
+      <MemoryRouter>
+        <RuleViolations objectId="o1" version="2026-12-18T01:00:00Z" />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText(/지난 확인 기준/)).toBeInTheDocument()
+    expect(ruleApi.ofObject).toHaveBeenCalledTimes(1)
+
+    ruleApi.ofObject.mockResolvedValue([])
+    rerender(
+      <MemoryRouter>
+        <RuleViolations objectId="o1" version="2026-12-18T01:05:00Z" />
+      </MemoryRouter>,
+    )
+    await waitFor(() => expect(ruleApi.ofObject).toHaveBeenCalledTimes(2))
+    await waitFor(() => expect(screen.queryByText('양산인데 규격서 없음')).not.toBeInTheDocument())
+  })
 })
 
 describe('정의 › 타입의 데이터 규칙', () => {

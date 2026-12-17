@@ -7,6 +7,24 @@ import { api, downloadFile } from '@/shared/api/client'
 import type { Page } from '@/shared/api/paging'
 import { conditionKey } from '@/modules/objects/urlConditions'
 
+/** 방금 저장한 객체가 맞지 않는 데이터 규칙 하나(ADR 0120 2단계) — 막지 않고 알린다. */
+export interface RuleWarning {
+  rule_id: string
+  name: string
+  basis: string
+  /** warning(경고) · info(주의). */
+  severity: string
+  /** 조건을 사람의 말로 — 「단계 = 양산 · 규격서 = ∅」. */
+  summary: string
+}
+
+/** 만들기 · 수정의 답 — 객체와 함께 저장 때 경고. */
+export interface SavedObject extends ObjectRow {
+  rule_warnings?: RuleWarning[]
+  /** 규칙을 시간(0.5초) 안에 다 보지 못했으면 그 말 — 못 본 규칙은 오늘 밤 확인이 센다. */
+  rule_warnings_note?: string
+}
+
 export interface ObjectRow {
   id: string
   type_slug: string
@@ -1623,9 +1641,9 @@ export const objectApi = {
     return api.get<ObjectProfile>(`/objects/${typeSlug}/${id}${text ? `?${text}` : ''}`)
   },
   create: (typeSlug: string, body: Record<string, unknown>) =>
-    api.post<ObjectRow>(`/objects/${typeSlug}`, body),
+    api.post<SavedObject>(`/objects/${typeSlug}`, body),
   update: (typeSlug: string, id: string, body: Record<string, unknown>) =>
-    api.patch<ObjectRow>(`/objects/${typeSlug}/${id}`, body),
+    api.patch<SavedObject>(`/objects/${typeSlug}/${id}`, body),
   /** 이 객체의 이력 — 최근 것이 앞. 볼 수 있는 사람이면 누구나. */
   history: (typeSlug: string, id: string) =>
     api.get<HistoryEntry[]>(`/objects/${typeSlug}/${id}/history`),

@@ -63,6 +63,28 @@ class ObjectOut(BaseModel):
     updated_at: datetime
 
 
+class ObjectRuleWarningOut(BaseModel):
+    """방금 저장한 객체가 맞지 않는 데이터 규칙 하나(ADR 0120 2단계) — 막지 않고 알린다."""
+
+    rule_id: uuid.UUID
+    name: str
+    basis: str
+    severity: str
+    """warning(경고) · info(주의)."""
+    summary: str
+    """조건을 사람의 말로 — 「단계 = 양산 · 규격서 = ∅」."""
+
+
+class ObjectSavedOut(ObjectOut):
+    """만들기 · 고치기의 답 — 객체와 함께 **저장 때 경고**(ADR 0120 2단계)."""
+
+    rule_warnings: list[ObjectRuleWarningOut] = Field(default_factory=list)
+    """이 객체가 지금 맞지 않는 그 타입의 켜진 데이터 규칙(그 사람의 눈) — 저장은 됐다.
+    사람에게 알리고 고칠지 묻는다. 다른 객체의 변경이 만드는 위반은 밤 확인이 센다."""
+    rule_warnings_note: str = ""
+    """규칙을 시간(0.5초) 안에 다 보지 못했으면 그 말 — 못 본 규칙은 오늘 밤 확인이 센다."""
+
+
 class ObjectCreateRequest(BaseModel):
     key: str | None = None
     label: str = Field(min_length=1, max_length=200)

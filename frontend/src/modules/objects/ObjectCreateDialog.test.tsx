@@ -123,9 +123,7 @@ describe('생성 화면의 파일 칸', () => {
 
   it('한 파일의 상한을 넘으면 만들기 전에 막는다', async () => {
     const { ObjectCreateDialog } = await import('@/modules/objects/ObjectCreateDialog')
-    render(
-      <ObjectCreateDialog type={TYPE} defs={[PHOTO]} onClose={vi.fn()} onCreated={vi.fn()} />,
-    )
+    render(<ObjectCreateDialog type={TYPE} defs={[PHOTO]} onClose={vi.fn()} onCreated={vi.fn()} />)
     await userEvent.type(screen.getByLabelText(/이름/), '볼트')
     const big = new File(['x'], '큰사진.png', { type: 'image/png' })
     Object.defineProperty(big, 'size', { value: 600 * 1024 * 1024 })
@@ -134,5 +132,57 @@ describe('생성 화면의 파일 칸', () => {
     // 상한은 서버에 묻는다 — 못 물으면 기본값(500MB).
     expect(await screen.findByText(/500MB 까지입니다 — 큰사진.png/)).toBeInTheDocument()
     expect(objectApi.create).not.toHaveBeenCalled()
+  })
+})
+
+describe('저장 때 경고(ADR 0120)', () => {
+  it('만든 객체가 데이터 규칙에 맞지 않으면 닫기 전에 규칙과 근거를 보이고 상세로 가는 길을 준다', async () => {
+    objectApi.create.mockResolvedValue({
+      id: 'o1',
+      label: '볼트',
+      rule_warnings: [
+        {
+          rule_id: 'r1',
+          name: '양산인데 규격서 없음',
+          basis: '품질 규정 4.2',
+          severity: 'warning',
+          summary: '단계 = 양산 · 규격서 = ∅',
+        },
+      ],
+      rule_warnings_note: '',
+    })
+    const { ObjectCreateDialog } = await import('@/modules/objects/ObjectCreateDialog')
+    const onCreated = vi.fn()
+    const onOpen = vi.fn()
+    render(
+      <ObjectCreateDialog
+        type={TYPE}
+        defs={[]}
+        onClose={vi.fn()}
+        onCreated={onCreated}
+        onOpen={onOpen}
+      />,
+    )
+    await userEvent.type(screen.getByLabelText(/이름/), '볼트')
+    await userEvent.click(screen.getByRole('button', { name: '생성' }))
+    expect(
+      await screen.findByText('데이터 규칙 1개에 맞지 않습니다 — 저장은 됐습니다'),
+    ).toBeInTheDocument()
+    expect(screen.getByText('양산인데 규격서 없음')).toBeInTheDocument()
+    expect(screen.getByText(/품질 규정 4.2/)).toBeInTheDocument()
+    expect(onCreated).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: '상세 열기' }))
+    expect(onCreated).toHaveBeenCalledWith(expect.objectContaining({ id: 'o1' }))
+    expect(onOpen).toHaveBeenCalledWith('o1')
+  })
+
+  it('경고가 없으면 바로 닫는다', async () => {
+    objectApi.create.mockResolvedValue({ id: 'o2', label: '너트', rule_warnings: [] })
+    const { ObjectCreateDialog } = await import('@/modules/objects/ObjectCreateDialog')
+    const onCreated = vi.fn()
+    render(<ObjectCreateDialog type={TYPE} defs={[]} onClose={vi.fn()} onCreated={onCreated} />)
+    await userEvent.type(screen.getByLabelText(/이름/), '너트')
+    await userEvent.click(screen.getByRole('button', { name: '생성' }))
+    await waitFor(() => expect(onCreated).toHaveBeenCalled())
   })
 })

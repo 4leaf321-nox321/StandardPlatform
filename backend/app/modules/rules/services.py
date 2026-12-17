@@ -34,11 +34,12 @@ import json
 import time
 import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
+from functools import partial
 from typing import Any
 from urllib.parse import urlencode
 
-from sqlalchemy import Select, delete, func, select, update
+from sqlalchemy import Select, delete, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
@@ -47,7 +48,7 @@ from app.modules.accounts.models import User
 from app.modules.objects import conditions, paths
 from app.modules.objects import scope as scopes
 from app.modules.objects.models import ObjectInstance
-from app.modules.objects.schemas import ConditionOut
+from app.modules.objects.schemas import ConditionOut, ObjectRuleWarningOut
 from app.modules.ontology.models import ObjectType
 from app.modules.rules.models import (
     DataRule,
@@ -86,6 +87,9 @@ DETAIL_OBJECTS = 200
 CONFIRM_SECONDS = 24 * 3600
 #: 추이로 싣는 최근 확인 수.
 TREND = 30
+#: 객체 하나에 그 타입의 규칙을 다 걸어 보는 시간 — 저장 때 경고 · 객체 상세의 위반(2단계).
+#: 저장 응답을 붙드는 일이라 짧게 두고, 넘긴 규칙은 밤 확인에 맡긴다.
+OBJECT_CHECK_SECONDS = 0.5
 
 SIGNS = {
     "eq": "=",
@@ -770,28 +774,150 @@ def objects_of(
     ]
 
 
-def object_violations(
-    db: Session, user: User, object_id: uuid.UUID
-) -> list[tuple[DataRule, Any]]:
-    """객체 하나가 지금 위반 중인 켜진 규칙 — 그 사람의 눈으로(부르는 쪽이 객체를 볼 수 있는지
-    먼저 본다)."""
-    found = db.execute(
-        select(DataRule, DataRuleHit.first_seen_at)
-        .join(DataRuleHit, DataRuleHit.rule_id == DataRule.id)
-        .where(DataRuleHit.object_id == object_id, DataRule.is_active.is_(True))
+@dataclass
+class ObjectCheck:
+    """객체 하나에 그 타입의 켜진 규칙을 지금 값으로 걸어 본 것(2단계)."""
+
+    violated: list[DataRule] = field(default_factory=list)
+    unchecked: list[DataRule] = field(default_factory=list)
+    """시간(`OBJECT_CHECK_SECONDS`) 안에 못 본 규칙 — 밤 확인이 센다."""
+
+
+def object_rules(db: Session, user: User, row: ObjectInstance) -> list[DataRule]:
+    """그 객체에 걸리는 켜진 규칙 — 그 타입의 전사 규칙과 그 객체를 가진 부서의 규칙(보관된
+    부서 빼고), 그 사람이 규칙을 볼 수 있는 것만. 경고 규칙이 먼저."""
+    archived = select(Workspace.id).where(Workspace.is_active.is_(False))
+    mine: Any = DataRule.workspace_id.is_(None)
+    if row.owner_workspace_id is not None:
+        mine = mine | (
+            (DataRule.workspace_id == row.owner_workspace_id)
+            & DataRule.workspace_id.not_in(archived)
+        )
+    found = db.scalars(
+        select(DataRule)
+        .where(DataRule.type_id == row.type_id, DataRule.is_active.is_(True), mine)
         .order_by(DataRule.severity.desc(), DataRule.name)
-    ).all()
-    out: list[tuple[DataRule, Any]] = []
-    for row, first_seen in found:
-        if not listable(db, user, row):
+    )
+    return [one for one in found if listable(db, user, one)]
+
+
+def object_check(
+    db: Session, user: User, row: ObjectInstance, *, seconds: float = OBJECT_CHECK_SECONDS
+) -> ObjectCheck:
+    """객체 하나에 그 타입의 켜진 규칙을 **지금 값으로** 걸어 본다 — id 로 좁힌 질의라 규칙
+    하나가 보통 몇 ms 다. 모두 합쳐 `seconds` 를 넘으면 남은 규칙은 `unchecked` 로 둔다.
+
+    눈은 목록 · 상세와 같다 — `sees_everything` 이면 밤 확인과 같은 눈(누구의 눈도 아님),
+    아니면 그 사람의 눈. 그 사람이 못 보는 칸을 쓰는 규칙 · 깨진 규칙은 그 사람에게 없다."""
+    out = ObjectCheck()
+    rules = object_rules(db, user, row)
+    rule_type = db.get(ObjectType, row.type_id) if rules else None
+    if rule_type is None:
+        return out
+    viewer = None if sees_everything(user) else user
+    deadline = time.monotonic() + seconds
+    for one in rules:
+        left = deadline - time.monotonic()
+        if left <= 0.01:
+            out.unchecked.append(one)
             continue
-        rule_type = db.get(ObjectType, row.type_id)
-        if rule_type is None:
+        try:
+            stmt = statement(
+                db, rule_type, one.workspace_id, conds_of(one.conditions), viewer=viewer
+            )
+        except AppError:
             continue
-        seen = recheck(db, user, row, rule_type, [object_id])
-        if seen:
-            out.append((row, first_seen))
+        probe = select(stmt.where(ObjectInstance.id == row.id).exists())
+        found = _capped(db, left, partial(_exists, db, probe))
+        if found is None:
+            out.unchecked.append(one)
+        elif found:
+            out.violated.append(one)
     return out
+
+
+def _exists(db: Session, probe: Select[Any]) -> bool:
+    return bool(db.scalar(probe))
+
+
+def _capped[T](db: Session, seconds: float, run: Callable[[], T]) -> T | None:
+    """`seconds` 안에 끝나면 그 값, 끊기면 None — 세이브포인트 안에서 시간 상한을 좁혔다가
+    되돌린다(트랜잭션의 나머지 질의는 원래 상한)."""
+    before = db.scalar(text("SELECT current_setting('statement_timeout')"))
+    try:
+        with db.begin_nested():
+            db.execute(
+                text("SELECT set_config('statement_timeout', :limit, true)"),
+                {"limit": f"{max(10, int(seconds * 1000))}ms"},
+            )
+            return run()
+    except DBAPIError as caught:
+        if querycap.cancelled(caught):
+            return None
+        raise
+    finally:
+        db.execute(
+            text("SELECT set_config('statement_timeout', :limit, true)"), {"limit": before}
+        )
+
+
+def object_violations(
+    db: Session, user: User, row: ObjectInstance
+) -> list[tuple[DataRule, Any, bool]]:
+    """객체 하나가 위반 중인 켜진 규칙 — (규칙, 처음 본 때, 지금 값으로 봤나). 부르는 쪽이
+    객체를 볼 수 있는지 먼저 본다.
+
+    **지금 값으로 본다**(`object_check`) — 고친 객체는 저장하자마자 빠지고, 이어진 부품이
+    단종돼 생긴 위반도 바로 선다. 시간 안에 못 본 규칙만 밤 확인이 적은 것(`DataRuleHit`)으로
+    갈음한다 — 그 사람의 눈으로 다시 셀 수 없으니(같은 질의다) `sees_everything` 에게만."""
+    checked = object_check(db, user, row)
+    first_seen = {
+        rule_id: at
+        for rule_id, at in db.execute(
+            select(DataRuleHit.rule_id, DataRuleHit.first_seen_at).where(
+                DataRuleHit.object_id == row.id
+            )
+        )
+    }
+    out: list[tuple[DataRule, Any, bool]] = [
+        (one, first_seen.get(one.id), True) for one in checked.violated
+    ]
+    if checked.unchecked and sees_everything(user):
+        out.extend(
+            (one, first_seen[one.id], False)
+            for one in checked.unchecked
+            if one.id in first_seen
+        )
+    out.sort(key=lambda item: (item[0].severity != "warning", item[0].name))
+    return out
+
+
+def save_warnings(
+    db: Session, user: User, row: ObjectInstance
+) -> tuple[list[ObjectRuleWarningOut], str]:
+    """저장 때 경고(2단계) — 방금 저장한 객체가 맞지 않는 규칙과, 시간 안에 다 못 봤으면 그 말.
+    **막지 않는다** — 저장은 이미 끝났다."""
+    checked = object_check(db, user, row)
+    if not checked.violated and not checked.unchecked:
+        return [], ""
+    rule_type = db.get(ObjectType, row.type_id)
+    warnings = [
+        ObjectRuleWarningOut(
+            rule_id=one.id,
+            name=one.name,
+            basis=one.basis,
+            severity=one.severity,
+            summary=summary(db, rule_type, one.conditions) if rule_type else "",
+        )
+        for one in checked.violated
+    ]
+    note = ""
+    if checked.unchecked:
+        note = (
+            f"데이터 규칙 {len(checked.unchecked)}개는 "
+            f"{OBJECT_CHECK_SECONDS}초 안에 보지 못했습니다 — 오늘 밤 확인이 셉니다."
+        )
+    return warnings, note
 
 
 # ── 홈 「남은 일」 · 부서 ───────────────────────────────────────────────────────────────

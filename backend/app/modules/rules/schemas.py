@@ -144,7 +144,10 @@ class ObjectRuleViolationOut(BaseModel):
     name: str
     basis: str
     severity: str
-    first_seen_at: datetime
+    first_seen_at: datetime | None
+    """밤 확인이 처음 본 때 — 그 뒤에 선 위반(지금 값으로만 본 것)이면 비어 있다."""
+    checked_now: bool = True
+    """지금 값으로 걸어 봤나. 아니면(시간 안에 못 봄) 지난 확인이 적은 것이다."""
 
 
 class DataRuleListOut(BaseModel):

@@ -15404,6 +15404,7 @@
           "objects"
         ],
         "summary": "Create Object",
+        "description": "객체 하나를 만든다. 답의 `rule_warnings` 는 이 객체가 맞지 않는 그 타입의 데이터\n규칙이다(ADR 0120 — 막지 않는다, 저장은 됐다).",
         "operationId": "create_object_api_objects__type_slug__post",
         "parameters": [
           {
@@ -15450,7 +15451,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ObjectOut"
+                  "$ref": "#/components/schemas/ObjectSavedOut"
                 }
               }
             }
@@ -15877,7 +15878,7 @@
           "objects"
         ],
         "summary": "Update Object",
-        "description": "보낸 칸만 고친다(`properties` 는 보낸 키만 지금 값에 병합). `base_updated_at`(마지막으로\n읽은 `updated_at`)을 주면 그 뒤에 누가 저장했을 때 덮지 않고 409(OBJECTS-0162) — 다시 읽고\n고친다.",
+        "description": "보낸 칸만 고친다(`properties` 는 보낸 키만 지금 값에 병합). `base_updated_at`(마지막으로\n읽은 `updated_at`)을 주면 그 뒤에 누가 저장했을 때 덮지 않고 409(OBJECTS-0162) — 다시 읽고\n고친다. 답의 `rule_warnings` 는 고친 뒤 이 객체가 맞지 않는 데이터 규칙이다(ADR 0120 — 막지\n않는다).",
         "operationId": "update_object_api_objects__type_slug___object_id__patch",
         "parameters": [
           {
@@ -15916,7 +15917,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ObjectOut"
+                  "$ref": "#/components/schemas/ObjectSavedOut"
                 }
               }
             }
@@ -28077,7 +28078,7 @@
           "data-rules"
         ],
         "summary": "Object Violations",
-        "description": "이 객체가 지금 위반 중인 규칙 — 객체를 볼 수 있어야 하고, 그 사람의 눈으로 다시 센다.",
+        "description": "이 객체가 위반 중인 규칙 — 객체를 볼 수 있어야 하고, **지금 값으로** 그 사람의 눈으로\n걸어 본다(합쳐 0.5초 — 시간 안에 못 본 규칙은 지난 확인이 적은 것, `checked_now=false`).",
         "operationId": "object_violations_api_data_rules_objects__object_id__get",
         "parameters": [
           {
@@ -55309,9 +55310,21 @@
             "title": "Severity"
           },
           "first_seen_at": {
-            "type": "string",
-            "format": "date-time",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "First Seen At"
+          },
+          "checked_now": {
+            "type": "boolean",
+            "title": "Checked Now",
+            "default": true
           }
         },
         "type": "object",
@@ -55323,6 +55336,220 @@
           "first_seen_at"
         ],
         "title": "ObjectRuleViolationOut"
+      },
+      "ObjectRuleWarningOut": {
+        "properties": {
+          "rule_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Rule Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "basis": {
+            "type": "string",
+            "title": "Basis"
+          },
+          "severity": {
+            "type": "string",
+            "title": "Severity"
+          },
+          "summary": {
+            "type": "string",
+            "title": "Summary"
+          }
+        },
+        "type": "object",
+        "required": [
+          "rule_id",
+          "name",
+          "basis",
+          "severity",
+          "summary"
+        ],
+        "title": "ObjectRuleWarningOut",
+        "description": "방금 저장한 객체가 맞지 않는 데이터 규칙 하나(ADR 0120 2단계) — 막지 않고 알린다."
+      },
+      "ObjectSavedOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "type_slug": {
+            "type": "string",
+            "title": "Type Slug"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "display_label": {
+            "type": "string",
+            "title": "Display Label",
+            "default": ""
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "properties": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Properties"
+          },
+          "hidden_properties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Hidden Properties"
+          },
+          "ref_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Ref Labels"
+          },
+          "ref_display_labels": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Ref Display Labels"
+          },
+          "aliases": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Aliases"
+          },
+          "external_ids": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "External Ids"
+          },
+          "external_seen_at": {
+            "additionalProperties": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": "object",
+            "title": "External Seen At"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "owner_workspace_slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Workspace Slug"
+          },
+          "owner_workspace_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Workspace Name"
+          },
+          "valid_from_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid From Year"
+          },
+          "valid_to_year": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Valid To Year"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          },
+          "rule_warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectRuleWarningOut"
+            },
+            "type": "array",
+            "title": "Rule Warnings"
+          },
+          "rule_warnings_note": {
+            "type": "string",
+            "title": "Rule Warnings Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type_slug",
+          "key",
+          "label",
+          "description",
+          "properties",
+          "status",
+          "owner_workspace_slug",
+          "valid_from_year",
+          "valid_to_year",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ObjectSavedOut",
+        "description": "만들기 · 고치기의 답 — 객체와 함께 **저장 때 경고**(ADR 0120 2단계)."
       },
       "ObjectTombstoneIn": {
         "properties": {

@@ -168,6 +168,7 @@ from app.modules.objects.schemas import (
     ObjectPageOut,
     ObjectPatchRequest,
     ObjectProfileOut,
+    ObjectSavedOut,
     PartOut,
     PointOut,
     PointsOut,
@@ -3613,7 +3614,7 @@ def object_profile(
     )
 
 
-@router.post("/{type_slug}", response_model=ObjectOut, status_code=201)
+@router.post("/{type_slug}", response_model=ObjectSavedOut, status_code=201)
 def create_object(
     type_slug: str,
     payload: ObjectCreateRequest,
@@ -3629,7 +3630,9 @@ def create_object(
             " 객체를 돌려준다(응답 머리 `Idempotent-Replayed: true`). 24시간 남는다."
         ),
     ),
-) -> ObjectOut:
+) -> ObjectSavedOut:
+    """객체 하나를 만든다. 답의 `rule_warnings` 는 이 객체가 맞지 않는 그 타입의 데이터
+    규칙이다(ADR 0120 — 막지 않는다, 저장은 됐다)."""
     object_type = _type(db, type_slug)
     if not object_type.is_active:
         raise Forbidden(code("OBJECTS", 13), f"{object_type.label}은 비활성 타입입니다.")
@@ -3701,28 +3704,50 @@ def create_object(
         idempotency.remember(db, user.id, scope, replay_key, request_digest, row.id)
     db.commit()
     db.refresh(row)
-    return _out(
+    return _saved(
+        db,
+        user,
         row,
-        object_type.slug,
-        _workspace_slugs(db),
-        shown=display.labels(db, user, [row]),
-        viewer=user,
+        _out(
+            row,
+            object_type.slug,
+            _workspace_slugs(db),
+            shown=display.labels(db, user, [row]),
+            viewer=user,
+        ),
     )
 
 
-def _replayed(db: Session, user: User, row: ObjectInstance, response: Response) -> ObjectOut:
+def _saved(db: Session, user: User, row: ObjectInstance, out: ObjectOut) -> ObjectSavedOut:
+    """저장한 객체의 답에 **저장 때 경고**(ADR 0120 2단계)를 붙인다 — 객체 하나에 그 타입의
+    켜진 데이터 규칙을 지금 값으로 걸어 본다(합쳐 0.5초 상한, 넘긴 규칙은 밤 확인이 센다).
+    저장은 이미 커밋했고 막지 않는다. 일괄 · 동기화 · 묶음 · 키트는 이 길을 타지 않는다."""
+    from app.modules.rules import services as rule_services
+
+    warnings, note = rule_services.save_warnings(db, user, row)
+    return ObjectSavedOut(**dict(out), rule_warnings=warnings, rule_warnings_note=note)
+
+
+def _replayed(
+    db: Session, user: User, row: ObjectInstance, response: Response
+) -> ObjectSavedOut:
     """같은 키로 다시 보낸 만들기의 답 — 처음 만든 객체의 **지금** 모습(ADR 0107). 그사이 옮겨
     졌으면 지금의 타입으로. 볼 수 있나 · 지웠나는 `idempotency.claim` 이 이미 봤다."""
     here = db.get(ObjectType, row.type_id)
     assert here is not None
     db.commit()  # 키 잠금을 푼다 — 읽기만 했다.
     response.headers[idempotency.REPLAYED_HEADER] = "true"
-    return _out(
+    return _saved(
+        db,
+        user,
         row,
-        here.slug,
-        _workspace_slugs(db),
-        shown=display.labels(db, user, [row]),
-        viewer=user,
+        _out(
+            row,
+            here.slug,
+            _workspace_slugs(db),
+            shown=display.labels(db, user, [row]),
+            viewer=user,
+        ),
     )
 
 
@@ -3761,17 +3786,18 @@ def _hold_patch_values(
     )
 
 
-@router.patch("/{type_slug}/{object_id}", response_model=ObjectOut)
+@router.patch("/{type_slug}/{object_id}", response_model=ObjectSavedOut)
 def update_object(
     type_slug: str,
     object_id: uuid.UUID,
     payload: ObjectPatchRequest,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> ObjectOut:
+) -> ObjectSavedOut:
     """보낸 칸만 고친다(`properties` 는 보낸 키만 지금 값에 병합). `base_updated_at`(마지막으로
     읽은 `updated_at`)을 주면 그 뒤에 누가 저장했을 때 덮지 않고 409(OBJECTS-0162) — 다시 읽고
-    고친다."""
+    고친다. 답의 `rule_warnings` 는 고친 뒤 이 객체가 맞지 않는 데이터 규칙이다(ADR 0120 — 막지
+    않는다)."""
     object_type = _type(db, type_slug)
     # 식별자 · 유일 값을 바꾸면 **줄을 잠그기 전에** 그 값을 잠근다(`keylock` 의 차례).
     _hold_patch_values(db, user, object_type, object_id, payload)
@@ -3840,12 +3866,17 @@ def update_object(
     )
     db.commit()
     db.refresh(row)
-    return _out(
+    return _saved(
+        db,
+        user,
         row,
-        object_type.slug,
-        _workspace_slugs(db),
-        shown=display.labels(db, user, [row]),
-        viewer=user,
+        _out(
+            row,
+            object_type.slug,
+            _workspace_slugs(db),
+            shown=display.labels(db, user, [row]),
+            viewer=user,
+        ),
     )
 
 

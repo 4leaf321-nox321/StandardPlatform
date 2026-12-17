@@ -2587,6 +2587,30 @@ def test_데이터_규칙을_읽고_지운다() -> None:
     assert done["applied"] is True
 
 
+def test_고치기의_저장_때_경고는_별칭을_함께_바꿔도_남는다() -> None:
+    """ADR 0120 2단계 — 별칭의 답(`PUT …/aliases`)에는 경고가 없다. 앞의 고치기가 받은 경고를
+    잃으면 AI 는 「맞게 저장됐다」 고 사람에게 말한다."""
+    ctx = _ctx("Bearer t")
+    warned = [
+        {"rule_id": "r1", "name": "양산인데 규격서 없음", "basis": "", "severity": "warning"}
+    ]
+    _route(
+        {
+            ("PATCH", "/api/objects/part/o1"): {"id": "o1", "rule_warnings": warned},
+            ("PUT", "/api/objects/part/o1/aliases"): {"id": "o1", "aliases": ["볼트"]},
+        }
+    )
+    got = asyncio.run(
+        server.object_update(ctx, "part", "o1", properties={"stage": "양산"}, aliases=["볼트"])
+    )
+    assert got["aliases"] == ["볼트"] and got["rule_warnings"] == warned
+    assert got["rule_warnings_note"] == ""
+    only_aliases = asyncio.run(server.object_update(ctx, "part", "o1", aliases=["볼트"]))
+    assert "rule_warnings" not in only_aliases
+    doc = server.object_create.__doc__ or ""
+    assert "rule_warnings" in doc and "저장은 됐다" in doc and "짐작으로" in doc
+
+
 def test_장표와_틀은_id_로_지운다() -> None:
     ctx = _ctx("Bearer t")
     seen = _route(
