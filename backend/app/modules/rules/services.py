@@ -31,6 +31,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+import logging
 import time
 import uuid
 from collections.abc import Callable, Sequence
@@ -76,6 +77,8 @@ from app.shared.permissions import (
     sees_everything,
     visible_owner_clause,
 )
+
+log = logging.getLogger(__name__)
 
 #: 규칙마다 적어 두는 위반 객체 — 「새로 선 것」 을 가리고, 보는 사람의 눈으로 다시 셀 때 이
 #: 안에서만 센다. 넘으면 수는 「그 이상」 이고 「목록에서 보기」 가 나머지를 맡는다.
@@ -781,6 +784,8 @@ class ObjectCheck:
     violated: list[DataRule] = field(default_factory=list)
     unchecked: list[DataRule] = field(default_factory=list)
     """시간(`OBJECT_CHECK_SECONDS`) 안에 못 본 규칙 — 밤 확인이 센다."""
+    failed: list[DataRule] = field(default_factory=list)
+    """걸어 보다 오류가 난 규칙(서버 로그) — 밤 확인이 다시 센다."""
 
 
 def object_rules(db: Session, user: User, row: ObjectInstance) -> list[DataRule]:
@@ -828,7 +833,12 @@ def object_check(
         except AppError:
             continue
         probe = select(stmt.where(ObjectInstance.id == row.id).exists())
-        found = _capped(db, left, partial(_exists, db, probe))
+        try:
+            found = _capped(db, left, partial(_exists, db, probe))
+        except Exception:  # 규칙 하나의 실패가 나머지 · 저장의 답을 막지 않는다(밤 확인처럼)
+            log.exception("데이터 규칙을 객체 하나에 걸어 보지 못했습니다: %s", one.id)
+            out.failed.append(one)
+            continue
         if found is None:
             out.unchecked.append(one)
         elif found:
@@ -882,10 +892,10 @@ def object_violations(
     out: list[tuple[DataRule, Any, bool]] = [
         (one, first_seen.get(one.id), True) for one in checked.violated
     ]
-    if checked.unchecked and sees_everything(user):
+    if (checked.unchecked or checked.failed) and sees_everything(user):
         out.extend(
             (one, first_seen[one.id], False)
-            for one in checked.unchecked
+            for one in [*checked.unchecked, *checked.failed]
             if one.id in first_seen
         )
     out.sort(key=lambda item: (item[0].severity != "warning", item[0].name))
@@ -895,10 +905,23 @@ def object_violations(
 def save_warnings(
     db: Session, user: User, row: ObjectInstance
 ) -> tuple[list[ObjectRuleWarningOut], str]:
-    """저장 때 경고(2단계) — 방금 저장한 객체가 맞지 않는 규칙과, 시간 안에 다 못 봤으면 그 말.
-    **막지 않는다** — 저장은 이미 끝났다."""
+    """저장 때 경고(2단계) — 방금 저장한 객체가 맞지 않는 규칙과, 다 못 봤으면 그 말.
+    **막지 않는다** — 저장은 이미 커밋했다. 그래서 여기서 무엇이 실패해도 저장의 답을
+    오류로 만들지 않는다(그러면 저장된 것을 다시 보내 같은 객체가 둘이 된다) — 경고 없이
+    그 말만 싣는다."""
+    try:
+        return _save_warnings(db, user, row)
+    except Exception:
+        log.exception("저장 때 경고를 만들지 못했습니다: %s", row.id)
+        db.rollback()  # 커밋한 뒤의 읽기뿐이다 — 실패한 트랜잭션을 끝낸다
+        return [], "데이터 규칙을 확인하지 못했습니다(서버 로그) — 오늘 밤 확인이 셉니다."
+
+
+def _save_warnings(
+    db: Session, user: User, row: ObjectInstance
+) -> tuple[list[ObjectRuleWarningOut], str]:
     checked = object_check(db, user, row)
-    if not checked.violated and not checked.unchecked:
+    if not checked.violated and not checked.unchecked and not checked.failed:
         return [], ""
     rule_type = db.get(ObjectType, row.type_id)
     warnings = [
@@ -911,13 +934,18 @@ def save_warnings(
         )
         for one in checked.violated
     ]
-    note = ""
+    notes = []
     if checked.unchecked:
-        note = (
+        notes.append(
             f"데이터 규칙 {len(checked.unchecked)}개는 "
             f"{OBJECT_CHECK_SECONDS}초 안에 보지 못했습니다 — 오늘 밤 확인이 셉니다."
         )
-    return warnings, note
+    if checked.failed:
+        notes.append(
+            f"데이터 규칙 {len(checked.failed)}개는 확인하다 오류가 났습니다(서버 로그) — "
+            "오늘 밤 확인이 다시 셉니다."
+        )
+    return warnings, " ".join(notes)
 
 
 # ── 홈 「남은 일」 · 부서 ───────────────────────────────────────────────────────────────

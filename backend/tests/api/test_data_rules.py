@@ -645,3 +645,41 @@ def test_좁힌_시간_상한은_끝나면_되돌린다(db: Session) -> None:
     assert services._capped(db, 2.0, lambda: db.scalar(text("SELECT 1"))) == 1
     assert db.scalar(text("SELECT current_setting('statement_timeout')")) == before
     db.rollback()
+
+
+def test_규칙을_걸어_보다_오류가_나도_저장의_답은_오류가_아니다(
+    client: TestClient,
+    admin: Signed,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+    tidy: None,
+) -> None:
+    """저장은 경고보다 먼저 커밋한다 — 경고를 만들다 실패했다고 500 을 주면, 저장된 것을 다시
+    보내 같은 객체가 둘이 된다. 규칙 하나의 오류는 그 규칙만, 전체의 오류는 경고만 빠진다."""
+    slug = _parts(client, admin)
+    rule = _save(client, admin.headers, _rule_body(slug, None))
+    bolt = _create(client, admin, slug, label="볼트", properties={"stage": "양산"})
+    _checked(db, rule["id"])  # 기준선 — 밤 확인이 적은 위반
+
+    def boom(*_: Any) -> bool:
+        raise RuntimeError("규칙 질의가 깨졌다")
+
+    monkeypatch.setattr(services, "_exists", boom)
+    renamed = _patch_object(client, admin, slug, bolt["id"], label="볼트 M8")
+    assert renamed["label"] == "볼트 M8"
+    assert renamed["rule_warnings"] == []
+    assert "데이터 규칙 1개는 확인하다 오류가 났습니다" in renamed["rule_warnings_note"]
+    banner = client.get(f"{PATH}/objects/{bolt['id']}", headers=admin.headers).json()
+    assert [(one["name"], one["checked_now"]) for one in banner] == [
+        ("양산인데 규격서 없음", False)
+    ]
+
+    def broken(*_: Any) -> Any:
+        raise RuntimeError("규칙을 못 읽었다")
+
+    monkeypatch.setattr(services, "object_check", broken)
+    nut = _create(client, admin, slug, label="너트", properties={"stage": "양산"})
+    assert nut["rule_warnings"] == []
+    assert nut["rule_warnings_note"].startswith("데이터 규칙을 확인하지 못했습니다")
+    found = client.get(f"/api/objects/{slug}/{nut['id']}", headers=admin.headers)
+    assert found.status_code == 200
