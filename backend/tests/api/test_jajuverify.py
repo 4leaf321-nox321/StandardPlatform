@@ -53,9 +53,11 @@ JV = "/api/ext/jajuverify"
 def _on(client: TestClient, admin: Signed, db: Session) -> Iterator[None]:
     """확장을 켜고 시작한다 — CI 에는 `.env` 가 없어 기본값이 「꺼짐」 이다. 끝나면 켜짐을
     지운다(전역 상태라 다음 시험이 물려받으면 엉뚱한 곳에서 실패한다)."""
-    client.patch(
+    turned = client.patch(
         "/api/server/extensions/jajuverify", json={"enabled": True}, headers=admin.headers
     )
+    # 못 켜면 여기서 말한다 — 그냥 지나가면 시험마다 「없는 엔드포인트」 404 로만 보인다.
+    assert turned.status_code == 200, turned.text
     yield
     db.execute(delete(ExtensionState))
     db.commit()

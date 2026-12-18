@@ -181,7 +181,12 @@ def test_여럿_켜면_다_붙는다(admin: Signed, monkeypatch: pytest.MonkeyPa
         sys.modules[f"app.extensions.{name}"] = module
 
     from app import extensions as loader
+    from app.modules.server import services as server_services
 
+    # 기동(`create_app`)이 넣는 「이 번들의 확장」 은 전역이다 — 가짜 목록을 남기면 같은
+    # 작업자에서 뒤에 도는 시험이 진짜 확장(jajuverify)을 「이 설치에 없는 확장」 으로
+    # 거절당한다.
+    real = loader.available()
     monkeypatch.setattr(loader, "available", lambda: ("alpha", "beta", "sample"))
     try:
         with TestClient(_app_with(monkeypatch, "alpha,beta,sample")) as web:
@@ -199,6 +204,7 @@ def test_여럿_켜면_다_붙는다(admin: Signed, monkeypatch: pytest.MonkeyPa
     finally:
         for name in ("alpha", "beta"):
             sys.modules.pop(f"app.extensions.{name}", None)
+        server_services.register_available(real)
         get_settings.cache_clear()
 
 
