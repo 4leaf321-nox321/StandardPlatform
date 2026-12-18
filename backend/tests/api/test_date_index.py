@@ -202,11 +202,21 @@ def test_날짜_칸_식_통계가_한쪽만_막힌_날짜_조건의_어림을_�
     assert timeindex.existing_stats(db).get(name) is None
 
 
-def test_식_통계는_두기만_하고_비어_있으면_다시_모은다(db: Session) -> None:
-    """모으다 실패한 통계(두기만 함)는 다음 차례에 다시 모은다 — 새로 둔 것이 없어도."""
+def test_식_통계는_두기만_하고_비어_있으면_다시_모은다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """모으다 실패한 통계(두기만 함)는 다음 차례에 다시 모은다 — 새로 둔 것이 없어도.
+
+    `ANALYZE` 는 행이 없는 표에서 식 통계를 채우지 않는다 — 앞서 돈 시험이 남긴 행에 기대면
+    작업자 배분에 따라 떨어진다(혼자 돌리면 늘 떨어졌다). 그래서 행 하나를 스스로 둔다."""
     from app.database import engine
 
     key = f"day{uuid.uuid4().hex[:8]}"
+    kind = _make_type(client, admin, label="통계 시험")
+    type_id = db.scalar(select(ObjectType.id).where(ObjectType.slug == kind))
+    assert type_id is not None
+    db.add(ObjectInstance(type_id=type_id, label="건", properties={key: "2026-12-01"}))
+    db.commit()
     name = timeindex.stats_name_of(key)
     db.rollback()
     with engine.connect().execution_options(isolation_level="AUTOCOMMIT") as connection:
