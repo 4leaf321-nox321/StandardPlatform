@@ -32,6 +32,7 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
+from app.modules.actions.models import ObjectAction
 from app.modules.flows import judge
 from app.modules.flows.judge import Flow, Step, Verdict
 from app.modules.flows.models import (
@@ -170,6 +171,9 @@ class Checked:
     verdicts: list[Verdict] = field(default_factory=list)
     override: str | None = None
     """막기를 넘은 관리자 사유."""
+    action_names: dict[str, str] = field(default_factory=dict)
+    """행동 키 → 이름(2단계) — 말이 키 대신 이름을 쓴다. 행동 걸음이 있는 흐름일 때만
+    읽는다."""
 
     @property
     def off(self) -> list[Verdict]:
@@ -212,7 +216,13 @@ def check(
     if not found:
         return Checked()
     verdicts = judge.changes(found, before, after, creating=creating, action=action)
-    out = Checked(flows=found, verdicts=verdicts)
+    if action_names is not None:
+        names = dict(action_names)
+    elif any(step.action for flow in found for step in flow.steps):
+        names = action_labels(db, object_type.id)
+    else:
+        names = {}
+    out = Checked(flows=found, verdicts=verdicts, action_names=names)
     blocking = [one for one in verdicts if not one.on_flow and one.flow.mode == "block"]
     if not blocking:
         return out
@@ -221,7 +231,7 @@ def check(
     if reason and allowed:
         out.override = reason
         return out
-    lines = [judge.message(one, actions=action_names) for one in blocking]
+    lines = [judge.message(one, actions=names) for one in blocking]
     tail = ""
     if action is None:
         tail = (
@@ -232,7 +242,7 @@ def check(
         " ".join(lines) + tail,
         status=409,
         can_override=allowed,
-        changes=[warning_of(one, actions=action_names) for one in blocking],
+        changes=[warning_of(one, actions=names) for one in blocking],
     )
 
 
@@ -254,7 +264,8 @@ def warnings(
     checked: Checked, *, actions: Mapping[str, str] | None = None
 ) -> list[dict[str, Any]]:
     """답에 실을 흐름 밖 변경 — 경고만에서 받은 것과 관리자 사유로 넘은 것."""
-    return [warning_of(one, actions=actions) for one in checked.off]
+    names = actions if actions is not None else checked.action_names
+    return [warning_of(one, actions=names) for one in checked.off]
 
 
 def record(
@@ -443,6 +454,19 @@ def clean_steps(
     return out
 
 
+def action_keys(db: Session, type_id: uuid.UUID) -> set[str]:
+    """그 타입의 행동 키(2단계) — 걸음의 「행동으로만」 이 가리킬 수 있는 것."""
+    return set(action_labels(db, type_id))
+
+
+def action_labels(db: Session, type_id: uuid.UUID) -> dict[str, str]:
+    """그 타입의 행동 키 → 이름(2단계) — 흐름의 말이 키 대신 이름을 쓴다."""
+    rows = db.execute(
+        select(ObjectAction.key, ObjectAction.label).where(ObjectAction.type_id == type_id)
+    )
+    return {key: label for key, label in rows}
+
+
 def clean_initial(definition: PropertyDef, raw: Sequence[str]) -> list[str]:
     options = list(definition.enum_options or [])
     out: list[str] = []
@@ -469,10 +493,11 @@ def draft(
         raise refuse(6, f"방식은 {' · '.join(MODES)} 중 하나입니다.")
     object_type = type_of(db, type_slug)
     definition = property_of(db, object_type, property_key)
+    known = action_keys(db, object_type.id) if actions is None else actions
     return Draft(
         object_type=object_type,
         definition=definition,
-        steps=clean_steps(definition, steps, actions=actions),
+        steps=clean_steps(definition, steps, actions=known),
         initial=clean_initial(definition, initial),
         mode=mode,
     )
@@ -532,6 +557,7 @@ def change_count(db: Session, flow_id: uuid.UUID) -> int:
 _AUDIT_PATH = """
 CASE
   WHEN a.action = 'object.merge' THEN 'merge'
+  WHEN a.action = 'object.action' THEN 'action'
   WHEN a.action <> 'object.update' THEN 'job'
   WHEN coalesce(a.reason, '') LIKE '%시점 값으로 되돌림%'
     OR coalesce(a.reason, '') LIKE '일괄 수정 복원%'
@@ -609,7 +635,8 @@ def impact_from_audit(
                {_AUDIT_PATH} AS path,
                a.actor_token IS NOT NULL AS by_token,
                coalesce(a.actor_label, '') AS actor,
-               a.created_at
+               a.created_at,
+               a.changes -> '_action' ->> 'key' AS action_key
           FROM audit_entries a
           JOIN objects o ON o.id = a.target_id
          WHERE a.target_table = 'objects'
@@ -646,9 +673,11 @@ def impact_from_audit(
         rows = rows[:IMPACT_ROWS]
         out.complete = False
         out.note = f"최근 {IMPACT_ROWS:,}건의 변경까지만 보았습니다."
-    for object_id, label, before, after, path, token, actor, at in rows:
+    for object_id, label, before, after, path, token, actor, at, action_key in rows:
         out.total += 1
-        found = judge.judge(flow, before, after)
+        # 행동의 효과로 바뀐 것은 그 행동으로 대어 본다 — 「행동으로만」 걸음은 그 행동이면
+        # 간다.
+        found = judge.judge(flow, before, after, action=action_key or None)
         if found is None or found.on_flow:
             continue
         _add(
@@ -950,6 +979,23 @@ def follow_options(db: Session, definition: PropertyDef) -> None:
         found.steps = steps
     if initial != (found.initial or []):
         found.initial = initial
+
+
+def forget_action(db: Session, type_id: uuid.UUID, key: str) -> int:
+    """행동을 지운 뒤 — 그 행동으로만 가던 걸음을 보통 걸음으로 푼다(남겨 두면 아무도 못 가는
+    걸음이 된다). 바뀐 흐름의 수."""
+    changed = 0
+    for row in db.scalars(select(StateFlow).where(StateFlow.type_id == type_id)):
+        steps = [
+            {name: value for name, value in one.items() if name != "action"}
+            if one.get("action") == key
+            else one
+            for one in row.steps or []
+        ]
+        if steps != (row.steps or []):
+            row.steps = steps
+            changed += 1
+    return changed
 
 
 def rename_value(db: Session, property_id: uuid.UUID, old: str, new: str) -> None:

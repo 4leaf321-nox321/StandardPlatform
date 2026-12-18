@@ -365,6 +365,35 @@ class TypeFlowOut(BaseModel):
     steps: list[TypeFlowStepOut]
 
 
+class TypeActionInputOut(BaseModel):
+    """행동의 입력 칸 하나 — 속성 정의와 같은 모양."""
+
+    key: str
+    label: str
+    data_type: str
+    required: bool = False
+    enum_options: list[str] = Field(default_factory=list)
+    ref_type_slug: str | None = None
+    help: str = ""
+
+
+class TypeActionOut(BaseModel):
+    """그 타입의 켜진 행동 하나(ADR 0121 2단계) — 정해진 변경 여럿을 이름 하나로. AI 는 칸을
+    하나씩 바꾸는 대신 행동을 부른다(미리 보기 → 사람의 확인 → 실행)."""
+
+    key: str
+    label: str
+    description: str = ""
+    run_by: str
+    """`editors`(그 객체를 수정할 수 있는 사람) · `members`(소유 부서 구성원) ·
+    `managers`(소유 부서 관리자 · 시스템 관리자)."""
+    inputs: list[TypeActionInputOut]
+    when: str
+    """실행할 수 있을 때 — 사람의 말. 비면 언제나."""
+    effects: list[str]
+    """효과마다 한 줄 — 「단계 = 단종」 · 「대체됨 등록 — 입력 「대체 부품」」."""
+
+
 class ObjectTypeSchema(ObjectTypeOut):
     """타입 하나 + 그 속성 정의 전부. 스키마 응답의 원소."""
 
@@ -376,6 +405,8 @@ class ObjectTypeSchema(ObjectTypeOut):
     """켜진 데이터 규칙(ADR 0120) — 보는 사람이 못 보는 칸을 쓰는 규칙은 빠진다."""
     flows: list[TypeFlowOut] = Field(default_factory=list)
     """상태 흐름(ADR 0121) — 보는 사람이 못 보는 칸의 흐름은 빠진다."""
+    actions: list[TypeActionOut] = Field(default_factory=list)
+    """켜진 행동(ADR 0121 2단계) — 보는 사람이 못 보는 칸을 쓰는 행동은 빠진다."""
 
 
 # --- 인터페이스 (ADR 0006) ------------------------------------------------------

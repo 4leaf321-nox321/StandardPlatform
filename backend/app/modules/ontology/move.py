@@ -62,8 +62,10 @@ from sqlalchemy import and_, delete, func, select, text, update
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
+from app.modules.actions.models import ObjectAction
 from app.modules.audit.models import AuditEntry
 from app.modules.datasources.models import DataSource
+from app.modules.flows.models import StateFlow
 from app.modules.metrics.models import MetricDef
 from app.modules.objects import lifecycle
 from app.modules.objects.models import (
@@ -877,6 +879,18 @@ def _addresses(db: Session, source: ObjectType, target: ObjectType, out: Plan) -
             found.append(f"데이터 규칙 「{rule.name}」({owner.label}): {_said(pairs)}")
             if _fixable(pairs):
                 out.hints.append(_setter(rule, "conditions", after))
+    # 행동(ADR 0121 2단계)의 「실행할 수 있을 때」 도 같은 모양이다.
+    for action in db.scalars(select(ObjectAction).order_by(ObjectAction.label)):
+        owner = types.get(action.type_id)
+        if owner is None or owner.id == source.id:
+            continue
+        before = list(action.conditions or [])
+        after = _rule_conditions(before, walker, owner.slug)
+        pairs = _changed_texts(before, after)
+        if pairs:
+            found.append(f"행동 「{action.label}」({owner.label}): {_said(pairs)}")
+            if _fixable(pairs):
+                out.hints.append(_setter(action, "conditions", after))
     for metric in db.scalars(select(MetricDef).order_by(MetricDef.label)):
         owner = types.get(metric.source_type_id)
         if owner is None or owner.id == source.id:
@@ -1025,6 +1039,22 @@ def _leftovers(db: Session, source: ObjectType, target: ObjectType, out: Plan) -
             "데이터 규칙",
             db.scalar(
                 select(func.count()).select_from(DataRule).where(DataRule.type_id == source.id)
+            ),
+        ),
+        (
+            "상태 흐름",
+            db.scalar(
+                select(func.count())
+                .select_from(StateFlow)
+                .where(StateFlow.type_id == source.id)
+            ),
+        ),
+        (
+            "행동",
+            db.scalar(
+                select(func.count())
+                .select_from(ObjectAction)
+                .where(ObjectAction.type_id == source.id)
             ),
         ),
     ):

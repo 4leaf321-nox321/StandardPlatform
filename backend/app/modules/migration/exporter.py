@@ -23,6 +23,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, aliased
 
 from app.config import get_settings
+from app.modules.actions.models import ObjectAction
 from app.modules.bundles import export as bundle_export
 from app.modules.files.models import Attachment
 from app.modules.flows.models import StateFlow
@@ -679,6 +680,19 @@ def _left_out(
     if flows:
         out.append(
             f"상태 흐름 {flows:,}개와 그 변경 기록은 담지 않았습니다 — 가져온 설치에서 다시 "
+            "정합니다(그 설치의 일하는 방식이다, ADR 0121)"
+        )
+    actions = int(
+        db.scalar(
+            select(func.count())
+            .select_from(ObjectAction)
+            .where(ObjectAction.type_id.in_(type_ids))
+        )
+        or 0
+    )
+    if actions:
+        out.append(
+            f"행동 {actions:,}개와 그 실행 기록은 담지 않았습니다 — 가져온 설치에서 다시 "
             "정합니다(그 설치의 일하는 방식이다, ADR 0121)"
         )
     if kinds:

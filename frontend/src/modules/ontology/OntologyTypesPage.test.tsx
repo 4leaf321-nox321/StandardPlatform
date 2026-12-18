@@ -37,6 +37,8 @@ vi.mock('@/modules/ontology/TypeExamples', () => ({
 vi.mock('@/modules/ontology/TypeEditDialog', () => ({ TypeEditDialog: () => null }))
 // 타입의 데이터 규칙은 따로 시험한다(`modules/rules/rules.test`).
 vi.mock('@/modules/rules/TypeRules', () => ({ TypeRules: () => null }))
+vi.mock('@/modules/flows/TypeFlows', () => ({ TypeFlows: () => null }))
+vi.mock('@/modules/actions/TypeActions', () => ({ TypeActions: () => null }))
 
 describe('타입 목록의 속성 · 객체', () => {
   it('속성을 클릭하면 창이 뜨고, 닫으면 사라진다', async () => {

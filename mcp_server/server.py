@@ -3541,10 +3541,11 @@ async def object_update(
     답의 **`rule_warnings`** 는 고친 뒤 이 객체가 맞지 않는 데이터 규칙이다(ADR 0120) — 저장은
     됐다. `object_create` 와 같이 사람에게 알리고 고칠지 묻는다.
 
-    상태 흐름(ADR 0121, 스키마의 `types[].flows`)이 있는 칸은 **지금 값에서 갈 수 있는 값**으로만
-    고친다. 경고만이면 흐름 밖도 저장되고 답의 **`flow_warnings`** 에 온다 — 사람에게 전한다.
-    막기면 409(FLOWS-0001)로 거절되고 아무것도 안 바뀐다. 토큰으로는 넘지 못하고, 사이 값을 거쳐
-    가며 맞추지도 않는다 — 그 객체의 관리자가 화면에서 사유를 적고 저장한다고 전한다."""
+    상태 흐름(ADR 0121, 스키마의 `types[].flows`)이 있는 칸은 **지금 값에서 갈 수 있는
+    값**으로만 고친다. 경고만이면 흐름 밖도 저장되고 답의 **`flow_warnings`** 에 온다 —
+    사람에게 전한다. 막기면 409(FLOWS-0001)로 거절되고 아무것도 안 바뀐다.
+    토큰으로는 넘지 못하고, 사이 값을 거쳐 가며 맞추지도 않는다 — 그 객체의 관리자가 화면에서
+    사유를 적고 저장한다고 전한다."""
     body: dict[str, Any] = {
         name: value
         for name, value in (
@@ -5979,6 +5980,98 @@ async def data_rule_save(
         "next": "아직 저장하지 않았다. 이 미리 보기(범위 · 조건 · 지금 걸리는 수 · 주의)를 "
         "사용자에게 그대로 보이고 저장할지 묻는다. 사용자가 「좋다」 고 한 뒤에만 같은 인자에 "
         "confirm 을 넣어 다시 부른다.",
+    }
+
+
+@tool()
+async def object_actions(ctx: Context, object_id: str, runs: bool = False) -> Any:
+    """**행동**(ADR 0121 2단계) — 이 객체에서 할 수 있는 **정해진 변경 묶음**(「단종 처리」 ·
+    「검토 요청」). 행동 하나가 값 여럿 · 관계 · 알림을 한 번에 한다 — 사람이 「이 부품 단종
+    처리해 줘」 라고 하면 칸을 하나씩 고치지 말고 그 행동을 찾아 `object_action_run` 으로
+    부른다.
+
+    - 답은 이 토큰 주인에게 보이는 켜진 행동 — `key`(부를 이름) · `label` · `inputs`(실행할
+      때 채울 칸, 속성 정의와 같은 모양) · `effects_text`(무엇이 바뀌나) ·
+      `conditions_text`(실행할 수 있을 때) · `can_run` · 못 하면 `why`(권한 · 정의 · 실행할 수
+      있을 때).
+    - `runs=true` — 이 객체의 실행 기록(누가 언제 무엇을 넣어 무엇이 바뀌었나).
+    - 타입마다 어떤 행동이 있는지는 `ontology_schema` 의 `types[].actions` 에도 있다.
+    - 상태 흐름의 걸음이 「행동 「…」 로만」 이면 그 값은 그 행동으로만 바뀐다 —
+      `object_update` 로 바꾸면 FLOWS-0001 로 거절된다."""
+    if runs:
+        return await _get(ctx, f"/api/object-actions/objects/{_seg(object_id)}/runs")
+    return await _get(ctx, f"/api/object-actions/objects/{_seg(object_id)}")
+
+
+def _action_brief(found: dict[str, Any]) -> dict[str, Any]:
+    """행동의 미리 보기 · 결과에서 사람에게 보일 것 — 실행 표시는 따로 둔다."""
+    keep = (
+        "action_key",
+        "action_label",
+        "object_id",
+        "object_label",
+        "type_slug",
+        "changes",
+        "linked",
+        "unlinked",
+        "notified",
+        "notes",
+        "flow_warnings",
+        "rule_warnings",
+        "rule_warnings_note",
+        "message",
+    )
+    out = {key: found[key] for key in keep if key in found}
+    if found.get("type_slug") and found.get("object_id"):
+        out["link"] = f"/o/{found['type_slug']}/{found['object_id']}"
+    return out
+
+
+@tool(writes="id")
+async def object_action_run(
+    ctx: Context,
+    object_id: str,
+    action: str,
+    inputs: dict[str, Any] | None = None,
+    confirm: str | None = None,
+) -> Any:
+    """**행동을 실행한다**(ADR 0121 2단계) — 정해진 변경 묶음(값 · 관계 · 알림)을 한 번에, 한
+    트랜잭션으로. `action` 은 `object_actions` 의 `key`, `inputs` 는 그 행동의 입력 키 → 값.
+
+    **두 번 부른다.** 실행은 사람이 대화에서 미리 보기를 보고 「좋다 · 실행해」 라고 한 뒤에만.
+
+    1. `confirm` 없이 부르면 **실행하지 않고** 미리 보기를 돌려준다 — 실제로 해 보고 되돌린
+       결과다: 바뀌는 칸(`changes` 전 → 후) · 추가 · 해제될 관계 · 알림 받을 사람 수 ·
+       상태 흐름 밖 변경 · 데이터 규칙 경고 · 실행 표시(`confirm`). 이것을 사람에게 그대로
+       보이고 실행할지 묻는다.
+    2. 사람이 「좋다」 고 하면 **같은 `inputs`** 에 그 `confirm` 을 넣어 다시 부른다. 입력이
+       다르거나, 미리 본 뒤 객체가 바뀌었으면(누가 고쳤거나 이미 실행했으면) 서버가 거절한다 —
+       그때는 다시 미리 보고 다시 묻는다.
+
+    사람의 말 없이, 짐작으로, 앞서 다른 행동 · 다른 객체에 받은 「좋다」 로 `confirm` 을 넣지
+    않는다 — 「좋다」 하나는 그 미리 보기 하나다. 표시는 24시간 산다.
+
+    - 거절의 뜻: ACTIONS-0001 실행할 사람이 아님 · 0002 꺼졌거나 실행할 수 있을 때가 아님 ·
+      0006 입력이 맞지 않음 · 0007 실행 뒤 확인(데이터 규칙)에 걸림 — 실행하지 않았다 ·
+      0011 정의가 바뀌어 실행할 수 없음(관리자에게 알린다).
+    - 실행하면 이 객체를 지켜보는 사람 · 행동이 정한 사람에게 알림이 간다."""
+    body: dict[str, Any] = {"inputs": dict(inputs or {})}
+    if confirm:
+        body["confirm"] = confirm
+    done = await _post(
+        ctx, f"/api/object-actions/objects/{_seg(object_id)}/{_seg(action)}/run", body
+    )
+    if _failed(done) or not isinstance(done, dict):
+        return done
+    if done.get("ran"):
+        return {"ran": True, "run_id": done.get("run_id"), **_action_brief(done)}
+    return {
+        "ran": False,
+        "preview": _action_brief(done),
+        "confirm": done.get("confirm"),
+        "next": "아직 실행하지 않았다. 이 미리 보기(바뀌는 칸 · 관계 · 알림 · 경고)를 "
+        "사용자에게 그대로 보이고 실행할지 묻는다. 사용자가 「좋다」 고 한 뒤에만 같은 inputs "
+        "에 confirm 을 넣어 다시 부른다.",
     }
 
 

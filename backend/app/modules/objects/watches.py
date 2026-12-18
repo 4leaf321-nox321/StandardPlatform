@@ -65,12 +65,14 @@ WATCHED_ACTIONS = {
     "object.years.set",
     "object.attachment.add",
     "object.attachment.remove",
+    # 행동(ADR 0121 2단계) — 값 · 관계 여럿이 한 번에 바뀐다. 한 통으로 「「단종 처리」 실행」.
+    "object.action",
 }
 
 #: 이 일이 같은 커밋에 있으면 그 객체의 선 알림은 안 보낸다 — 객체를 지우면 선도 함께
 #: 끊기는데(`lifecycle.delete_detaching`), 「삭제됐습니다」 한 통 뒤에 선마다 한 통씩 더 가면
 #: 그것은 잡음이다.
-_SWALLOWS_RELATIONS = frozenset({"object.delete", "object.merge"})
+_SWALLOWS_RELATIONS = frozenset({"object.delete", "object.merge", "object.action"})
 
 #: 무엇이 바뀌었는지 한 줄로. 사람이 알림만 보고 열지 말지를 정한다. 말은 용어집의 공식
 #: 동사(수정 · 삭제 · 병합 · 추가 · 해제)다 — 「지워졌습니다 · 값이 바뀌었습니다」 는 구어였다.
@@ -86,7 +88,18 @@ LABELS = {
     "object.years.set": "연도가 수정됐습니다",
     "object.attachment.add": "첨부가 추가됐습니다",
     "object.attachment.remove": "첨부가 삭제됐습니다",
+    "object.action": "행동을 실행했습니다",
 }
+
+
+def _title(one: events.ChangeEvent, name: str) -> str:
+    """알림 제목 — 행동은 그 이름으로(「BT-2041 — 「단종 처리」 실행」)."""
+    if one.action == "object.action":
+        marked = one.changes.get("_action") if isinstance(one.changes, dict) else None
+        label = marked.get("label") if isinstance(marked, dict) else None
+        if label:
+            return f"{name} — 「{label}」 실행"
+    return f"{name} — {LABELS.get(one.action, '변경됐습니다')}"
 
 
 def watching(db: Session, *, object_id: uuid.UUID, user_id: uuid.UUID) -> bool:
@@ -465,7 +478,7 @@ def on_events(staged: list[events.ChangeEvent]) -> None:
                         db,
                         user_id=user_id,
                         kind=notifications.OBJECT_CHANGED,
-                        title=f"{name} — {LABELS.get(one.action, '변경됐습니다')}",
+                        title=_title(one, name),
                         # 타입 · 누가 · 무엇이. 빈 조각은 뺀다 — 「부품 ·  · 」 는
                         # 정보가 아니라 잡음이다.
                         body=" · ".join(

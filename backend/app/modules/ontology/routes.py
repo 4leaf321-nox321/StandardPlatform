@@ -135,6 +135,7 @@ from app.modules.ontology.schemas import (
     RetypeValueOut,
     SnapshotOut,
     SystemSourceOut,
+    TypeActionOut,
     TypeFlowOut,
     TypeRuleOut,
 )
@@ -954,6 +955,11 @@ def _type_deletion(db: Session, row: ObjectType, *, source: str = "") -> _Deleti
     flows, records = flow_services.counts_for_type(db, row.id)
     if flows:
         found.removes.append(f"상태 흐름 {flows}개(변경 기록 {records:,}건 포함)")
+    from app.modules.actions import services as action_services
+
+    actions, runs = action_services.counts_for_type(db, row.id)
+    if actions or runs:
+        found.removes.append(f"행동 {actions}개(실행 기록 {runs:,}건 포함)")
     # **가리키는 정의는 막지 않는다** — 객체가 없으니 끊길 값은 없다. 그러나 그 칸은 고를 곳을
     # 잃고, 그 정의를 다음에 고칠 때 「참조 대상이 없다」 로 거절된다. 누르기 전에 안다.
     catalog = interfaces.load(db)
@@ -3740,6 +3746,15 @@ def _property_deletion(
         # 상태 흐름(ADR 0121)은 속성과 함께 간다(외래키 CASCADE) — 누르기 전에 안다.
         records = flow_services.change_count(db, flow.id)
         found.removes.append(f"상태 흐름(변경 기록 {records:,}건 포함)")
+    # 행동(ADR 0121 2단계)은 남는다 — 그 칸을 쓰는 행동은 정의가 맞지 않게 되어 실행이
+    # 거절된다(「행동」 창에 까닭이 보인다). 누르기 전에 안다.
+    from app.modules.actions import services as action_services
+
+    for action in action_services.using_property(db, owner.id, row.key):
+        found.warnings.append(
+            f"행동 「{action.label}」 이 이 칸을 씁니다 — 지우면 그 행동은 실행되지 않습니다"
+            "(행동을 수정하거나 삭제하세요)."
+        )
     # 막지는 않는다 — 확인을 받는다(`accept_core`). 그 확인은 삭제 경로가 따로 묻는다.
     found.core_consumers = _core_consumers(db, owner)
     if owner.core:
@@ -4006,6 +4021,10 @@ def ontology_schema(
     rules = rule_services.schema_rules(db, user)
     # 상태 흐름(ADR 0121) — AI 가 값을 바꾸기 전에 갈 수 있는 값을 안다.
     flows = flow_services.schema_flows(db, user)
+    # 행동(ADR 0121 2단계) — 행동 모듈이 객체 · 규칙을 읽으므로 늦게 부른다.
+    from app.modules.actions import services as action_services
+
+    actions = action_services.schema_actions(db, user)
     for row in rows:
         base = _type_out(
             row,
@@ -4022,6 +4041,7 @@ def ontology_schema(
                 checked=DefinitionCheckOut.of(checked.get(row.id)),
                 rules=[TypeRuleOut(**one) for one in rules.get(row.id, [])],
                 flows=[TypeFlowOut(**one) for one in flows.get(row.id, [])],
+                actions=[TypeActionOut(**one) for one in actions.get(row.id, [])],
             )
         )
 

@@ -7,11 +7,16 @@
  * **새 흐름은 미리 본 뒤에만 저장한다** — 지난 90일의 수정에 이 흐름을 대어 흐름 밖이 몇 건이었고
  * 막기였다면 몇 건이 거절됐을지를 먼저 보인다. 있는 흐름을 막기로 바꿀 때는 경고만으로 둔 뒤의
  * 흐름 밖 변경(길 · 토큰마다)을 먼저 보인다 — 그 토큰이 사내 스크립트 · AI 면 막기 뒤에 거절된다.
+ *
+ * 타입에 행동(2단계)이 있으면 걸음마다 「그 행동으로만」 을 정한다 — 그 걸음은 행동을 실행할 때만
+ * 흐름 안이다(손으로 수정하면 흐름 밖).
  */
 
-import { useMemo, useState } from 'react'
+import { useState } from 'react'
 import { Link } from 'react-router-dom'
 
+import { actionApi } from '@/modules/actions/api'
+import type { ObjectAction } from '@/modules/actions/api'
 import { MODE_LABELS, flowApi } from '@/modules/flows/api'
 import type { FlowImpact, FlowMode, FlowStep, StateFlow } from '@/modules/flows/api'
 import type { PropertyDef } from '@/modules/ontology/api'
@@ -111,15 +116,19 @@ export function FlowEditDialog({
   const [propertyKey, setPropertyKey] = useState(flow?.property_key ?? candidates[0]?.key ?? '')
   const property = candidates.find((one) => one.key === propertyKey)
   const options = flow?.options ?? property?.enum_options ?? []
-  /** 있는 걸음의 행동(2단계) — 칸을 다시 골라도 그 걸음의 행동은 그대로 둔다. */
-  const actions = useMemo(
+  /** 걸음의 행동(2단계) — 칸의 선택을 해제했다 다시 선택해도 그 걸음의 행동은 그대로 둔다. */
+  const [actions, setActions] = useState<Map<string, string>>(
     () =>
       new Map(
         (flow?.steps ?? [])
           .filter((one) => one.action)
-          .map((one) => [stepKey(one.from, one.to), one.action ?? null]),
+          .map((one) => [stepKey(one.from, one.to), one.action ?? '']),
       ),
-    [flow],
+  )
+  // 시스템 관리자만 행동을 본다 — 못 읽으면 걸음마다 행동을 정하는 칸이 서지 않을 뿐이다.
+  const choices = useResource(
+    () => actionApi.list(typeSlug).catch((): ObjectAction[] => []),
+    [typeSlug],
   )
   const [steps, setSteps] = useState<Set<string>>(
     () => new Set((flow?.steps ?? []).map((one) => stepKey(one.from, one.to))),
@@ -154,6 +163,13 @@ export function FlowEditDialog({
         return next
       })(),
     )
+  }
+
+  function chooseAction(key: string, action: string) {
+    const next = new Map(actions)
+    if (action) next.set(key, action)
+    else next.delete(key)
+    changed(setActions)(next)
   }
 
   function toggleInitial(value: string) {
@@ -215,6 +231,11 @@ export function FlowEditDialog({
   }
 
   const label = flow?.property_label ?? property?.label ?? ''
+  const actionRows = choices.data ?? []
+  const actionNames = new Map(actionRows.map((one) => [one.key, one.label]))
+  const chosenSteps = options.flatMap((from) =>
+    options.filter((to) => from !== to && steps.has(stepKey(from, to))).map((to) => ({ from, to })),
+  )
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-3xl">
@@ -303,6 +324,47 @@ export function FlowEditDialog({
               </table>
             </div>
           )}
+
+          {options.length >= 2 &&
+            (actionRows.length > 0 || actions.size > 0) &&
+            chosenSteps.length > 0 && (
+              <fieldset className="space-y-1 text-sm">
+                <legend className="font-medium">걸음마다 행동</legend>
+                <ul className="grid gap-1 sm:grid-cols-2">
+                  {chosenSteps.map(({ from, to }) => {
+                    const key = stepKey(from, to)
+                    const current = actions.get(key) ?? ''
+                    return (
+                      <li key={key} className="flex items-center gap-2">
+                        <span className="w-32 shrink-0 truncate">
+                          {from} → {to}
+                        </span>
+                        <select
+                          aria-label={`${from} → ${to} 행동`}
+                          className="border-input bg-background h-8 min-w-0 flex-1 rounded-md border px-2 text-sm"
+                          value={current}
+                          onChange={(event) => chooseAction(key, event.target.value)}
+                        >
+                          <option value="">어느 길로나</option>
+                          {current && !actionNames.has(current) && (
+                            <option value={current}>행동 「{current}」 로만</option>
+                          )}
+                          {actionRows.map((one) => (
+                            <option key={one.key} value={one.key}>
+                              행동 「{one.label}」 로만{one.is_active ? '' : '(비활성화)'}
+                            </option>
+                          ))}
+                        </select>
+                      </li>
+                    )
+                  })}
+                </ul>
+                <p className="text-muted-foreground text-xs">
+                  행동으로만 가는 걸음은 그 행동을 실행할 때만 흐름 안입니다 — 손으로 수정하면 흐름
+                  밖으로 기록되고, 막기면 거절됩니다.
+                </p>
+              </fieldset>
+            )}
 
           {options.length >= 2 && (
             <fieldset className="space-y-1 text-sm">

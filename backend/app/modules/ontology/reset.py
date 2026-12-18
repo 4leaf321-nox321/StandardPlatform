@@ -37,6 +37,7 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from app.modules.actions.models import ObjectAction, ObjectActionRun
 from app.modules.datasources.models import DataSource
 from app.modules.files.models import Attachment
 from app.modules.flows.models import StateFlow, StateFlowChange
@@ -120,6 +121,9 @@ def plan(db: Session) -> ResetPlan:
             ResetItem(
                 "state_flow_changes", "상태 흐름의 변경 기록", _count(db, StateFlowChange)
             ),
+            # 행동(ADR 0121 2단계)도 타입을 가리킨다(CASCADE) — 실행 기록과 함께 간다.
+            ResetItem("object_actions", "행동", _count(db, ObjectAction)),
+            ResetItem("object_action_runs", "행동의 실행 기록", _count(db, ObjectActionRun)),
             ResetItem("data_sources", "데이터 소스", _count(db, DataSource)),
             # 지표 정의는 **타입을 가리킨다**(`source_type_id`, RESTRICT) — 세지 않으면
             # 계획에는 안 보이고 적용만 FK 로 막힌다.
@@ -165,6 +169,8 @@ def apply(db: Session, *, confirm: str) -> ResetPlan:
         db.execute(delete(DataRule))
         db.execute(delete(StateFlowChange))
         db.execute(delete(StateFlow))
+        db.execute(delete(ObjectActionRun))
+        db.execute(delete(ObjectAction))
         db.execute(delete(ObjectYear))
         db.execute(delete(ObjectAlias))
         db.execute(delete(ObjectLink))

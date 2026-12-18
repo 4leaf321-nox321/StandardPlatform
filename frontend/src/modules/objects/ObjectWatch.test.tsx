@@ -30,6 +30,13 @@ vi.mock('@/modules/flows/api', async (original) => ({
   ...(await original<typeof import('@/modules/flows/api')>()),
   flowApi: { ofObject: vi.fn().mockResolvedValue([]) },
 }))
+vi.mock('@/modules/actions/api', async (original) => ({
+  ...(await original<typeof import('@/modules/actions/api')>()),
+  actionApi: {
+    ofObject: vi.fn().mockResolvedValue([]),
+    objectRuns: vi.fn().mockResolvedValue([]),
+  },
+}))
 // 축 객체의 「기록 요약」 이 지표 목록을 묻는다 — 여기서는 지표가 없다.
 vi.mock('@/modules/metrics/api', () => ({ metricsApi: { list: vi.fn().mockResolvedValue([]) } }))
 

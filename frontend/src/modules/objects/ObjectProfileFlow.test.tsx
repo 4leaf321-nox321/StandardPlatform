@@ -33,6 +33,13 @@ vi.mock('@/modules/flows/api', async (original) => ({
   ...(await original<typeof import('@/modules/flows/api')>()),
   flowApi: { ofObject: vi.fn().mockResolvedValue([]) },
 }))
+vi.mock('@/modules/actions/api', async (original) => ({
+  ...(await original<typeof import('@/modules/actions/api')>()),
+  actionApi: {
+    ofObject: vi.fn().mockResolvedValue([]),
+    objectRuns: vi.fn().mockResolvedValue([]),
+  },
+}))
 vi.mock('@/modules/metrics/api', () => ({
   metricsApi: { list: vi.fn().mockResolvedValue([]) },
 }))

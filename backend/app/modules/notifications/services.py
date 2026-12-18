@@ -62,6 +62,9 @@ METRIC_INSIGHT = "metric.insight"
 DATA_RULE_VIOLATION = "data_rule.violation"
 #: 데이터 규칙을 확인하지 못했다(없는 칸 등) — 만든 사람에게 한 번.
 DATA_RULE_BROKEN = "data_rule.broken"
+#: 행동의 알림 효과(ADR 0121 2단계) — 행동을 정한 사람이 고른 받는 사람에게, 그 객체를 볼
+#: 수 있을 때만. 그 객체를 지켜보는 사람은 이것 대신 알림 받기의 「「…」 실행」 을 받는다.
+OBJECT_ACTION = "object.action"
 BOARD_COMMENT = "board.comment"
 """내 게시글에 남이 댓글을 작성했다(ADR 0033). 내가 단 댓글은 안 알린다."""
 FILES_CLEANUP_HALTED = "files.cleanup_halted"

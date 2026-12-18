@@ -8,6 +8,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Link, useNavigate, useParams } from 'react-router-dom'
 import { Bell, BellOff, EyeOff, Pencil, Trash2, Waypoints } from 'lucide-react'
 
+import { ObjectActions } from '@/modules/actions/ObjectActions'
 import { AttachmentList } from '@/modules/files/AttachmentList'
 import { flowHint, flowRefusal } from '@/modules/flows/api'
 import type { FlowWarning } from '@/modules/flows/api'
@@ -224,10 +225,14 @@ function ObjectProfile() {
    * 상태 흐름이 있는 칸의 안내(ADR 0121) — 저장된 지금 값에서 갈 수 있는 값. 선택지는 숨기지 않는다
    * (경고만이면 흐름 밖도 저장되고, 막기면 관리자가 사유로 넘는다).
    */
+  const actionNames = Object.fromEntries(
+    (objectType?.actions ?? []).map((one) => [one.key, one.label]),
+  )
   const flowHints = Object.fromEntries(
     (objectType?.flows ?? []).map((flow) => {
       const def = valueDefs.find((one) => one.key === flow.property)
-      return [flow.property, flowHint(flow, def?.enum_options ?? [], row.properties[flow.property])]
+      const current = row.properties[flow.property]
+      return [flow.property, flowHint(flow, def?.enum_options ?? [], current, actionNames)]
     }),
   )
 
@@ -613,6 +618,10 @@ function ObjectProfile() {
 
         {/* 오른쪽 단 — 이 객체 **둘레의** 것. 좁은 화면(xl 아래 — 사이드바 240px 를 빼면 본문이 360px 로 찌그러진다)에서는 본문 아래로 내려간다. */}
         <aside className="min-w-0 space-y-6" aria-label="둘레">
+          {/* 행동(ADR 0121 2단계) — 정해 둔 변경 묶음을 미리 보기 뒤에 실행. 없으면 안 선다. */}
+          {!isSystem && (
+            <ObjectActions objectId={row.id} version={row.updated_at} onDone={profile.reload} />
+          )}
           {/* 상태 흐름(ADR 0121) — 지금 값 · 그 값이 된 때 · 갈 수 있는 값. 없으면 안 선다. */}
           {!isSystem && <ObjectFlows objectId={row.id} version={row.updated_at} />}
           <LogCounts objectId={objectId} counts={profile.data.log_counts ?? []} />

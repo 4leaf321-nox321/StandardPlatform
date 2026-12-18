@@ -7,9 +7,10 @@
  * - 데이터 품질의 구역은 흐름마다 수와 길을, 펼치면 머문 날과 흐름 밖 변경을. 흐름이 없으면 없다.
  * - 객체 상세는 지금 값 · 갈 수 있는 값 · 최근 변경을, 수정 폼은 칸 아래에 갈 수 있는 값을 보인다.
  *   막기에 걸린 저장은 관리자면 사유를 적고 다시 저장한다.
+ * - 타입에 행동이 있으면 걸음마다 「그 행동으로만」 을 정하고, 갈 수 있는 값은 행동의 이름으로 말한다.
  */
 
-import { render, screen, waitFor } from '@testing-library/react'
+import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -34,6 +35,11 @@ const flowApi = vi.hoisted(() => ({
 vi.mock('@/modules/flows/api', async (original) => ({
   ...(await original<typeof import('@/modules/flows/api')>()),
   flowApi,
+}))
+const actionApi = vi.hoisted(() => ({ list: vi.fn() }))
+vi.mock('@/modules/actions/api', async (original) => ({
+  ...(await original<typeof import('@/modules/actions/api')>()),
+  actionApi,
 }))
 
 const OPTIONS = ['개발', '시험', '양산']
@@ -108,6 +114,7 @@ function impact(over: Partial<FlowImpact> = {}): FlowImpact {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  actionApi.list.mockResolvedValue([])
 })
 
 describe('상태 흐름 추가 · 수정', () => {
@@ -203,6 +210,45 @@ describe('상태 흐름 추가 · 수정', () => {
       ],
       initial: ['개발'],
       mode: 'block',
+    })
+  })
+
+  it('타입에 행동이 있으면 걸음마다 그 행동으로만을 정한다', async () => {
+    const { FlowEditDialog } = await import('@/modules/flows/FlowEditDialog')
+    actionApi.list.mockResolvedValue([
+      { key: 'approve', label: '양산 승인', is_active: true },
+      { key: 'retire', label: '단종 처리', is_active: false },
+    ])
+    flowApi.update.mockResolvedValue(flow())
+    const onSaved = vi.fn()
+    render(
+      <MemoryRouter>
+        <FlowEditDialog
+          typeSlug="part"
+          typeLabel="부품"
+          candidates={[stageDef()]}
+          flow={flow()}
+          onClose={() => {}}
+          onSaved={onSaved}
+        />
+      </MemoryRouter>,
+    )
+    const pick = await screen.findByRole('combobox', { name: '시험 → 양산 행동' })
+    expect(actionApi.list).toHaveBeenCalledWith('part')
+    expect(
+      within(pick).getByRole('option', { name: '행동 「단종 처리」 로만(비활성화)' }),
+    ).toBeTruthy()
+    await userEvent.selectOptions(pick, 'approve')
+    expect(screen.getByText('행동으로만')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '저장' }))
+    await waitFor(() => expect(onSaved).toHaveBeenCalled())
+    expect(flowApi.update).toHaveBeenCalledWith('f1', {
+      steps: [
+        { from: '개발', to: '시험' },
+        { from: '시험', to: '양산', action: 'approve' },
+      ],
+      initial: ['개발'],
+      mode: 'warn',
     })
   })
 
@@ -353,7 +399,7 @@ describe('객체 상세의 상태 흐름', () => {
     current: '시험',
     since: '2026-12-05T00:00:00Z',
     nexts: [
-      { value: '양산', action: 'approve' },
+      { value: '양산', action: 'approve', action_label: '양산 승인' },
       { value: '개발', action: null },
     ],
     recent: [
@@ -383,7 +429,7 @@ describe('객체 상세의 상태 흐름', () => {
     const { unmount } = render(<ObjectFlows objectId="o1" />)
     expect(await screen.findByText('시험')).toBeInTheDocument()
     expect(screen.getByText('경고만')).toBeInTheDocument()
-    expect(screen.getByText(/양산\(행동으로만\) · 개발/)).toBeInTheDocument()
+    expect(screen.getByText(/양산\(행동 「양산 승인」 로만\) · 개발/)).toBeInTheDocument()
     expect(screen.getByText(/흐름 밖\(처음 값 아님\)/)).toBeInTheDocument()
     expect(screen.getByText(/생성 · 토큰 · 연동 토큰/)).toBeInTheDocument()
     unmount()
@@ -440,6 +486,10 @@ describe('수정 폼의 안내와 거절', () => {
     )
     expect(flowHint(typeFlow, OPTIONS, '시험')).toBe(
       '상태 흐름(막기) — 지금 「시험」 에서 갈 수 있는 값: 양산(행동으로만)',
+    )
+    // 스키마에 행동이 실리면 그 이름으로 말한다.
+    expect(flowHint(typeFlow, OPTIONS, '시험', { approve: '양산 승인' })).toBe(
+      '상태 흐름(막기) — 지금 「시험」 에서 갈 수 있는 값: 양산(행동 「양산 승인」 로만)',
     )
     expect(flowHint(typeFlow, OPTIONS, '양산')).toBe(
       '상태 흐름(막기) — 지금 「양산」 에서 갈 수 있는 값: 없음(마지막 값)',

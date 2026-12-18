@@ -152,6 +152,8 @@ class FlowNextOut(BaseModel):
     value: str
     action: str | None
     """있으면 그 행동(키)으로만."""
+    action_label: str | None = None
+    """그 행동의 이름 — 행동이 삭제됐으면 비어 있다."""
 
 
 class ObjectFlowOut(BaseModel):

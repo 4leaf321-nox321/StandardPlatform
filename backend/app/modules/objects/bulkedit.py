@@ -25,6 +25,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -139,6 +140,7 @@ def plan(
     by_id = {row.id: row for row in rows}
     # 상태 흐름(ADR 0121) — 속성 칸일 때만 읽는다(흐름은 선택 속성에만 있다).
     flows = [] if field_name in FIXED_FIELDS else flow_services.flows_of(db, object_type.id)
+    action_names = flow_services.action_labels(db, object_type.id) if flows else {}
     for object_id in ids:
         row = by_id.get(object_id)
         if row is None:
@@ -153,7 +155,17 @@ def plan(
             )
             continue
         found.rows.append(
-            _one(db, user, object_type, defs, row, field_name, value, flows=flows)
+            _one(
+                db,
+                user,
+                object_type,
+                defs,
+                row,
+                field_name,
+                value,
+                flows=flows,
+                action_names=action_names,
+            )
         )
     _refuse_same_in_batch(object_type, defs, found, by_id, field_name, value)
     return found
@@ -240,6 +252,7 @@ def _one(
     value: Any,
     *,
     flows: list[flow_judge.Flow] | None = None,
+    action_names: Mapping[str, str] | None = None,
 ) -> RowPlan:
     """한 줄의 계획. `flows` 를 주면 상태 흐름에 대어 본다(ADR 0121) — 막기면 그 줄은 오류,
     경고만이면 바뀌되 줄에 적는다. 되돌리기(`undo_plan`)는 주지 않는다 — 예전 값으로
@@ -301,7 +314,7 @@ def _one(
             action="error",
             before=planned.before,
             after=planned.after,
-            message=flow_judge.message(verdict),
+            message=flow_judge.message(verdict, actions=action_names),
         )
     planned.message = (
         f"{planned.before} → {planned.after} · 상태 흐름 밖(경고만 — 기록에 남습니다)"

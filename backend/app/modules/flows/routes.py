@@ -246,6 +246,7 @@ def object_flows(
     )
     if row is None:
         raise NotFound(code("FLOWS", 9), "그 객체가 없습니다.")
+    names = services.action_labels(db, row.type_id)
     return [
         ObjectFlowOut(
             flow_id=one.flow.id,
@@ -254,7 +255,14 @@ def object_flows(
             mode=one.flow.mode,
             current=one.current,
             since=one.since,
-            nexts=[FlowNextOut(value=step.target, action=step.action) for step in one.nexts],
+            nexts=[
+                FlowNextOut(
+                    value=step.target,
+                    action=step.action,
+                    action_label=names.get(step.action) if step.action else None,
+                )
+                for step in one.nexts
+            ],
             recent=[_change_out(change, row.label) for change in one.recent],
             can_override=one.can_override,
         )
@@ -316,7 +324,9 @@ def update_flow(
     before = {"mode": row.mode, "steps": row.steps, "initial": row.initial}
     if payload.steps is not None:
         row.steps = services.clean_steps(
-            definition, [one.model_dump(by_alias=True) for one in payload.steps]
+            definition,
+            [one.model_dump(by_alias=True) for one in payload.steps],
+            actions=services.action_keys(db, row.type_id),
         )
     if payload.initial is not None:
         row.initial = services.clean_initial(definition, payload.initial)

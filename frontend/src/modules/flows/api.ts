@@ -136,7 +136,8 @@ export interface ObjectFlow {
   current: string | null
   /** 지금 값에 들어간 때 — 흐름을 정하기 전부터면 비어 있다. */
   since: string | null
-  nexts: { value: string; action: string | null }[]
+  /** 갈 수 있는 값 — `action` 이 있으면 그 행동으로만(`action_label` 은 그 행동의 이름). */
+  nexts: { value: string; action: string | null; action_label?: string | null }[]
   recent: FlowChange[]
   /** 막기에서 사유를 적고 흐름 밖으로 수정할 수 있나(그 객체의 관리자, 화면에서만). */
   can_override: boolean
@@ -185,10 +186,23 @@ export function nextsOf(flow: TypeFlow, options: string[], current: unknown): Fl
   return flow.steps.filter((one) => one.from === here && options.includes(one.to))
 }
 
+/** 행동으로만 가는 값 — 「단종(행동 「단종 처리」 로만)」, 이름을 모르면 「단종(행동으로만)」. */
+export function actionOnly(value: string, action: string | null | undefined, name?: string | null) {
+  if (!action) return value
+  return name ? `${value}(행동 「${name}」 로만)` : `${value}(행동으로만)`
+}
+
 /** 수정 폼의 칸 아래 한 줄 — 「상태 흐름(막기) — 지금 「시험」 에서 갈 수 있는 값: 양산 · 개발」. */
-export function flowHint(flow: TypeFlow, options: string[], current: unknown): string {
+export function flowHint(
+  flow: TypeFlow,
+  options: string[],
+  current: unknown,
+  actionNames?: Record<string, string>,
+): string {
   const found = nextsOf(flow, options, current)
-  const names = found.map((one) => (one.action ? `${one.to}(행동으로만)` : one.to))
+  const names = found.map((one) =>
+    actionOnly(one.to, one.action, one.action ? actionNames?.[one.action] : null),
+  )
   const here =
     typeof current === 'string' && options.includes(current)
       ? `지금 「${current}」 에서 갈 수 있는 값`

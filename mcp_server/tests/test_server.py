@@ -129,6 +129,8 @@ TOOLS = {
     "metric_analysis_save",
     "data_rules",
     "data_rule_save",
+    "object_actions",
+    "object_action_run",
     "config_delete",
     "datasource_save",
     "core_status",
@@ -2547,6 +2549,79 @@ def test_데이터_규칙_저장은_미리_보기를_사람에게_보인_뒤_표
     # 안내가 AI 에게 「사람의 말 없이 · 짐작으로 넣지 않는다」 를 말한다.
     described = server.data_rule_save.__doc__ or ""
     assert "한 뒤에만" in described and "짐작으로" in described
+
+
+def test_행동_실행은_미리_보기를_사람에게_보인_뒤_표시와_함께만() -> None:
+    """ADR 0121 2단계 — 토큰이 표시(`confirm`) 없이 부르면 서버는 실행하지 않고 해 보고 되돌린
+    미리 보기를 돌려준다. 도구는 사람에게 보일 말과 표시로 나누고, 표시를 넣은 두 번째 부름만
+    실행된다."""
+    ctx = _ctx("Bearer t")
+    result = {
+        "ran": False,
+        "run_id": None,
+        "action_key": "discontinue",
+        "action_label": "단종 처리",
+        "object_id": "o1",
+        "object_label": "BT-2041",
+        "type_slug": "part",
+        "changes": [{"field": "stage", "label": "단계", "before": "양산", "after": "단종"}],
+        "linked": [],
+        "unlinked": [],
+        "notified": 2,
+        "notes": [],
+        "flow_warnings": [],
+        "rule_warnings": [],
+        "rule_warnings_note": "",
+        "confirm": "1999999999.abc",
+        "message": "실행하지 않았습니다",
+    }
+    bodies: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content)
+        bodies.append(body)
+        if body.get("confirm"):
+            return httpx.Response(
+                200, json={**result, "ran": True, "run_id": "r1", "confirm": None}
+            )
+        return httpx.Response(200, json=result)
+
+    seen = _serve(respond)
+    first = asyncio.run(
+        server.object_action_run(ctx, "o1", "discontinue", {"successor": "o2"})
+    )
+    assert first["ran"] is False and first["confirm"] == "1999999999.abc"
+    assert first["preview"]["changes"][0]["after"] == "단종"
+    assert "confirm" not in first["preview"]
+    assert first["preview"]["link"] == "/o/part/o1"
+    assert "「좋다」 고 한 뒤에만" in first["next"]
+    assert seen[-1].url.path == "/api/object-actions/objects/o1/discontinue/run"
+    assert bodies[-1] == {"inputs": {"successor": "o2"}}
+
+    done = asyncio.run(
+        server.object_action_run(
+            ctx, "o1", "discontinue", {"successor": "o2"}, confirm=first["confirm"]
+        )
+    )
+    assert done["ran"] is True and done["run_id"] == "r1"
+    assert bodies[-1]["confirm"] == "1999999999.abc"
+    described = server.object_action_run.__doc__ or ""
+    assert "한 뒤에만" in described and "짐작으로" in described
+
+
+def test_객체의_행동과_실행_기록을_읽는다() -> None:
+    ctx = _ctx("Bearer t")
+    offered = [{"key": "discontinue", "label": "단종 처리", "can_run": True, "why": ""}]
+    seen = _route(
+        {
+            ("GET", "/api/object-actions/objects/o1"): offered,
+            ("GET", "/api/object-actions/objects/o1/runs"): [{"action_key": "discontinue"}],
+        }
+    )
+    assert asyncio.run(server.object_actions(ctx, "o1"))[0]["key"] == "discontinue"
+    runs = asyncio.run(server.object_actions(ctx, "o1", runs=True))
+    assert runs[0]["action_key"] == "discontinue"
+    assert seen[-1].url.path == "/api/object-actions/objects/o1/runs"
 
 
 def test_데이터_규칙을_읽고_지운다() -> None:

@@ -28997,6 +28997,530 @@
         ]
       }
     },
+    "/api/object-actions": {
+      "get": {
+        "tags": [
+          "actions"
+        ],
+        "summary": "List Actions",
+        "description": "그 타입의 행동 전부(꺼진 것 포함) — 정의 › 타입 › 속성 창이 읽는다.",
+        "operationId": "list_actions_api_object_actions_get",
+        "parameters": [
+          {
+            "name": "type_slug",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "minLength": 1,
+              "maxLength": 64,
+              "title": "Type Slug"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ObjectActionOut"
+                  },
+                  "title": "Response List Actions Api Object Actions Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
+      },
+      "post": {
+        "tags": [
+          "actions"
+        ],
+        "summary": "Create Action",
+        "description": "행동을 정한다 — 칸 · 관계 · 입력 · 규칙을 지금 정의에 비춰 본 뒤 저장한다.",
+        "operationId": "create_action_api_object_actions_post",
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObjectActionIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectActionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
+      }
+    },
+    "/api/object-actions/{action_id}": {
+      "patch": {
+        "tags": [
+          "actions"
+        ],
+        "summary": "Update Action",
+        "operationId": "update_action_api_object_actions__action_id__patch",
+        "parameters": [
+          {
+            "name": "action_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Action Id"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ObjectActionPatch"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectActionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
+      },
+      "delete": {
+        "tags": [
+          "actions"
+        ],
+        "summary": "Delete Action",
+        "description": "지운다 — 실행 기록은 남는다(행동의 이름과 함께). 흐름에서 이 행동으로만 가던 걸음은 보통\n걸음이 된다.",
+        "operationId": "delete_action_api_object_actions__action_id__delete",
+        "parameters": [
+          {
+            "name": "action_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Action Id"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Successful Response"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
+      }
+    },
+    "/api/object-actions/{action_id}/runs": {
+      "get": {
+        "tags": [
+          "actions"
+        ],
+        "summary": "Action Runs",
+        "description": "그 행동의 실행 기록(최근 100) — 시스템 관리자.",
+        "operationId": "action_runs_api_object_actions__action_id__runs_get",
+        "parameters": [
+          {
+            "name": "action_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Action Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ActionRunRecordOut"
+                  },
+                  "title": "Response Action Runs Api Object Actions  Action Id  Runs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
+      }
+    },
+    "/api/object-actions/objects/{object_id}": {
+      "get": {
+        "tags": [
+          "actions"
+        ],
+        "summary": "Object Actions",
+        "description": "이 객체에서 이 사람에게 보이는 행동 — 켜진 것만. 못 하면 그 까닭(권한 · 정의 · 실행할 수\n있을 때).",
+        "operationId": "object_actions_api_object_actions_objects__object_id__get",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AvailableActionOut"
+                  },
+                  "title": "Response Object Actions Api Object Actions Objects  Object Id  Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      }
+    },
+    "/api/object-actions/objects/{object_id}/{key}/preview": {
+      "post": {
+        "tags": [
+          "actions"
+        ],
+        "summary": "Preview Action",
+        "description": "미리 보기 — 실행과 같은 코드를 지나고 전부 되돌린다. 답의 `confirm` 은 토큰이 이\n내용으로 실행할 때 그대로 보낸다(사람이 이 미리 보기를 확인한 뒤에만).",
+        "operationId": "preview_action_api_object_actions_objects__object_id___key__preview_post",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActionRunIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionRunOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      }
+    },
+    "/api/object-actions/objects/{object_id}/{key}/run": {
+      "post": {
+        "tags": [
+          "actions"
+        ],
+        "summary": "Run Action",
+        "description": "실행 — 효과 전부가 한 트랜잭션이다. 토큰(AI · 스크립트)은 `confirm` 이 없으면 실행하지\n않고 미리 보기와 실행 표시를 돌려준다 — **사람이 대화에서 그 미리 보기를 확인한 뒤에만**\n그 표시를 넣어 다시 부른다.",
+        "operationId": "run_action_api_object_actions_objects__object_id___key__run_post",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ActionRunIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActionRunOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "objects:write"
+        ]
+      }
+    },
+    "/api/object-actions/objects/{object_id}/runs": {
+      "get": {
+        "tags": [
+          "actions"
+        ],
+        "summary": "Object Runs",
+        "description": "이 객체의 실행 기록(최근 50) — 객체를 볼 수 있는 사람. 그 사람에게 가려진 칸에 들어간\n입력은 가린다.",
+        "operationId": "object_runs_api_object_actions_objects__object_id__runs_get",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/ActionRunRecordOut"
+                  },
+                  "title": "Response Object Runs Api Object Actions Objects  Object Id  Runs Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      }
+    },
     "/api/ext/caegroup/dt/defs": {
       "get": {
         "tags": [
@@ -32015,6 +32539,488 @@
         ],
         "title": "AccountWorkspaceOut",
         "description": "소속 한 줄 — **이름과 경로를 함께 준다.**\n\nslug 만 주면 화면은 「hq」 라고 쓰게 된다. 그것은 주소지 부서 이름이 아니고,\n사람은 자기 부서를 「본사」 로 안다."
+      },
+      "ActionChangeOut": {
+        "properties": {
+          "field": {
+            "type": "string",
+            "title": "Field"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "before": {
+            "title": "Before"
+          },
+          "after": {
+            "title": "After"
+          }
+        },
+        "type": "object",
+        "required": [
+          "field",
+          "label"
+        ],
+        "title": "ActionChangeOut"
+      },
+      "ActionEffect": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "set",
+              "link",
+              "unlink",
+              "notify"
+            ],
+            "title": "Kind"
+          },
+          "field": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Field"
+          },
+          "source": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "const",
+                  "input",
+                  "today",
+                  "clear"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Source"
+          },
+          "value": {
+            "title": "Value"
+          },
+          "input": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 40
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Input"
+          },
+          "relation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Relation"
+          },
+          "direction": {
+            "type": "string",
+            "enum": [
+              "out",
+              "in"
+            ],
+            "title": "Direction",
+            "default": "out"
+          },
+          "to": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "managers",
+                  "watchers",
+                  "both"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "To"
+          },
+          "via_relation": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via Relation"
+          },
+          "via_direction": {
+            "type": "string",
+            "enum": [
+              "out",
+              "in"
+            ],
+            "title": "Via Direction",
+            "default": "out"
+          },
+          "via_property": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Via Property"
+          },
+          "note": {
+            "type": "string",
+            "maxLength": 300,
+            "title": "Note",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind"
+        ],
+        "title": "ActionEffect",
+        "description": "효과 하나 — `kind` 가 정한 칸만 쓴다.\n\n- `set`(값 정하기): `field`(속성 키 · `status`) + `source`(`const` 정한 값 `value` ·\n  `input` 입력 `input` · `today` 오늘 · `clear` 빈 값)\n- `link` · `unlink`(관계 추가 · 해제): `relation` + `direction`(`out` 이 객체에서 · `in` 이\n  객체로) + `input`(상대를 선택하는 객체 입력 — 해제는 비우면 그 관계 전부)\n- `notify`(알림): `to`(`managers` 소유 부서 관리자 · `watchers` 지켜보는 사람 · `both`) +\n  이어진 객체로 넓히려면 `via_relation`(+`via_direction`) 또는 `via_property`(참조 칸) +\n  `note`(덧붙일 말)"
+      },
+      "ActionInput": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_]{0,39}$",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "data_type": {
+            "type": "string",
+            "enum": [
+              "text",
+              "text_long",
+              "number",
+              "date",
+              "bool",
+              "enum",
+              "object_ref"
+            ],
+            "title": "Data Type"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": false
+          },
+          "enum_options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "title": "Enum Options"
+          },
+          "ref_type_slug": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Type Slug"
+          },
+          "help": {
+            "type": "string",
+            "maxLength": 300,
+            "title": "Help",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "data_type"
+        ],
+        "title": "ActionInput",
+        "description": "입력 칸 하나 — 속성 정의와 같은 모양. 실행하는 사람이 그때 채운다."
+      },
+      "ActionLinkOut": {
+        "properties": {
+          "relation": {
+            "type": "string",
+            "title": "Relation"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "direction": {
+            "type": "string",
+            "title": "Direction"
+          },
+          "other_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Other Id"
+          },
+          "other_label": {
+            "type": "string",
+            "title": "Other Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "relation",
+          "label",
+          "direction",
+          "other_id",
+          "other_label"
+        ],
+        "title": "ActionLinkOut"
+      },
+      "ActionRunIn": {
+        "properties": {
+          "inputs": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Inputs"
+          },
+          "confirm": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 1000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm"
+          }
+        },
+        "type": "object",
+        "title": "ActionRunIn",
+        "description": "실행 — `inputs` 는 입력 키 → 값. `confirm` 은 **토큰(AI · 스크립트)의 실행에만** 쓴다 —\n같은 입력으로 미리 본(`…/preview`) 표시다. 없으면 실행하지 않고 미리 보기를 돌려준다."
+      },
+      "ActionRunOut": {
+        "properties": {
+          "ran": {
+            "type": "boolean",
+            "title": "Ran"
+          },
+          "run_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run Id"
+          },
+          "action_key": {
+            "type": "string",
+            "title": "Action Key"
+          },
+          "action_label": {
+            "type": "string",
+            "title": "Action Label"
+          },
+          "object_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Object Id"
+          },
+          "object_label": {
+            "type": "string",
+            "title": "Object Label"
+          },
+          "type_slug": {
+            "type": "string",
+            "title": "Type Slug"
+          },
+          "changes": {
+            "items": {
+              "$ref": "#/components/schemas/ActionChangeOut"
+            },
+            "type": "array",
+            "title": "Changes"
+          },
+          "linked": {
+            "items": {
+              "$ref": "#/components/schemas/ActionLinkOut"
+            },
+            "type": "array",
+            "title": "Linked"
+          },
+          "unlinked": {
+            "items": {
+              "$ref": "#/components/schemas/ActionLinkOut"
+            },
+            "type": "array",
+            "title": "Unlinked"
+          },
+          "notified": {
+            "type": "integer",
+            "title": "Notified"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "flow_warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectFlowWarningOut"
+            },
+            "type": "array",
+            "title": "Flow Warnings"
+          },
+          "rule_warnings": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectRuleWarningOut"
+            },
+            "type": "array",
+            "title": "Rule Warnings"
+          },
+          "rule_warnings_note": {
+            "type": "string",
+            "title": "Rule Warnings Note",
+            "default": ""
+          },
+          "confirm": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Confirm"
+          },
+          "message": {
+            "type": "string",
+            "title": "Message"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ran",
+          "run_id",
+          "action_key",
+          "action_label",
+          "object_id",
+          "object_label",
+          "type_slug",
+          "changes",
+          "linked",
+          "unlinked",
+          "notified",
+          "notes",
+          "flow_warnings",
+          "rule_warnings",
+          "message"
+        ],
+        "title": "ActionRunOut",
+        "description": "실행 · 미리 보기의 답 — 같은 모양이다(미리 보기는 `ran` 이 거짓이고 아무것도 안\n남았다)."
+      },
+      "ActionRunRecordOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "action_key": {
+            "type": "string",
+            "title": "Action Key"
+          },
+          "action_label": {
+            "type": "string",
+            "title": "Action Label"
+          },
+          "object_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Object Id"
+          },
+          "object_label": {
+            "type": "string",
+            "title": "Object Label"
+          },
+          "actor": {
+            "type": "string",
+            "title": "Actor"
+          },
+          "via": {
+            "type": "string",
+            "title": "Via"
+          },
+          "inputs": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Inputs"
+          },
+          "result": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Result"
+          },
+          "at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "action_key",
+          "action_label",
+          "object_id",
+          "object_label",
+          "actor",
+          "via",
+          "inputs",
+          "result",
+          "at"
+        ],
+        "title": "ActionRunRecordOut",
+        "description": "실행 기록 하나."
       },
       "AiToolOut": {
         "properties": {
@@ -35069,6 +36075,66 @@
           "created_at"
         ],
         "title": "AuditEntryOut"
+      },
+      "AvailableActionOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "run_by": {
+            "type": "string",
+            "title": "Run By"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ActionInput"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "conditions_text": {
+            "type": "string",
+            "title": "Conditions Text"
+          },
+          "effects_text": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Effects Text"
+          },
+          "can_run": {
+            "type": "boolean",
+            "title": "Can Run"
+          },
+          "why": {
+            "type": "string",
+            "title": "Why"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "description",
+          "run_by",
+          "inputs",
+          "conditions_text",
+          "effects_text",
+          "can_run",
+          "why"
+        ],
+        "title": "AvailableActionOut",
+        "description": "객체 하나에서 이 사람에게 보이는 행동."
       },
       "BLifeOut": {
         "properties": {
@@ -38645,6 +39711,25 @@
         ],
         "title": "CheckItemOut",
         "description": "정의 점검의 한 줄 — **지우거나 묶을 후보**(ADR 0092). 아무것도 안 바꾼다."
+      },
+      "CheckRuleOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "name"
+        ],
+        "title": "CheckRuleOut"
       },
       "CohortCellOut": {
         "properties": {
@@ -46892,6 +47977,17 @@
               }
             ],
             "title": "Action"
+          },
+          "action_label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Action Label"
           }
         },
         "type": "object",
@@ -55355,6 +56451,367 @@
         ],
         "title": "NotificationOut"
       },
+      "ObjectActionIn": {
+        "properties": {
+          "type_slug": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Type Slug"
+          },
+          "key": {
+            "type": "string",
+            "maxLength": 40,
+            "minLength": 1,
+            "pattern": "^[a-z][a-z0-9_]{0,39}$",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Label"
+          },
+          "description": {
+            "type": "string",
+            "maxLength": 2000,
+            "title": "Description",
+            "default": ""
+          },
+          "run_by": {
+            "type": "string",
+            "enum": [
+              "editors",
+              "members",
+              "managers"
+            ],
+            "title": "Run By",
+            "default": "editors"
+          },
+          "conditions": {
+            "items": {
+              "$ref": "#/components/schemas/ConditionOut"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Conditions"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ActionInput"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Inputs"
+          },
+          "effects": {
+            "items": {
+              "$ref": "#/components/schemas/ActionEffect"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "minItems": 1,
+            "title": "Effects"
+          },
+          "check_rule_ids": {
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "type": "array",
+            "maxItems": 20,
+            "title": "Check Rule Ids"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active",
+            "default": true
+          },
+          "sort": {
+            "type": "integer",
+            "maximum": 10000.0,
+            "minimum": 0.0,
+            "title": "Sort",
+            "default": 0
+          }
+        },
+        "type": "object",
+        "required": [
+          "type_slug",
+          "key",
+          "label",
+          "effects"
+        ],
+        "title": "ObjectActionIn"
+      },
+      "ObjectActionOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "type_slug": {
+            "type": "string",
+            "title": "Type Slug"
+          },
+          "type_label": {
+            "type": "string",
+            "title": "Type Label"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "run_by": {
+            "type": "string",
+            "title": "Run By"
+          },
+          "conditions": {
+            "items": {
+              "$ref": "#/components/schemas/ConditionOut"
+            },
+            "type": "array",
+            "title": "Conditions"
+          },
+          "conditions_text": {
+            "type": "string",
+            "title": "Conditions Text"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/ActionInput"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "effects": {
+            "items": {
+              "$ref": "#/components/schemas/ActionEffect"
+            },
+            "type": "array",
+            "title": "Effects"
+          },
+          "effects_text": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Effects Text"
+          },
+          "check_rules": {
+            "items": {
+              "$ref": "#/components/schemas/CheckRuleOut"
+            },
+            "type": "array",
+            "title": "Check Rules"
+          },
+          "is_active": {
+            "type": "boolean",
+            "title": "Is Active"
+          },
+          "sort": {
+            "type": "integer",
+            "title": "Sort"
+          },
+          "broken": {
+            "type": "string",
+            "title": "Broken"
+          },
+          "runs": {
+            "type": "integer",
+            "title": "Runs"
+          },
+          "last_run_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Run At"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type_slug",
+          "type_label",
+          "key",
+          "label",
+          "description",
+          "run_by",
+          "conditions",
+          "conditions_text",
+          "inputs",
+          "effects",
+          "effects_text",
+          "check_rules",
+          "is_active",
+          "sort",
+          "broken",
+          "runs",
+          "last_run_at",
+          "created_at",
+          "updated_at"
+        ],
+        "title": "ObjectActionOut"
+      },
+      "ObjectActionPatch": {
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 200,
+                "minLength": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "description": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 2000
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Description"
+          },
+          "run_by": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "editors",
+                  "members",
+                  "managers"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Run By"
+          },
+          "conditions": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ConditionOut"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Conditions"
+          },
+          "inputs": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ActionInput"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inputs"
+          },
+          "effects": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ActionEffect"
+                },
+                "type": "array",
+                "maxItems": 20,
+                "minItems": 1
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Effects"
+          },
+          "check_rule_ids": {
+            "anyOf": [
+              {
+                "items": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "type": "array",
+                "maxItems": 20
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Check Rule Ids"
+          },
+          "is_active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Active"
+          },
+          "sort": {
+            "anyOf": [
+              {
+                "type": "integer",
+                "maximum": 10000.0,
+                "minimum": 0.0
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Sort"
+          }
+        },
+        "type": "object",
+        "title": "ObjectActionPatch",
+        "description": "보낸 칸만 바뀐다. 키는 바꾸지 않는다."
+      },
       "ObjectBatchIn": {
         "properties": {
           "type_slug": {
@@ -57303,6 +58760,13 @@
             },
             "type": "array",
             "title": "Flows"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/TypeActionOut"
+            },
+            "type": "array",
+            "title": "Actions"
           }
         },
         "type": "object",
@@ -73637,6 +75101,108 @@
           "orphan_count"
         ],
         "title": "TreeOut"
+      },
+      "TypeActionInputOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "data_type": {
+            "type": "string",
+            "title": "Data Type"
+          },
+          "required": {
+            "type": "boolean",
+            "title": "Required",
+            "default": false
+          },
+          "enum_options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Enum Options"
+          },
+          "ref_type_slug": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ref Type Slug"
+          },
+          "help": {
+            "type": "string",
+            "title": "Help",
+            "default": ""
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "data_type"
+        ],
+        "title": "TypeActionInputOut",
+        "description": "행동의 입력 칸 하나 — 속성 정의와 같은 모양."
+      },
+      "TypeActionOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description",
+            "default": ""
+          },
+          "run_by": {
+            "type": "string",
+            "title": "Run By"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/TypeActionInputOut"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "when": {
+            "type": "string",
+            "title": "When"
+          },
+          "effects": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Effects"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "run_by",
+          "inputs",
+          "when",
+          "effects"
+        ],
+        "title": "TypeActionOut",
+        "description": "그 타입의 켜진 행동 하나(ADR 0121 2단계) — 정해진 변경 여럿을 이름 하나로. AI 는 칸을\n하나씩 바꾸는 대신 행동을 부른다(미리 보기 → 사람의 확인 → 실행)."
       },
       "TypeEdgeOut": {
         "properties": {

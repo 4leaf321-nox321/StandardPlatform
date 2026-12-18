@@ -38,6 +38,7 @@ from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.modules.actions.models import ObjectAction
 from app.modules.datasources import ra_reports
 from app.modules.datasources.models import DataSource
 from app.modules.graph.models import MapCounted, MapHubKey, MapLayout
@@ -321,6 +322,29 @@ def _rule_conditions(raw: list[Any], walker: Walker, root: str | None) -> list[A
     return found
 
 
+def _action_parts(
+    action: ObjectAction, rename: Rename, walker: Walker, root: str | None
+) -> tuple[list[Any], list[Any], list[Any]]:
+    """행동(ADR 0121 2단계)의 조건 · 효과 · 입력 — 조건은 데이터 규칙과 같은 길로, 효과의 칸은
+    그 타입의 칸 · 관계는 관계 종류 slug · 입력은 가리키는 타입 slug 로."""
+    conditions = _rule_conditions(list(action.conditions or []), walker, root)
+    effects = copy.deepcopy(list(action.effects or []))
+    for one in effects:
+        if not isinstance(one, dict):
+            continue
+        for name in ("field", "via_property"):
+            if isinstance(one.get(name), str) and one[name] != "status":
+                one[name] = rename.key(root, one[name])
+        for name in ("relation", "via_relation"):
+            if isinstance(one.get(name), str):
+                one[name] = rename.relation(one[name])
+    inputs = copy.deepcopy(list(action.inputs or []))
+    for one in inputs:
+        if isinstance(one, dict) and isinstance(one.get("ref_type_slug"), str):
+            one["ref_type_slug"] = rename.slug(one["ref_type_slug"])
+    return conditions, effects, inputs
+
+
 def _view_specs(view: SavedView, walker: Walker, root: str | None) -> tuple[Any, Any]:
     query = copy.deepcopy(view.query or {})
     for one in query.get("conditions") or []:
@@ -489,6 +513,23 @@ def _common_places(db: Session, rename: Rename, walker: Walker, out: Plan) -> No
             rules += 1
             out.edits.append(_setter(rule, "conditions", conditions))
     out.place("데이터 규칙(조건)", rules)
+
+    # 행동(ADR 0121 2단계) — 조건 주소 · 효과의 칸과 관계 · 입력이 가리키는 타입. 키는
+    # 그대로다.
+    actions = 0
+    for action in db.scalars(select(ObjectAction)):
+        root = types[action.type_id].slug if action.type_id in types else None
+        conditions, effects, inputs = _action_parts(action, rename, walker, root)
+        if (
+            conditions != list(action.conditions or [])
+            or effects != list(action.effects or [])
+            or inputs != list(action.inputs or [])
+        ):
+            actions += 1
+            out.edits.append(_setter(action, "conditions", conditions))
+            out.edits.append(_setter(action, "effects", effects))
+            out.edits.append(_setter(action, "inputs", inputs))
+    out.place("행동(조건 · 효과 · 입력)", actions)
 
     metrics = 0
     for metric in db.scalars(select(MetricDef)):

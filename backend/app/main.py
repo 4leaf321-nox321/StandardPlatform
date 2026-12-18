@@ -29,6 +29,7 @@ from app.database import SessionLocal, engine, get_db
 from app.logging_setup import setup_logging
 from app.modules.accounts import routes as accounts_routes
 from app.modules.accounts import services as accounts_services
+from app.modules.actions import routes as actions_routes
 from app.modules.aiexamples import routes as aiexamples_routes
 from app.modules.audit import routes as audit_routes
 from app.modules.auth import delegation
@@ -201,6 +202,8 @@ def _api_router(settings: Settings) -> APIRouter:
     router.include_router(rules_routes.router)
     # 상태 흐름 — 선택 속성이 바뀔 수 있는 값의 걸음, 흐름 밖 변경의 기록(ADR 0121).
     router.include_router(flows_routes.router)
+    # 행동 — 정해진 변경 여럿을 이름 하나로, 미리 보기 → 실행(ADR 0121 2단계).
+    router.include_router(actions_routes.router)
 
     # --- 확장의 라우터 ---------------------------------------------------
     # 코어는 확장을 import 하지 않는다. 이름으로 찾아 붙이는 자리가 여기 하나다.
@@ -399,6 +402,12 @@ def _register_extensions() -> None:
     # 미리 보기는 지난 기록에 대어 보는 읽기다.
     scopes.register_write_scope("/api/state-flows", "ontology:write")
     scopes.register_read_only_post("/api/state-flows/preview")
+    # 행동(ADR 0121 2단계) — 정하기는 정의 범위(시스템 관리자만, 라우트), 객체에서 실행하기는
+    # 객체를 바꾸는 일이라 객체 범위다. 미리 보기는 해 보고 되돌리는 읽기다. 토큰의 실행은 미리
+    # 본 그 내용(`confirm`)에만 묶인다.
+    scopes.register_write_scope("/api/object-actions", "ontology:write")
+    scopes.register_write_scope("/api/object-actions/objects", "objects:write")
+    scopes.register_read_only_post_pattern("/api/object-actions/objects/*/*/preview")
     # 그러나 **정의를 바꾸는 두 자리는 정의 범위다** — RA 보고서 기록 타입 만들기와 코어 구독
     # (허브의 정의를 받아 적용 · 보류된 정의 변경 승인). 전에는 `objects:write` 만 받은 토큰이
     # 이 길로 타입 · 칸을 만들었다(「객체만 넣게」 하려던 토큰).
@@ -508,6 +517,9 @@ _TOKEN_ADMIN_ONLY: tuple[tuple[str, str], ...] = (
     ("DELETE", "/api/data-rules/*"),
     # 상태 흐름의 삭제(ADR 0121) — 흐름 밖 변경의 기록도 함께 간다.
     ("DELETE", "/api/state-flows/*"),
+    # 행동의 수정 · 삭제(ADR 0121 2단계) — 정의 범위의 토큰이라도 바꾸기는 사람이 화면에서.
+    ("PATCH", "/api/object-actions/*"),
+    ("DELETE", "/api/object-actions/*"),
 )
 
 

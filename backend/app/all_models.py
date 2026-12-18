@@ -27,6 +27,7 @@ from app.extensions.caegroup.models import (
 )
 from app.extensions.jajuverify.models import JvGroup, JvMeeting, JvPresence, JvRow
 from app.modules.accounts.models import User
+from app.modules.actions.models import ObjectAction, ObjectActionRun
 from app.modules.aiexamples.models import CallExample
 from app.modules.audit.models import AccessLog, AuditEntry, CutQuestion, RequestTiming
 from app.modules.auth.models import PersonalAccessToken, PortalLaunchJti, RefreshToken
@@ -163,6 +164,8 @@ __all__ = [
     "Notice",
     "NoticeRead",
     "Notification",
+    "ObjectAction",
+    "ObjectActionRun",
     "ObjectAlias",
     "ObjectDocument",
     "ObjectDocumentMention",

@@ -7,7 +7,7 @@
 
 import { Route } from 'lucide-react'
 
-import { MODE_LABELS, flowApi } from '@/modules/flows/api'
+import { MODE_LABELS, actionOnly, flowApi } from '@/modules/flows/api'
 import type { FlowWarning } from '@/modules/flows/api'
 import { Alert, AlertDescription, AlertTitle } from '@/shared/components/ui/alert'
 import { Badge } from '@/shared/components/ui/badge'
@@ -41,7 +41,7 @@ export function ObjectFlows({ objectId, version }: { objectId: string; version?:
             {one.nexts.length === 0
               ? '없음(마지막 값)'
               : one.nexts
-                  .map((next) => (next.action ? `${next.value}(행동으로만)` : next.value))
+                  .map((next) => actionOnly(next.value, next.action, next.action_label))
                   .join(' · ')}
           </p>
           {one.recent.length > 0 && (

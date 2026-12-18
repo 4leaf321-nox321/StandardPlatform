@@ -56,6 +56,8 @@ const ACTION_LABEL: Record<string, string> = {
   'object.update': '고침',
   'object.delete': '지움',
   'object.merge': '합침',
+  // 행동(ADR 0121 2단계) — 정해 둔 변경 묶음 하나. 사유 칸에 「행동: 이름」 이 선다.
+  'object.action': '행동 실행',
   // 지운 객체 되살리기(ADR 0106).
   'object.undelete': '되살림',
   'object.relation.add': '관계 맺음',

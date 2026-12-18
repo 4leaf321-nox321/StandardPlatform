@@ -329,6 +329,22 @@ export interface FlowStep {
   action?: string | null
 }
 
+/**
+ * 타입의 행동 하나(ADR 0121 2단계) — 스키마에 실린다(켜진 것만). 그 사람이 못 보는 칸을 쓰는 행동은
+ * 빠진다. 정의 전체는 `actionApi.list`(시스템 관리자).
+ */
+export interface TypeAction {
+  key: string
+  label: string
+  description: string
+  run_by: string
+  inputs: { key: string; label: string; data_type: string; required: boolean }[]
+  /** 실행할 수 있을 때를 사람의 말로 — 비면 언제나. */
+  when: string
+  /** 효과마다 한 줄. */
+  effects: string[]
+}
+
 /** 타입의 상태 흐름 하나(ADR 0121) — 스키마에 실린다. 그 사람이 못 보는 칸의 흐름은 빠진다. */
 export interface TypeFlow {
   property: string
@@ -344,8 +360,12 @@ export interface OntologySchema {
   groups: NavGroupRow[]
   /** 여러 타입이 따르는 공통 모양 — 구현 타입은 `types[].interface_slugs`. */
   interfaces?: (ObjectInterface & { properties: PropertyDef[] })[]
-  /** `flows` 는 상태 흐름(ADR 0121) — 시험 자료에는 없을 수 있다. */
-  types: (ObjectType & { properties: PropertyDef[]; flows?: TypeFlow[] })[]
+  /** `flows` 는 상태 흐름, `actions` 는 행동(ADR 0121) — 시험 자료에는 없을 수 있다. */
+  types: (ObjectType & {
+    properties: PropertyDef[]
+    flows?: TypeFlow[]
+    actions?: TypeAction[]
+  })[]
   relation_types: RelationType[]
   /** 참조 칸을 관계 모양으로 — 타입 사이의 길은 이것과 relation_types 를 합친 것. */
   reference_edges?: ReferenceEdge[]

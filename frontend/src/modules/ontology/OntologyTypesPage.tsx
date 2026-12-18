@@ -14,6 +14,7 @@ import { Eye, Settings2 } from 'lucide-react'
 import { PropertyEditor } from '@/modules/ontology/PropertyEditor'
 import { TypeEditDialog } from '@/modules/ontology/TypeEditDialog'
 import { TypeExamples } from '@/modules/ontology/TypeExamples'
+import { TypeActions } from '@/modules/actions/TypeActions'
 import { TypeFlows } from '@/modules/flows/TypeFlows'
 import { TypeRules } from '@/modules/rules/TypeRules'
 import { ManagedBadge } from '@/modules/ontology/ManagedBadge'
@@ -252,6 +253,16 @@ export default function OntologyTypesPage() {
               typeSlug={propertyTarget.slug}
               typeLabel={propertyTarget.label}
               properties={propertyTarget.properties}
+              readOnly={Boolean(propertyTarget.managed_by)}
+              onChanged={reload}
+            />
+            <TypeActions
+              key={`actions-${propertyTarget.slug}`}
+              typeSlug={propertyTarget.slug}
+              typeLabel={propertyTarget.label}
+              properties={propertyTarget.properties}
+              relationTypes={schema?.relation_types ?? []}
+              types={types}
               readOnly={Boolean(propertyTarget.managed_by)}
               onChanged={reload}
             />
