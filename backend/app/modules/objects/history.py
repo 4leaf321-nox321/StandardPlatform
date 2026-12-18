@@ -200,12 +200,33 @@ def _hidden_ends(db: Session, viewer: User | None, rows: list[AuditEntry]) -> se
         return set()
     ends: set[uuid.UUID] = set()
     for entry in rows:
-        if entry.target_table == "objects":
+        if entry.action == MENTION_DECIDE:
+            # 문서 속 이름(ADR 0122)의 판단 — 가리킨 객체의 이름을 박아 둔다.
+            names: tuple[str, ...] = ("target",)
+        elif entry.target_table == "objects":
             continue
-        for name in ("src", "dst"):
+        else:
+            names = ("src", "dst")
+        for name in names:
             with contextlib.suppress(ValueError):
                 ends.add(uuid.UUID(str((entry.changes or {}).get(name))))
     return {str(one) for one in system.hidden_objects(db, viewer, ends)}
+
+
+#: 문서 속 이름의 판단(ADR 0122) — 문서를 가진 객체의 이력에 선다. 값이 아니라 그 시점의 값이
+#: 없다.
+MENTION_DECIDE = "mention.decide"
+_MENTION_STATUS = {"open": "확인 전", "linked": "연결", "dismissed": "아님"}
+
+
+def _mention_reason(changes: dict[str, Any], hidden: set[str]) -> str:
+    """「BT2041」 → 부품 「BT-2041」: 확인 전 → 연결 — 못 보는 객체는 이름을 가린다."""
+    target = str(changes.get("target") or "")
+    label = system.HIDDEN_LABEL if target in hidden else str(changes.get("target_label") or "")
+    kind = str(changes.get("target_type") or "")
+    before = _MENTION_STATUS.get(str(changes.get("before")), str(changes.get("before")))
+    after = _MENTION_STATUS.get(str(changes.get("after")), str(changes.get("after")))
+    return f"「{changes.get('surface') or ''}」 → {kind} 「{label}」: {before} → {after}"
 
 
 def _ids_in(value: Any) -> set[str]:
@@ -347,6 +368,19 @@ def history_of(db: Session, row: ObjectInstance, *, viewer: User | None = None) 
         if alias:
             changes = _translated(changes, alias)
         snapshot: Snapshot | None = None
+        if entry.action == MENTION_DECIDE:
+            # 문서 속 이름의 판단 — 값은 그대로라 그 시점의 값을 붙이지 않는다.
+            out.append(
+                Entry(
+                    id=entry.id,
+                    at=entry.created_at,
+                    actor_label=entry.actor_label,
+                    action=entry.action,
+                    reason=_mention_reason(changes, hidden),
+                    kind="object",
+                )
+            )
+            continue
         if entry.action == "object.document":
             # 문서의 판 — 속성 값은 그대로라 그 시점의 값을 붙이지 않는다(눌러도 열 것이 없다).
             out.append(
@@ -638,6 +672,11 @@ def snapshot_at(
             if entry.document is not None:
                 raise Conflict(
                     code("OBJECTS", 60), "문서는 그 문서의 「판 이력」 에서 복원합니다."
+                )
+            if entry.action == MENTION_DECIDE:
+                raise Conflict(
+                    code("OBJECTS", 60),
+                    "문서 속 이름의 판단은 값을 바꾸지 않아 되돌릴 값이 없습니다.",
                 )
             if entry.snapshot is None:
                 raise Conflict(code("OBJECTS", 60), "관계 기록에는 되돌릴 값이 없습니다.")

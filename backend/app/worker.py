@@ -49,6 +49,9 @@ SEMANTIC_CHECK_EVERY = 300.0
 #: 작업은 다른 작업이 기다리면 비켜 주므로(`misses.refresh`) 짧게 봐도 된다 — 새로 세 번을 넘긴
 #: 줄이 몇 분 안에 셈해진다.
 ALIAS_SUGGEST_CHECK_EVERY = 60.0
+#: 문서 속 이름 찾기(ADR 0122)의 차례를 보는 간격 — 고친 문서가 1분 안에 다시 찾아진다. 작업은
+#: 다른 작업이 기다리면 비켜 준다(`mentions.scan.run`).
+MENTION_SCAN_CHECK_EVERY = 60.0
 #: 예상보다 오래 도는 작업(`services.notify_overruns`)을 보는 간격 — 문턱이 시간 단위라
 #: 10분이면 넉넉하다. 알림은 작업마다 한 번이다.
 OVERRUN_CHECK_EVERY = 600.0
@@ -214,6 +217,7 @@ class Worker:
             Step("rule_schedule", "데이터 규칙 밤 확인", MAP_CHECK_EVERY),
             Step("semantic", "뜻으로 찾기 자동 계산", SEMANTIC_CHECK_EVERY),
             Step("alias_suggest", "별칭 후보 「이것 아닐까」 계산", ALIAS_SUGGEST_CHECK_EVERY),
+            Step("mention_scan", "문서 속 이름 찾기", MENTION_SCAN_CHECK_EVERY),
             Step("overrun", "오래 실행 중인 작업 알림", OVERRUN_CHECK_EVERY),
             Step("purge", "오래된 기록 정리", PURGE_EVERY),
         ]
@@ -363,6 +367,15 @@ class Worker:
         with SessionLocal() as db:
             if misses.schedule(db):
                 log.info("별칭 후보 「이것 아닐까」 셈을 넣었습니다")
+
+    def _mention_scan(self) -> None:
+        # 문서 속 이름 찾기도 **넣기만** 한다 — 켠 타입이 없거나 찾을 문서가 없으면 안 넣는다.
+        from app.modules.mentions import scan
+
+        with SessionLocal() as db:
+            queued = scan.schedule(db)
+        if queued:
+            log.info("문서 속 이름 찾기를 넣었습니다: %s", queued)
 
     def _overrun(self) -> None:
         # 박동은 살아 있는데 그 종류의 예상 최대 소요를 넘긴 작업 — 죽이지 않고 알리기만 한다.

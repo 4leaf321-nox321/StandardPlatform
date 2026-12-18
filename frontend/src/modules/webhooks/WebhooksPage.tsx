@@ -41,6 +41,7 @@ const EVENT_PRESETS: [string, string][] = [
   ['object.relation.*', '관계 맺음·끊음'],
   ['object.attachment.*', '첨부 추가·삭제'],
   ['ontology.*', '정의 변경'],
+  ['mention.*', '문서 속 이름 (연결·아님·찾을 타입)'],
 ]
 
 export default function WebhooksPage() {

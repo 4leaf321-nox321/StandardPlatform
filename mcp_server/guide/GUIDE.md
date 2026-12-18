@@ -34,6 +34,7 @@ GUIDE_VERSION: 2026-12-12a
 | 객체 찾기 | `objects_list(type_slug, q=, properties=, conditions=)` | 화면과 같은 거르기. **0건이면 `diagnosis` 를 읽는다** |
 | **목록을 끝까지 다 받기** — 수천 · 수만 줄 | `objects_list(cursor="start", limit=2000)` → 응답의 `next_cursor` 를 그대로 다음 `cursor` 로 | `offset` 으로 넘기면 뒤로 갈수록 느려진다(2,000만 건 표). 커서는 id 차례 · 전체 수는 첫 쪽에서만(ADR 0079). **세려면 받지 말고 통계 · 전수 집계** |
 | **긴 글(백서 · 위키 페이지) 읽기 · 쓰기** | `document_read` → `document_write(body, base_revision)` · 판 목록 `document_revisions` · 판 · sha256 만 `document_read(body=False)` | 문서 속성(`data_type: document`)만. **읽은 판을 `base_revision` 으로** — 그사이 바뀌었으면 거절된다(덮어쓰지 않는다). 객체는 `[이름](/o/<타입>/<id>)` 링크로 가리킨다. **로컬 파일(Word 에서 꺼낸 것 · 여러 건)은 옮겨 적지 않는다** — 정제 키트의 `document_push` |
+| **이 객체가 나온 문서**(회의록 · 보고서 · 백서) | `object_mentions(object_id)` — 링크 · 연결한 이름(문장과 함께), 확인 전은 `unconfirmed` 로 따로. 확인 전을 정하기는 `review_list(kind="document_name")` → `review_decide`(사람 확인 뒤) |
 | 여러 타입을 한 개념으로 — 「설비 전부」 | `objects_list(<인터페이스 slug>)` · `objects_summary(<인터페이스>, group_by="type")` | **읽기만.** 줄의 `type_slug` 가 실제 타입 — 상세 · 고치기는 그것으로 |
 | 몇 건인가 — 부서별·등급별·개발사 국가별 | `objects_summary(type_slug, group_by=, conditions=)` | **목록을 받아 직접 세지 않는다.** 「(비어 있음)」·「그 밖에」·`overlap` 을 함께 말한다 |
 | **비율 · 추이 · 코호트** — 「판매월별 누적 인입률」 「생산월 x 공장별 건수」 | `metric_list` → `metric_query(slug, shape=)` | **미리 세어 둔 값**이다 — `computed_at` · `stale` · `overlap` 을 함께 말한다. 없으면 `metric_define(apply=false)` 로 제안 |
@@ -802,6 +803,15 @@ objects_summary("equip", group_by="type")        # 어느 타입이 몇 건
 의 줄은 `group=True` 로 접힌다. 복원(화면)은 확정한 관계를 해제하고 제안을 다시 연다(그 뒤 관계가
 수정됐으면 하지 않는다). 네가 낸 제안을 네가 「추천대로 모두」 로 확정하지 않는다 — 사람이 말한 것만.
 
+**문서 속 이름**(`document_name`, ADR 0122) — 문서 본문에 링크 없이 적힌 객체 이름마다 한 줄(그
+문장 · 무엇으로 맞았나 · 몇 번 · 같은 말에 맞은 다른 객체). 후보는 `linked`(연결 — 그 객체의 「언급한
+문서」 에) · `dismissed`(아님 — 계속 적혀 있어도 다시 묻지 않음). 같은 말에 맞은 다른 객체가 없을
+때만 추천이 `linked` 이고, 확신도는 식별자 0.95 · 표기만 다른 식별자 0.9 · 이름 · 별칭 0.85 다 —
+「추천대로 모두」(문턱 0.9)는 식별자로 맞은 것만 연결한다. 이름은 「후면 커버」 처럼 문장의 보통 말과
+겹칠 수 있으니 문장을 사람에게 보이고 정하게 한다. 같은 문서의 같은 말은 `group=True` 로 접힌다
+(「N10」 이 모델과 판매 모델에 다 맞으면 맞는 하나를 `linked`, 나머지를 `dismissed`). 본문은
+고치지 않는다 — 링크를 넣고 싶으면 `document_write` 는 따로, 사람이 말한 것만.
+
 **낡은 파생물**(`stale_lineage`, ADR 0041) — 바로 낡은 파생물마다 한 줄(어느 원천이 어떻게
 바뀌었나). 후보는 `checked`(영향 없음 확인) · `rebuilt`(다시 만들었음)이고 추천은 `checked` 지만
 **확신도가 없다** — 영향이 있는지는 규칙이 모른다. 줄마다 사람이 정한 것만 `decisions` 로 보낸다
@@ -1144,7 +1154,11 @@ objects_summary("equip", group_by="type")        # 어느 타입이 몇 건
   문장을 바꿔 쓰지 말고, 요약 · 정리는 원문에 있는 것만.
 - **객체를 가리킬 때는 링크로** — `[N12 카메라](/o/part/<객체 id>)`. id 는 `object_resolve` ·
   `objects_list` 로 찾는다(짐작하지 않는다). 저장하면 그 객체의 상세에 「이 객체를 언급한 문서」 로
-  모인다. 이름만 적으면 아무것도 이어지지 않는다.
+  모인다. 이름만 적으면 시스템 관리자가 켠 타입일 때 **「문서 속 이름」**(ADR 0122)으로 찾혀 1분
+  안에 「확인 전」 이 되고, 사람이 「연결」 해야 모인다 — 아는 객체는 처음부터 링크로 쓴다.
+- **「이 객체가 나온 문서」** 는 `object_mentions(object_id)` — `mentions`(링크 · 연결한 이름, 그
+  자리의 문장)와 `unconfirmed`(이름이 적혔는데 아직 확인 전). 확인 전은 언급이 아니다 — 답할 때
+  「이름이 적힌 문서(확인 전)」 로 나눠 말한다.
 - **본문 없이 판 · sha256 만** — `document_read(body=False)`(답의 `body` 는 빈 글자, `sha256` 은 본문의
   UTF-8 · 줄바꿈 `\n` 의 것). `document_write` 의 답에도 `sha256` 이 온다 — 쓴 것을 대조하려고 본문을
   다시 받지 않는다.

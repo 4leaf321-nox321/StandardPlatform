@@ -2403,6 +2403,10 @@ async def review_list(
     처리하는 적용 대기 계획 · 선 기다림. **낡은 파생물**(`stale_lineage`, ADR 0041)은 바로 낡은
     파생물마다 한 줄 — 후보 `checked`(영향 없음 확인) · `rebuilt`(다시 만들었음), 확신도가 없어
     줄마다 사람이 정한다(처리는 `lineage_repin` 과 같은 다시 고정).
+    **문서 속 이름**(`document_name`, ADR 0122)은 문서 본문에 링크 없이 적힌 객체 이름마다 한
+    줄 — 후보 `linked`(연결 — 그 객체의 「언급한 문서」 에) · `dismissed`(아님 — 다시 묻지
+    않음), 같은 말에 맞은 다른 객체가 없을 때만 추천하고 식별자로 맞은 것만 확신도 0.9 를
+    넘는다. 같은 문서의 같은 말은 `group=True` 로 접힌다. 본문은 고치지 않는다.
 
     줄마다 `question`(물음) · `evidence`(근거) · `choices`(후보, `score`) · `recommended` ·
     `confidence`(0~1) · `reason`(왜 이 추천인가) · `rows`(한 결정이 손대는 줄 수) · `blocked`
@@ -3628,7 +3632,8 @@ async def document_write(
 
     본문은 마크다운(제목 · 목록 · 표). 객체를 가리킬 때는
     **`[이름](/o/<타입 slug>/<객체 id>)`** 링크로 쓴다 — 그 객체의 상세에 「이 객체를 언급한
-    문서」 로 모인다. 100만 자까지.
+    문서」 로 모인다. 링크 없이 이름만 적으면 시스템 관리자가 켠 타입일 때 「문서 속 이름」
+    으로 찾혀 사람이 확인한 뒤에야 모인다(ADR 0122) — 아는 객체는 링크로. 100만 자까지.
     Word 원본은 마크다운으로 바꿔 넣는다(제목 → `#`, 표 → `|` 표).
 
     **그림(ADR 0056)** — `attachment_upload_prepare(field=<이 문서 키>)` 로 먼저 올리고, 돌아온
@@ -3653,6 +3658,23 @@ async def document_revisions(ctx: Context, type_slug: str, object_id: str, key: 
         ctx,
         f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/documents/{_seg(key)}/revisions",
     )
+
+
+@tool()
+async def object_mentions(ctx: Context, object_id: str) -> Any:
+    """**이 객체를 언급한 문서**(ADR 0053 · 0122) — 「이 부품이 나온 회의록 · 보고서」 를
+    물을 때.
+
+    - `mentions` — 본문의 링크(`via=link`)와 사람이 연결한 이름(`via=name`). 줄마다 문서를
+      가진 객체(`object_id` · `type_slug` · `label`) · 문서 칸(`key` · `property_label`) ·
+      그 자리의 문장(`snippet`). 본문 전체는 `document_read` 로.
+    - `unconfirmed` — 이 객체의 이름이 링크 없이 적혔는데 **아직 사람이 확인 전**인 문서
+      (`unconfirmed_total` 이 전체 수). 확인 전은 「언급한 문서」 가 아니다 — 답할 때 「이름이
+      적힌 문서(확인 전)」 로 따로 말한다.
+    - 확인 전을 연결 · 아님으로 정하는 것은 검토함의 종류 「문서 속 이름」 이다 —
+      `review_list(kind="document_name")` → `review_decide`(미리 보기를 사람에게 보이고
+      확인받은 뒤에). 이 도구로는 정하지 못한다."""
+    return await _get(ctx, f"/api/mentions/objects/{_seg(object_id)}")
 
 
 @tool(writes="id")

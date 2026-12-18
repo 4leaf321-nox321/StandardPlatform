@@ -15,6 +15,7 @@ import type { FlowWarning } from '@/modules/flows/api'
 import { FlowWarningsNotice, ObjectFlows } from '@/modules/flows/ObjectFlows'
 import { GraphMetricsPanel } from '@/modules/graph/GraphMetricsPanel'
 import { GraphPanel } from '@/modules/graph/GraphPanel'
+import { ObjectMentions } from '@/modules/mentions/ObjectMentions'
 import { AxisProfile } from '@/modules/metrics/AxisProfile'
 import { ontologyApi } from '@/modules/ontology/api'
 import { isDetached } from '@/modules/ontology/kinds'
@@ -38,7 +39,6 @@ import { DeletedNotice } from '@/modules/objects/DeletedNotice'
 import { RuleViolations } from '@/modules/rules/RuleViolations'
 import { ObjectHistory } from '@/modules/objects/ObjectHistory'
 import { DocumentPanel } from '@/modules/objects/DocumentPanel'
-import { MentionsPanel } from '@/modules/objects/MentionsPanel'
 import { isStaleEdit } from '@/modules/objects/staleEdit'
 import { ApiError } from '@/shared/api/client'
 import { EmptyState } from '@/shared/components/EmptyState'
@@ -626,10 +626,9 @@ function ObjectProfile() {
           {!isSystem && <ObjectFlows objectId={row.id} version={row.updated_at} />}
           <LogCounts objectId={objectId} counts={profile.data.log_counts ?? []} />
 
-          {/* 이 객체를 링크로 가리킨 문서(ADR 0053) — 없으면 안 선다. */}
-          {ownSide && (
-            <MentionsPanel typeSlug={typeSlug} objectId={objectId} reloadKey={profile.data} />
-          )}
+          {/* 이 객체를 언급한 문서 — 링크(ADR 0053)와 연결한 이름 · 확인 전(ADR 0122). 없으면
+              안 선다. */}
+          {ownSide && <ObjectMentions objectId={objectId} reloadKey={profile.data} />}
 
           {/* 이 객체가 쓰인 장표 — 주제이거나 마지막으로 열었을 때 실렸거나(ADR 0037). 없으면 안 선다. */}
           <UsedInSlides objectId={objectId} />

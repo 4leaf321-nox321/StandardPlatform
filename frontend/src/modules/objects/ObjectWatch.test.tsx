@@ -37,6 +37,15 @@ vi.mock('@/modules/actions/api', async (original) => ({
     objectRuns: vi.fn().mockResolvedValue([]),
   },
 }))
+// 이 객체를 언급한 문서는 따로 시험한다(`modules/mentions/mentions.test`).
+vi.mock('@/modules/mentions/api', async (original) => ({
+  ...(await original<typeof import('@/modules/mentions/api')>()),
+  mentionApi: {
+    ofObject: vi
+      .fn()
+      .mockResolvedValue({ mentions: [], unconfirmed: [], unconfirmed_total: 0, notes: [] }),
+  },
+}))
 // 축 객체의 「기록 요약」 이 지표 목록을 묻는다 — 여기서는 지표가 없다.
 vi.mock('@/modules/metrics/api', () => ({ metricsApi: { list: vi.fn().mockResolvedValue([]) } }))
 

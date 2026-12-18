@@ -52,6 +52,9 @@ from app.modules.graph import routes as graph_routes
 from app.modules.jobs import routes as jobs_routes
 from app.modules.jobs import services as jobs_services
 from app.modules.jobs import token_apply as jobs_token_apply
+from app.modules.mentions import review as mentions_review
+from app.modules.mentions import routes as mentions_routes
+from app.modules.mentions import services as mentions_services
 from app.modules.metrics import insight_routes as metrics_insight_routes
 from app.modules.metrics import routes as metrics_routes
 from app.modules.metrics import services as metrics_services
@@ -204,6 +207,8 @@ def _api_router(settings: Settings) -> APIRouter:
     router.include_router(flows_routes.router)
     # 행동 — 정해진 변경 여럿을 이름 하나로, 미리 보기 → 실행(ADR 0121 2단계).
     router.include_router(actions_routes.router)
+    # 문서 속 이름 — 본문에 링크 없이 적힌 객체 이름을 찾아 사람이 연결한다(ADR 0122).
+    router.include_router(mentions_routes.router)
 
     # --- 확장의 라우터 ---------------------------------------------------
     # 코어는 확장을 import 하지 않는다. 이름으로 찾아 붙이는 자리가 여기 하나다.
@@ -263,6 +268,8 @@ def _register_extensions() -> None:
     # 객체를 병합하면 장표의 주제 · 고른 기록도 이긴 쪽으로(ADR 0106). 안 걸면 장표가 지운 진
     # 쪽을 들고 「주제가 없습니다」 를 말한다.
     extensions.register_object_merge(slides_services.move_on_merge)
+    # 문서 속 이름(ADR 0122)도 — 진 쪽을 가리킨 「연결」 이 이긴 쪽의 「언급한 문서」 로 온다.
+    extensions.register_object_merge(mentions_services.move_on_merge)
     # 게시글의 첨부 — 작성자가 자기 글에 붙이고 뗀다(ADR 0033). 안 걸면 첨부의 예전 규칙
     # (전역은 시스템 관리자만)이 걸려 작성자가 파일을 못 붙인다.
     extensions.register_attachment_owner(
@@ -284,6 +291,7 @@ def _register_extensions() -> None:
         *objects_proposal_review.PROVIDERS,
         *ontology_proposal_review.PROVIDERS,
         *review_links.PROVIDERS,
+        *mentions_review.PROVIDERS,
     ):
         review_registry.register(provider)
     # **정의 제안**(ADR 0096) — 적용할 수 있는 사람(시스템 관리자)의 홈에 수를 띄운다.
@@ -422,6 +430,9 @@ def _register_extensions() -> None:
     # 검토함의 적용 · 복원은 객체를 고치는 일이다 — 같은 범위. 미리 보기는 POST 지만 읽기다
     # (결정 수백 개를 본문에 싣는다).
     scopes.register_write_scope("/api/review", "objects:write")
+    # 문서 속 이름(ADR 0122)의 쓰기(`/api/mentions` — 연결 · 아님 · 지금 찾기 · 설정)는
+    # **등록하지 않는다** — 토큰은 「화면에서 하세요」 를 받는다. AI 는 검토함의 종류 「문서 속
+    # 이름」 으로 정한다(위 `/api/review` — 미리 보기를 사람이 확인한 뒤).
     scopes.register_read_only_post("/api/review/plan")
     # 장표는 기록을 모아 보는 글이다 — 객체를 넣는 범위와 같다. 틀은 시스템 관리자만이라 토큰의
     # 범위가 있어도 사람의 권한이 막는다. 틀의 미리 보기는 POST 지만 읽기다.

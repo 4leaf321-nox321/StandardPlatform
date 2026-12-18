@@ -11404,7 +11404,7 @@
                 "schema": {
                   "type": "array",
                   "items": {
-                    "$ref": "#/components/schemas/MentionOut"
+                    "$ref": "#/components/schemas/app__modules__objects__documents__MentionOut"
                   },
                   "title": "Response Mentions Api Objects  Type Slug   Object Id  Mentions Get"
                 }
@@ -29521,6 +29521,333 @@
         ]
       }
     },
+    "/api/mentions/objects/{object_id}": {
+      "get": {
+        "tags": [
+          "mentions"
+        ],
+        "summary": "Object Mentions",
+        "description": "이 객체를 언급한 문서 — 본문의 링크(`via=link`)와 사람이 연결한 이름(`via=name`), 그리고\n이 객체의 이름이 적혔는데 아직 확인 전인 문서(`unconfirmed`). 문서를 볼 수 있는 것만.",
+        "operationId": "object_mentions_api_mentions_objects__object_id__get",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ObjectMentionsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      }
+    },
+    "/api/mentions/documents/{object_id}/{key}": {
+      "get": {
+        "tags": [
+          "mentions"
+        ],
+        "summary": "Document Names",
+        "description": "문서 하나의 「본문에서 찾은 이름」 — 가리킨 객체를 볼 수 있는 것만.",
+        "operationId": "document_names_api_mentions_documents__object_id___key__get",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentNamesOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      }
+    },
+    "/api/mentions/documents/{object_id}/{key}/scan": {
+      "post": {
+        "tags": [
+          "mentions"
+        ],
+        "summary": "Scan Document",
+        "description": "이 문서를 지금 찾는다 — 그 문서를 수정할 수 있는 사람(`MENTIONS-0002`). 이름을 찾을\n타입이 없으면 `MENTIONS-0003`.",
+        "operationId": "scan_document_api_mentions_documents__object_id___key__scan_post",
+        "parameters": [
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DocumentNamesOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
+      }
+    },
+    "/api/mentions/decide": {
+      "post": {
+        "tags": [
+          "mentions"
+        ],
+        "summary": "Decide",
+        "description": "연결(linked) · 아님(dismissed) · 되돌리기(open) — 줄마다 문서를 가진 객체나 가리킨\n객체를 수정할 수 있는 사람(`MENTIONS-0004`). 하나라도 안 되면 아무것도 저장하지 않는다.",
+        "operationId": "decide_api_mentions_decide_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DecideIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/DecideOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": []
+      }
+    },
+    "/api/mentions/targets": {
+      "get": {
+        "tags": [
+          "mentions"
+        ],
+        "summary": "Get Targets",
+        "description": "서버 화면의 「문서 속 이름 찾기」 — 축 타입마다 켬 · 이름 · 수, 지난 차례.",
+        "operationId": "get_targets_api_mentions_targets_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetsOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ],
+        "x-sp-admin": "system"
+      },
+      "put": {
+        "tags": [
+          "mentions"
+        ],
+        "summary": "Put Targets",
+        "description": "켬 · 이름을 정한다(보낸 타입만) — 바뀌었으면 「전부」 를 곧장 넣는다. 끈 타입의 확인\n전은 지우고 판단은 남긴다. 축이 아닌 타입은 `MENTIONS-0009`, 켜면서 이름을 안 고르면\n`MENTIONS-0010`.",
+        "operationId": "put_targets_api_mentions_targets_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TargetsIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TargetsOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
+      }
+    },
+    "/api/mentions/scan": {
+      "post": {
+        "tags": [
+          "mentions"
+        ],
+        "summary": "Scan All",
+        "description": "지금 전부 찾는다 — 이미 기다리거나 돌면 그 차례를 돌려준다(`queued` 거짓).",
+        "operationId": "scan_all_api_mentions_scan_post",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScanOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
+      }
+    },
     "/api/ext/caegroup/dt/defs": {
       "get": {
         "tags": [
@@ -45180,6 +45507,63 @@
         ],
         "title": "DataSourceWriteRequest"
       },
+      "DecideIn": {
+        "properties": {
+          "decisions": {
+            "items": {
+              "$ref": "#/components/schemas/DecisionIn"
+            },
+            "type": "array",
+            "maxItems": 200,
+            "minItems": 1,
+            "title": "Decisions"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "decisions"
+        ],
+        "title": "DecideIn"
+      },
+      "DecideOut": {
+        "properties": {
+          "changed": {
+            "type": "integer",
+            "title": "Changed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "changed"
+        ],
+        "title": "DecideOut"
+      },
+      "DecisionIn": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "linked",
+              "dismissed"
+            ],
+            "title": "Status"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "DecisionIn"
+      },
       "DefinitionCheckChangedOut": {
         "properties": {
           "kind": {
@@ -46273,6 +46657,74 @@
         ],
         "title": "DocumentIn",
         "description": "**문서 본문** 하나(ADR 0053) — 행에 붙인 마크다운을 그 객체의 문서 칸에 쓴다. 객체는\n식별자(`key`)로 찾는다 — 같은 묶음이 만드는 객체여도 된다(객체 단계 뒤에 쓴다)."
+      },
+      "DocumentNamesOut": {
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Object Id"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "scanned_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scanned Revision"
+          },
+          "scanned_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scanned At"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "can_scan": {
+            "type": "boolean",
+            "title": "Can Scan"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/NameLinkOut"
+            },
+            "type": "array",
+            "title": "Rows"
+          }
+        },
+        "type": "object",
+        "required": [
+          "object_id",
+          "key",
+          "revision",
+          "scanned_revision",
+          "scanned_at",
+          "enabled",
+          "can_scan",
+          "rows"
+        ],
+        "title": "DocumentNamesOut",
+        "description": "문서 하나의 「본문에서 찾은 이름」."
       },
       "DocumentOut": {
         "properties": {
@@ -54805,46 +55257,6 @@
         "title": "MembershipsRequest",
         "description": "소속을 **통째로** 정한다 — 여기 적힌 부서가 소속의 전부가 된다.\n\n「빼기」 와 「넣기」 를 따로 받지 않는 이유: 화면은 지금 소속을 보고 고친 결과를\n보낸다. 차이를 화면이 계산하게 하면, 그 사이에 다른 관리자가 넣은 부서를 화면이\n모른 채 지운다."
       },
-      "MentionOut": {
-        "properties": {
-          "object_id": {
-            "type": "string",
-            "format": "uuid",
-            "title": "Object Id"
-          },
-          "type_slug": {
-            "type": "string",
-            "title": "Type Slug"
-          },
-          "type_label": {
-            "type": "string",
-            "title": "Type Label"
-          },
-          "label": {
-            "type": "string",
-            "title": "Label"
-          },
-          "key": {
-            "type": "string",
-            "title": "Key"
-          },
-          "property_label": {
-            "type": "string",
-            "title": "Property Label"
-          }
-        },
-        "type": "object",
-        "required": [
-          "object_id",
-          "type_slug",
-          "type_label",
-          "label",
-          "key",
-          "property_label"
-        ],
-        "title": "MentionOut",
-        "description": "이 객체를 언급한 문서 하나."
-      },
       "MergeRequest": {
         "properties": {
           "into": {
@@ -55858,6 +56270,94 @@
         ],
         "title": "MoveTarget",
         "description": "줄을 놓을 자리 — `group`(null = 묶음 없음) 안에서 `before` · `after` 줄의 앞 · 뒤,\n아니면 `at`(맨 위 `start` · 맨 아래 `end`). 기준 줄이 살아 있으면 그 줄의 묶음이 이긴다.\n기준 줄이 그사이 사라졌으면 `group` 의 끝으로 간다(`anchor_missing`)."
+      },
+      "NameLinkOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "target": {
+            "$ref": "#/components/schemas/ObjectRefOut"
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "open",
+              "linked",
+              "dismissed"
+            ],
+            "title": "Status"
+          },
+          "surfaces": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Surfaces"
+          },
+          "count": {
+            "type": "integer",
+            "title": "Count"
+          },
+          "snippet": {
+            "type": "string",
+            "title": "Snippet"
+          },
+          "matched": {
+            "type": "string",
+            "title": "Matched"
+          },
+          "rivals": {
+            "items": {
+              "$ref": "#/components/schemas/ObjectRefOut"
+            },
+            "type": "array",
+            "title": "Rivals"
+          },
+          "decided_by": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided By"
+          },
+          "decided_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Decided At"
+          },
+          "can_decide": {
+            "type": "boolean",
+            "title": "Can Decide"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "target",
+          "status",
+          "surfaces",
+          "count",
+          "snippet",
+          "matched",
+          "rivals",
+          "can_decide"
+        ],
+        "title": "NameLinkOut",
+        "description": "문서에서 찾은 이름 하나."
       },
       "NavGroupNode": {
         "properties": {
@@ -57384,6 +57884,42 @@
         ],
         "title": "ObjectInterfaceWriteRequest"
       },
+      "ObjectMentionsOut": {
+        "properties": {
+          "mentions": {
+            "items": {
+              "$ref": "#/components/schemas/app__modules__mentions__schemas__MentionOut"
+            },
+            "type": "array",
+            "title": "Mentions"
+          },
+          "unconfirmed": {
+            "items": {
+              "$ref": "#/components/schemas/app__modules__mentions__schemas__MentionOut"
+            },
+            "type": "array",
+            "title": "Unconfirmed"
+          },
+          "unconfirmed_total": {
+            "type": "integer",
+            "title": "Unconfirmed Total"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          }
+        },
+        "type": "object",
+        "required": [
+          "mentions",
+          "unconfirmed",
+          "unconfirmed_total"
+        ],
+        "title": "ObjectMentionsOut"
+      },
       "ObjectOut": {
         "properties": {
           "id": {
@@ -57857,6 +58393,47 @@
         ],
         "title": "ObjectProfileOut",
         "description": "객체 하나에 착지하면 **연결된 것이 모인다.**\n\n타입 정의를 함께 주는 이유: 화면이 폼을 그리려면 속성 정의가 필요한데, 따로\n받게 하면 두 번 왕복하고 그 사이에 정의가 바뀔 수 있다."
+      },
+      "ObjectRefOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "type_slug": {
+            "type": "string",
+            "title": "Type Slug"
+          },
+          "type_label": {
+            "type": "string",
+            "title": "Type Label"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "type_slug",
+          "type_label",
+          "label"
+        ],
+        "title": "ObjectRefOut",
+        "description": "객체 하나 — 보여 줄 이름(앞머리 포함)으로."
       },
       "ObjectRuleViolationOut": {
         "properties": {
@@ -70122,6 +70699,88 @@
         ],
         "title": "SavedViewWriteRequest"
       },
+      "ScanJobOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "full": {
+            "type": "boolean",
+            "title": "Full"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          },
+          "finished_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Finished At"
+          },
+          "result": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Result"
+          },
+          "error": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Error"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "status",
+          "full",
+          "created_at"
+        ],
+        "title": "ScanJobOut"
+      },
+      "ScanOut": {
+        "properties": {
+          "job": {
+            "$ref": "#/components/schemas/ScanJobOut"
+          },
+          "queued": {
+            "type": "boolean",
+            "title": "Queued"
+          }
+        },
+        "type": "object",
+        "required": [
+          "job",
+          "queued"
+        ],
+        "title": "ScanOut"
+      },
       "ScanPeriodOut": {
         "properties": {
           "when": {
@@ -74372,6 +75031,160 @@
         ],
         "title": "TableOut"
       },
+      "TargetIn": {
+        "properties": {
+          "type_slug": {
+            "type": "string",
+            "title": "Type Slug"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "names": {
+            "items": {
+              "type": "string",
+              "enum": [
+                "key",
+                "label",
+                "alias"
+              ]
+            },
+            "type": "array",
+            "title": "Names"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "type_slug",
+          "enabled"
+        ],
+        "title": "TargetIn"
+      },
+      "TargetStateOut": {
+        "properties": {
+          "type_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Type Id"
+          },
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "objects": {
+            "type": "integer",
+            "title": "Objects"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "names": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Names"
+          },
+          "open": {
+            "type": "integer",
+            "title": "Open"
+          },
+          "linked": {
+            "type": "integer",
+            "title": "Linked"
+          },
+          "dismissed": {
+            "type": "integer",
+            "title": "Dismissed"
+          }
+        },
+        "type": "object",
+        "required": [
+          "type_id",
+          "slug",
+          "label",
+          "objects",
+          "enabled",
+          "names",
+          "open",
+          "linked",
+          "dismissed"
+        ],
+        "title": "TargetStateOut",
+        "description": "축 타입 하나 — 이름을 찾나 · 어느 이름으로 · 찾은 수."
+      },
+      "TargetsIn": {
+        "properties": {
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/TargetIn"
+            },
+            "type": "array",
+            "maxItems": 500,
+            "title": "Targets"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "targets"
+        ],
+        "title": "TargetsIn"
+      },
+      "TargetsOut": {
+        "properties": {
+          "types": {
+            "items": {
+              "$ref": "#/components/schemas/TargetStateOut"
+            },
+            "type": "array",
+            "title": "Types"
+          },
+          "documents": {
+            "type": "integer",
+            "title": "Documents"
+          },
+          "pending": {
+            "type": "integer",
+            "title": "Pending"
+          },
+          "running": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScanJobOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "last": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScanJobOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "types",
+          "documents",
+          "pending"
+        ],
+        "title": "TargetsOut",
+        "description": "서버 화면의 「문서 속 이름 찾기」."
+      },
       "TemplateIn": {
         "properties": {
           "name": {
@@ -77475,6 +78288,100 @@
         ],
         "title": "SearchHitOut"
       },
+      "app__modules__mentions__schemas__MentionOut": {
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Object Id"
+          },
+          "type_slug": {
+            "type": "string",
+            "title": "Type Slug"
+          },
+          "type_label": {
+            "type": "string",
+            "title": "Type Label"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "property_label": {
+            "type": "string",
+            "title": "Property Label"
+          },
+          "via": {
+            "type": "string",
+            "enum": [
+              "link",
+              "name"
+            ],
+            "title": "Via"
+          },
+          "surfaces": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Surfaces"
+          },
+          "snippet": {
+            "type": "string",
+            "title": "Snippet",
+            "default": ""
+          },
+          "link_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Link Id"
+          },
+          "status": {
+            "anyOf": [
+              {
+                "type": "string",
+                "enum": [
+                  "open",
+                  "linked",
+                  "dismissed"
+                ]
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status"
+          },
+          "can_decide": {
+            "type": "boolean",
+            "title": "Can Decide",
+            "default": false
+          }
+        },
+        "type": "object",
+        "required": [
+          "object_id",
+          "type_slug",
+          "type_label",
+          "label",
+          "key",
+          "property_label",
+          "via"
+        ],
+        "title": "MentionOut",
+        "description": "이 객체를 언급한 문서 하나 — 본문의 링크(`link`)거나 사람이 연결한 이름(`name`)."
+      },
       "app__modules__metrics__recipes__schemas__ChangeOut": {
         "properties": {
           "at": {
@@ -78212,6 +79119,46 @@
           "drill"
         ],
         "title": "PointOut"
+      },
+      "app__modules__objects__documents__MentionOut": {
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Object Id"
+          },
+          "type_slug": {
+            "type": "string",
+            "title": "Type Slug"
+          },
+          "type_label": {
+            "type": "string",
+            "title": "Type Label"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "property_label": {
+            "type": "string",
+            "title": "Property Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "object_id",
+          "type_slug",
+          "type_label",
+          "label",
+          "key",
+          "property_label"
+        ],
+        "title": "MentionOut",
+        "description": "이 객체를 언급한 문서 하나."
       },
       "app__modules__objects__schemas__DrillOut": {
         "properties": {

@@ -23,9 +23,24 @@ const documentApi = vi.hoisted(() => ({
   put: vi.fn(),
   revisions: vi.fn(),
   revision: vi.fn(),
-  mentions: vi.fn(),
 }))
 vi.mock('@/modules/objects/documents', () => ({ documentApi }))
+// 본문에서 찾은 이름(ADR 0122) — 이 시험에서는 찾을 타입이 없다.
+vi.mock('@/modules/mentions/api', async (original) => ({
+  ...(await original<typeof import('@/modules/mentions/api')>()),
+  mentionApi: {
+    ofDocument: vi.fn().mockResolvedValue({
+      object_id: 'o1',
+      key: 'body',
+      revision: 1,
+      scanned_revision: null,
+      scanned_at: null,
+      enabled: false,
+      can_scan: false,
+      rows: [],
+    }),
+  },
+}))
 const attachmentApi = vi.hoisted(() => ({
   list: vi.fn(),
   upload: vi.fn(),

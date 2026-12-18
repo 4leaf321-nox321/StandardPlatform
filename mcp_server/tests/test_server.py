@@ -61,6 +61,7 @@ TOOLS = {
     "document_read",
     "document_write",
     "document_revisions",
+    "object_mentions",
     "objects_delete",
     "object_restore",
     "object_merge",
@@ -2622,6 +2623,24 @@ def test_객체의_행동과_실행_기록을_읽는다() -> None:
     runs = asyncio.run(server.object_actions(ctx, "o1", runs=True))
     assert runs[0]["action_key"] == "discontinue"
     assert seen[-1].url.path == "/api/object-actions/objects/o1/runs"
+
+
+def test_객체를_언급한_문서와_확인_전을_읽는다() -> None:
+    """문서 속 이름(ADR 0122) — 확인 전은 언급이 아니라 따로 온다. 정하기는 검토함으로."""
+    ctx = _ctx("Bearer t")
+    answer = {
+        "mentions": [{"object_id": "d1", "via": "name", "snippet": "BT2041 팽창"}],
+        "unconfirmed": [{"object_id": "d2", "via": "name", "status": "open"}],
+        "unconfirmed_total": 1,
+        "notes": [],
+    }
+    seen = _route({("GET", "/api/mentions/objects/o1"): answer})
+    got = asyncio.run(server.object_mentions(ctx, "o1"))
+    assert got["mentions"][0]["via"] == "name" and got["unconfirmed_total"] == 1
+    assert seen[-1].url.path == "/api/mentions/objects/o1"
+    described = server.object_mentions.__doc__ or ""
+    assert 'review_list(kind="document_name")' in described
+    assert "document_name" in (server.review_list.__doc__ or "")
 
 
 def test_데이터_규칙을_읽고_지운다() -> None:

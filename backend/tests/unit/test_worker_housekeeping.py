@@ -73,13 +73,15 @@ def _world(
     monkeypatch.setattr(idempotency, "purge", counted("purge_idempotency_keys"))
     monkeypatch.setattr(webhook_services, "pending_count", lambda _db: 0)
     monkeypatch.setattr(services, "notify_overruns", counted("notify_overruns"))
-    # 넣기(지도 · 계산 · 검토함 · 뜻 찾기 · 별칭)는 가짜 세션에서 돌 수 없다 — 조용히.
+    # 넣기(지도 · 계산 · 검토함 · 뜻 찾기 · 별칭 · 문서 속 이름)는 가짜 세션에서 돌 수 없다 —
+    # 조용히.
     for key in (
         "map_schedule",
         "calc_schedule",
         "review_schedule",
         "semantic",
         "alias_suggest",
+        "mention_scan",
     ):
         monkeypatch.setattr(worker, f"_{key}", lambda: None)
     monkeypatch.setattr(

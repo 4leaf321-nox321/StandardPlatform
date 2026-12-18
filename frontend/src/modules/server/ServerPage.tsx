@@ -30,6 +30,7 @@ import { shownDateTime } from '@/shared/lib/datetime'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/shared/components/ui/tabs'
 import { CallExamples } from '@/modules/aiexamples/CallExamples'
 import { SemanticPanel } from '@/modules/semantic/SemanticPanel'
+import { MentionTargetsPanel } from '@/modules/mentions/MentionTargetsPanel'
 import { PlatformProfile } from '@/modules/server/PlatformProfile'
 import { PortalLogin } from '@/modules/server/PortalLogin'
 import { Performance, periodOf, sortOf } from '@/modules/server/Performance'
@@ -325,6 +326,9 @@ function ServerStatusTab() {
       {isSystemAdmin(user) && <PlatformProfile />}
 
       {isSystemAdmin(user) && <SemanticPanel />}
+
+      {/* 문서 속 이름 찾기(ADR 0122) — 어느 축 타입의 어느 이름을 문서에서 찾을지. */}
+      {isSystemAdmin(user) && <MentionTargetsPanel />}
 
       {isSystemAdmin(user) && <OrphanFiles />}
 

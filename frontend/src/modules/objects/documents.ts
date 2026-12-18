@@ -29,15 +29,6 @@ export interface DocumentRevisionBody extends DocumentRevision {
   body: string
 }
 
-export interface DocumentMention {
-  object_id: string
-  type_slug: string
-  type_label: string
-  label: string
-  key: string
-  property_label: string
-}
-
 function base(typeSlug: string, objectId: string, key: string): string {
   return `/objects/${typeSlug}/${objectId}/documents/${encodeURIComponent(key)}`
 }
@@ -63,6 +54,4 @@ export const documentApi = {
     api.get<DocumentRevision[]>(`${base(typeSlug, objectId, key)}/revisions`),
   revision: (typeSlug: string, objectId: string, key: string, revision: number) =>
     api.get<DocumentRevisionBody>(`${base(typeSlug, objectId, key)}/revisions/${revision}`),
-  mentions: (typeSlug: string, objectId: string) =>
-    api.get<DocumentMention[]>(`/objects/${typeSlug}/${objectId}/mentions`),
 }

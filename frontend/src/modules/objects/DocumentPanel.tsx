@@ -23,6 +23,7 @@ import { IMAGE_ACCEPT } from '@/modules/files/AttachmentList'
 import { AttachmentThumbnail } from '@/modules/files/AttachmentThumbnail'
 import { ImageViewer } from '@/modules/files/ImageViewer'
 import { useAttachmentUpload } from '@/modules/files/useAttachmentUpload'
+import { DocumentNames } from '@/modules/mentions/DocumentNames'
 import { MarkdownView } from '@/modules/objects/MarkdownView'
 import { insertPhotos, placedIn, usesOf } from '@/modules/objects/documentPhotos'
 import { documentApi } from '@/modules/objects/documents'
@@ -570,6 +571,9 @@ export function DocumentPanel({
           </div>
         </div>
       ) : null}
+      {data && !editing && data.revision > 0 && (
+        <DocumentNames objectId={objectId} docKey={def.key} revision={data.revision} />
+      )}
 
       {history && data && (
         <RevisionsDialog

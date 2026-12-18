@@ -52,6 +52,7 @@ from app.modules.graph.models import (
     MapPoint,
 )
 from app.modules.jobs.models import Job, JobFile, WorkerHeartbeat
+from app.modules.mentions.models import DocumentNameLink, DocumentNameScan, MentionTarget
 from app.modules.metrics.models import (
     HomeMetric,
     MetricAlert,
@@ -129,6 +130,8 @@ __all__ = [
     "DataSource",
     "DataSourceRun",
     "DefinitionCheck",
+    "DocumentNameLink",
+    "DocumentNameScan",
     "ExtensionState",
     "GraphCalcCluster",
     "GraphCalcRun",
@@ -151,6 +154,7 @@ __all__ = [
     "MapLink",
     "MapMaster",
     "MapPoint",
+    "MentionTarget",
     "MetricAlert",
     "MetricAlertEvent",
     "MetricAnalysisResult",

@@ -1776,6 +1776,36 @@ register(
 )
 
 
+def mention_scan(work: Work) -> dict[str, Any]:
+    """문서 속 이름 찾기(ADR 0122) — 찾을 차례인 문서(안 본 것 · 판이 바뀐 것 · 「전부」 의
+    표시보다 먼저 본 것)를 오래 안 본 것부터 훑어 적는다. 몇 편마다 커밋하고, 10분이 지나거나
+    다른 작업이 기다리면 멈춘다 — 남은 것은 타이머가 1분 뒤에 같은 표시로 이어 간다."""
+    from datetime import datetime
+
+    from app.modules.mentions import scan
+
+    raw = work.params.get("mark")
+    mark = datetime.fromisoformat(str(raw)) if raw else None
+    return scan.run(work.db, mark=mark, progress=work.progress, commit=work.db.commit)
+
+
+# 문서 속 이름 찾기 — 타이머(워커가 1분마다 `mentions.scan.schedule`)와 서버 화면의 「지금 전부
+# 찾기」 · 타입 설정이 넣는다. 본문은 고치지 않고 찾은 것만 적는다.
+register(
+    Kind(
+        "mention_scan",
+        "문서 속 이름 찾기",
+        False,
+        False,
+        mention_scan,
+        allow_system=True,
+        admin_only=True,
+        # 스스로 10분에서 멈춘다(`scan.run`).
+        max_seconds=3600,
+    )
+)
+
+
 def review_apply(work: Work) -> dict[str, Any]:
     """검토함의 큰 묶음(ADR 0027) — 요청 경로와 **같은 함수**(`review.services.apply`)를 같은
     지문으로. 항목마다 원래 기능으로 처리하고 그 커밋마다 워커의 검사가 돈다(`work.db`). 멈추면

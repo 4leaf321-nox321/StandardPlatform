@@ -67,6 +67,9 @@ const ACTION_LABEL: Record<string, string> = {
   'object.attachment.remove': '첨부 삭제',
   // 문서 속성(ADR 0053) — 판이 하나 올랐다. 옛 판은 그 문서의 「판 이력」 에서 연다.
   'object.document': '문서 수정',
+  // 문서 속 이름(ADR 0122) — 이 객체의 문서에서 찾은 이름을 연결 · 아님으로 정했다.
+  // 값은 그대로라 그 시점의 값이 없다. 사유 칸에 「「적힌 말」 → 타입 「이름」: 전 → 후」 가 선다.
+  'mention.decide': '문서 속 이름',
   // 계보(ADR 0041) — 원천 관계의 고정을 원천의 지금 값으로 바꾼 기록. 양 끝의 이력에 선다.
   'lineage.repin': '다시 고정',
   // 제안된 관계(ADR 0042) — 관계 기록과 같은 모양(양 끝)으로 양 끝의 이력에 선다. 확정으로 생긴
@@ -186,7 +189,9 @@ export function ObjectHistory({
           {shown.map((one) => {
             const fields = Object.keys(one.changes)
             // 문서의 판은 값이 아니라 그 시점의 값이 없다 — 옛 판은 문서의 「판 이력」 에서.
-            const clickable = one.kind === 'object' && !one.document
+            // 문서 속 이름의 판단도 값을 바꾸지 않는다.
+            const clickable =
+              one.kind === 'object' && !one.document && one.action !== 'mention.decide'
             return (
               <li key={one.id}>
                 <button

@@ -27,6 +27,7 @@ from app.modules.actions.models import ObjectAction
 from app.modules.bundles import export as bundle_export
 from app.modules.files.models import Attachment
 from app.modules.flows.models import StateFlow
+from app.modules.mentions.models import DocumentNameLink
 from app.modules.metrics.models import MetricDef
 from app.modules.migration import package
 from app.modules.objects.models import (
@@ -694,6 +695,20 @@ def _left_out(
         out.append(
             f"행동 {actions:,}개와 그 실행 기록은 담지 않았습니다 — 가져온 설치에서 다시 "
             "정합니다(그 설치의 일하는 방식이다, ADR 0121)"
+        )
+    names = int(
+        db.scalar(
+            select(func.count())
+            .select_from(DocumentNameLink)
+            .join(ObjectInstance, ObjectInstance.id == DocumentNameLink.object_id)
+            .where(ObjectInstance.type_id.in_(type_ids), DocumentNameLink.status != "open")
+        )
+        or 0
+    )
+    if names:
+        out.append(
+            f"문서 속 이름의 판단(연결 · 아님) {names:,}개는 담지 않았습니다 — 가져온 설치가 "
+            "본문에서 이름을 다시 찾고 그 설치에서 다시 정합니다(ADR 0122)"
         )
     if kinds:
         src = aliased(ObjectInstance)

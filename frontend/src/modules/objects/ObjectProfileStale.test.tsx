@@ -41,6 +41,15 @@ vi.mock('@/modules/actions/api', async (original) => ({
     objectRuns: vi.fn().mockResolvedValue([]),
   },
 }))
+// 이 객체를 언급한 문서는 따로 시험한다(`modules/mentions/mentions.test`).
+vi.mock('@/modules/mentions/api', async (original) => ({
+  ...(await original<typeof import('@/modules/mentions/api')>()),
+  mentionApi: {
+    ofObject: vi
+      .fn()
+      .mockResolvedValue({ mentions: [], unconfirmed: [], unconfirmed_total: 0, notes: [] }),
+  },
+}))
 vi.mock('@/modules/metrics/api', () => ({
   metricsApi: { list: vi.fn().mockResolvedValue([]) },
 }))
