@@ -183,6 +183,39 @@ def test_전수_집계는_묶음을_전부와_합의_검증값을_준다(
     assert any(one["key"] is None for one in found["rows"])
 
 
+def test_전수_집계는_종료_없음_9999년_날짜로도_묶는다(
+    client: TestClient, admin: Signed, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-19 점검 F1 — 날짜 칸 기준(기본 연)에 9999-12-31 하나로 전수 집계가 500 이었고,
+    작업으로 돌려도 같은 자리에서 실패했다. 9999년의 마지막 기간은 끝이 열린 범위다."""
+    kind = _make_type(client, admin, label="계약")
+    _make_property(client, admin, kind, key="ends", label="유효 종료일", data_type="date")
+    _make_object(client, admin, kind, label="계약", properties={"ends": "2026-05-15"})
+    _make_object(client, admin, kind, label="무기한", properties={"ends": "9999-12-31"})
+    found = _get(
+        client, admin.headers, f"/api/objects/{kind}/census", group_by="properties.ends"
+    )
+    rows = {one["key"]: one for one in found["rows"]}
+    assert rows["9999-01-01"]["range"] == {"gte": "9999-01-01", "lt": None}
+    assert rows["2026-01-01"]["range"] == {"gte": "2026-01-01", "lt": "2027-01-01"}
+    assert found["check"]["matches"] is True
+
+    # 작업으로 돌려도 같다.
+    monkeypatch.setattr(census_service, "INLINE_MAX", 1)
+    big = _get(
+        client, admin.headers, f"/api/objects/{kind}/census", group_by="properties.ends"
+    )
+    job = finish_job(client, admin, big["job"])
+    assert job["status"] == "done", job
+    page = _get(
+        client, admin.headers, f"/api/objects/{kind}/census/rows", cursor=big["next_cursor"]
+    )
+    assert {one["key"]: one["range"]["lt"] for one in page["rows"]} == {
+        "2026-01-01": "2027-01-01",
+        "9999-01-01": None,
+    }
+
+
 def test_전수_집계가_크면_작업으로_돌려_커서로_받는다(
     client: TestClient, admin: Signed, db: Session, monkeypatch: pytest.MonkeyPatch
 ) -> None:

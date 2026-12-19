@@ -6,26 +6,43 @@
 
 from __future__ import annotations
 
+import contextlib
 import functools
-import time
+import logging
+import math
+import threading
 import uuid
+from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import select
+from sqlalchemy import case, delete, func, select, update
+from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.modules.accounts.models import User
 from app.modules.auth import security
-from app.modules.auth.models import PersonalAccessToken, RefreshToken
+from app.modules.auth.models import LoginThrottle, PersonalAccessToken, RefreshToken
 from app.modules.auth.schemas import PatOut, UserOut, WorkspaceMembershipOut
 from app.modules.server import services as server_services
 from app.modules.workspaces import services as workspaces
 from app.modules.workspaces.models import Workspace, WorkspaceMember
 from app.shared import audit, scopes
 from app.shared.errors import AppError, Forbidden, NotFound, code
+from app.shared.permissions import sees_everything
 
 _INVALID_LOGIN = "이메일 또는 비밀번호가 올바르지 않습니다."
+
+#: 임시 비밀번호(`must_change_password`)인 사람에게 — 그 로그인 세션이 열어 둔 길(내 정보 ·
+#: 비밀번호 변경 · 로그아웃, `shared/auth.py`) 밖을 부를 때와 액세스 토큰을 발급하려 할 때
+#: (AUTH-0110, 2026-12-19 점검 B7).
+MUST_CHANGE_PASSWORD_MESSAGE = (
+    "임시 비밀번호를 먼저 변경하세요 — 변경하기 전에는 내 정보 조회 · 비밀번호 변경 · "
+    "로그아웃만 할 수 있고 액세스 토큰도 발급할 수 없습니다(화면에서 로그인하면 변경 화면이 "
+    "열립니다)."
+)
+
+logger = logging.getLogger(__name__)
 
 
 def _now() -> datetime:
@@ -52,16 +69,14 @@ def ensure_can_sign_in(user: User) -> None:
 # --- 로그인 -----------------------------------------------------------------
 
 
-#: 시험이 갈아 끼운다 — 실제로 자면 시험이 30초씩 선다.
-_sleep = time.sleep
-
-
 def login_delay_seconds(failures: int) -> float:
-    """이번 실패가 몇 번째인가 -> 몇 초 늦출까. 문턱 전은 0.
+    """이번 실패가 몇 번째인가 -> 그 아이디의 다음 시도를 몇 초 동안 받지 않을까. 문턱 전은 0.
 
-    **잠금은 없다** — 관리자 복구가 서버 콘솔뿐인 시스템에서 잠금은 자해다. 늦추기만
-    해도 무차별 시도는 시간당 몇 번으로 줄고, 비밀번호를 아는 사람은 한 번 기다리면
-    된다.
+    **잠금은 없다** — 관리자 복구가 서버 콘솔뿐인 시스템에서 잠금은 자해다. 막는 시간은
+    길어야 `LOGIN_DELAY_MAX_SECONDS` 라 비밀번호를 아는 사람은 한 번 기다리면 된다. 무차별
+    시도는 막힘이 풀리는 순간마다 프로세스 하나에서 아이디당 `LOGIN_SLOTS_PER_ID` 번까지만
+    비밀번호를 견준다 — 워커 넷 · 서버 둘이면 막는 시간이 상한(기본 30초)에 이른 뒤 30초에
+    16번, 시간당 1,900번 남짓이다.
     """
     settings = get_settings()
     over = failures - settings.login_delay_after + 1
@@ -72,29 +87,170 @@ def login_delay_seconds(failures: int) -> float:
     )
 
 
-def _note_failure(db: Session, user: User) -> float:
-    """실패를 세고 이번에 늦출 초를 돌려준다. 창이 지났으면 처음부터."""
+#: 한 프로세스에서 동시에 도는 로그인 확인의 상한 — 아이디 하나에 · 전부에(2026-12-19 점검
+#: B2). 로그인은 동기 라우트라 스레드 자리(anyio 기본 프로세스마다 40)를 쓰고, 화면 · MCP ·
+#: 헬스체크도 같은 자리를 쓴다 — 로그인이 그 자리를 다 쥐지 못하게 한다. 막힌 동안에는
+#: 비밀번호를 견주지 않으므로 한 번은 수 ms 이고, 견줘도 bcrypt 한 번(1초 안)이다.
+#:
+#: **원격 주소로는 세지 않는다.** 포털 뒤(`TRUST_PROXY`)면 서버(uvicorn)가 `X-Forwarded-For` 의
+#: 맨 앞을 원격 주소로 쓰므로 누구나 바꿔 적을 수 있고, 프록시 뒤인데 끄면 모두가 프록시 주소
+#: 하나다 — 주소로 세면 비껴가거나 아래의 「전부」 와 같아진다.
+LOGIN_SLOTS_PER_ID = 2
+LOGIN_SLOTS = 8
+#: 자리가 없을 때의 「다시 해 주세요」 까지(초, `Retry-After`).
+RETRY_AFTER_LOGIN_BUSY = 1
+#: 실패 하나가 지우는 지난 줄의 상한 — 공격이 끝나고 한참 조용하다 온 실패 하나가 쌓인 줄을
+#: 한꺼번에 지우느라 오래 쥐지 않게.
+_SWEEP_LIMIT = 500
+
+
+class _LoginSlots:
+    """지금 이 프로세스에서 도는 로그인 확인 — 아이디(열쇠)마다 · 전부. 자리가 없으면 기다리지
+    않고 곧바로 429(기다리게 하면 그 기다림이 다시 스레드를 쥔다)."""
+
+    def __init__(self) -> None:
+        self._lock = threading.Lock()
+        self._held: dict[str, int] = {}
+        self._total = 0
+
+    @contextlib.contextmanager
+    def hold(self, key: str) -> Iterator[None]:
+        with self._lock:
+            mine = self._held.get(key, 0)
+            free = mine < LOGIN_SLOTS_PER_ID and self._total < LOGIN_SLOTS
+            if free:
+                self._held[key] = mine + 1
+                self._total += 1
+        if not free:
+            raise AppError(
+                code("AUTH", 22),
+                f"지금 로그인 요청이 몰려 있습니다 — {RETRY_AFTER_LOGIN_BUSY}초 뒤에 다시 해 "
+                "주세요.",
+                status=429,
+                details={"retry_after": RETRY_AFTER_LOGIN_BUSY},
+                headers={"Retry-After": str(RETRY_AFTER_LOGIN_BUSY)},
+            )
+        try:
+            yield
+        finally:
+            with self._lock:
+                left = self._held[key] - 1
+                if left:
+                    self._held[key] = left
+                else:
+                    del self._held[key]
+                self._total -= 1
+
+
+_login_slots = _LoginSlots()
+
+
+def _refuse_while_blocked(db: Session, key: str) -> None:
+    """그 아이디가 막힌 동안이면 **비밀번호를 견주지 않고** 곧바로 429 와 `Retry-After`.
+
+    재우던 때(`time.sleep`, 2~30초)는 늦춘 요청 하나가 그동안 스레드를 쥐어, 아는 아이디 하나에
+    틀린 비밀번호를 동시에 수백 번 보내면 프로세스의 스레드 자리가 잠든 요청으로 다 차 화면 ·
+    MCP · 헬스체크까지 멈췄다 — 사본 서버에서 다른 사람의 일반 API 가 0.02초에서 28.9초가
+    됐다(2026-12-19 점검 B2). 맞는 비밀번호도 막힌 동안은 기다린다 — 견주지 않으므로 알 수
+    없다."""
+    until = db.scalar(select(LoginThrottle.blocked_until).where(LoginThrottle.key == key))
+    now = _now()
+    if until is None or until <= now:
+        return
+    wait = max(1, math.ceil((until - now).total_seconds()))
+    raise AppError(
+        code("AUTH", 21),
+        f"로그인 실패가 잇달아 이 아이디는 잠시 로그인을 받지 않습니다 — {wait}초 뒤에 "
+        "다시 해 주세요.",
+        status=429,
+        details={"retry_after": wait},
+        headers={"Retry-After": str(wait)},
+    )
+
+
+def _note_failure(db: Session, key: str, user: User | None) -> None:
+    """실패를 세고, 문턱부터는 그 아이디의 다음 시도를 몇 초 동안 막는다. 창이 지났으면
+    처음부터.
+
+    **계정이 있든 없든 입력한 아이디로 센다**(2026-12-19 점검 B8) — 계정 행에 세던 때는 있는
+    아이디만 5번째 응답부터 2초 넘게 늦어, 후보 아이디마다 대여섯 번 틀려 보면 있는 아이디가
+    갈렸다(없는 아이디는 늘 0.2초). 「응답 시간으로 계정 존재 여부가 새지 않게」 맞춘 것을
+    늦추기가 물렀다.
+
+    **실패 횟수를 먼저 커밋하고, 감사는 그 뒤에 따로 남긴다.** 감사가 곧 변경과 같은
+    트랜잭션이라는 규칙(`shared/audit.py`)의 예외다 — 이 횟수는 사람이 본 변경이 아니라
+    막기의 근거이고, 막기는 감사보다 앞선다. 한 트랜잭션이던 때 감사 저장 하나가
+    실패하면(41자 넘는 요청 ID 가 감사의 요청 ID 칸에 안 들어갔다) 횟수 증가도 함께 롤백되어
+    횟수가 문턱 앞에 멈췄고, 늦추기는 영영 시작되지 않은 채 틀리면 곧바로 500 이었다
+    (2026-12-19 점검 B1). 감사를 못 남기면 app.log 에 남기고 이번 실패는 그대로 막는다.
+    감사는 있는 계정에만 남긴다 — 없는 아이디에는 가리킬 계정이 없다."""
     settings = get_settings()
     now = _now()
     window = timedelta(minutes=settings.login_failure_window_minutes)
-    if user.last_failed_login_at is None or now - user.last_failed_login_at > window:
-        user.failed_logins = 0
-    user.failed_logins += 1
-    user.last_failed_login_at = now
-    delay = login_delay_seconds(user.failed_logins)
-    if user.failed_logins == settings.login_delay_after:
-        # 문턱을 넘는 순간 한 번만 — 실패마다 남기면 감사 기록이 넘친다.
-        audit.record(
-            db,
-            action=audit.LOGIN_THROTTLED,
-            actor=None,
-            target_table="users",
-            target_id=user.id,
-            target_label=user.email,
-            changes={"failed_logins": user.failed_logins},
+    # 지난 줄부터 지운다 — **따로 커밋하고, 남이 쥔 줄은 건너뛴다**(SKIP LOCKED). 아래 줄을 쥔
+    # 채 지우거나 남의 지우기 · 세기를 기다리면, 동시에 실패한 여럿이 서로를 기다리며 스레드를
+    # 쥔다. 한 번에 지우는 줄도 한정한다 — 실패 하나가 줄을 하나만 만드니 그래도 쌓이지 않는다.
+    expired = (
+        select(LoginThrottle.key)
+        .where(LoginThrottle.expires_at < now)
+        .limit(_SWEEP_LIMIT)
+        .with_for_update(skip_locked=True)
+    )
+    db.execute(delete(LoginThrottle).where(LoginThrottle.key.in_(expired.scalar_subquery())))
+    db.commit()
+    # 동시에 틀린 여럿이 하나도 잃지 않게 DB 가 센다(그 줄의 잠금이 차례를 세운다).
+    failures = db.execute(
+        pg_insert(LoginThrottle)
+        .values(key=key, failures=1, expires_at=now + window)
+        .on_conflict_do_update(
+            index_elements=[LoginThrottle.key],
+            set_={
+                "failures": case(
+                    (LoginThrottle.expires_at < now, 1),
+                    else_=LoginThrottle.failures + 1,
+                ),
+                "expires_at": func.greatest(LoginThrottle.blocked_until, now + window),
+            },
+        )
+        .returning(LoginThrottle.failures)
+    ).scalar_one()
+    delay = login_delay_seconds(failures)
+    if delay > 0:
+        until = now + timedelta(seconds=delay)
+        db.execute(
+            update(LoginThrottle)
+            .where(LoginThrottle.key == key)
+            .values(
+                blocked_until=func.greatest(LoginThrottle.blocked_until, until),
+                expires_at=func.greatest(LoginThrottle.expires_at, until),
+            )
         )
     db.commit()
-    return delay
+    if user is not None and failures == settings.login_delay_after:
+        # 문턱을 넘는 순간 한 번만 — 실패마다 남기면 감사 기록이 넘친다.
+        try:
+            audit.record(
+                db,
+                action=audit.LOGIN_THROTTLED,
+                actor=None,
+                target_table="users",
+                target_id=user.id,
+                target_label=user.email,
+                changes={"failed_logins": failures},
+            )
+            db.commit()
+        except Exception:
+            db.rollback()
+            logger.exception(
+                "로그인 시도 제한 감사를 남기지 못했습니다 — 막기는 그대로 (%s)", user.id
+            )
+
+
+def forget_login_failures(db: Session, login_id: str) -> None:
+    """그 아이디의 잇단 실패 · 막힘을 지운다 — 맞는 비밀번호로 들어왔을 때 · 관리자가
+    비밀번호를 초기화할 때 · 콘솔 복구 도구(`scripts/set_admin.py`). **커밋하지 않는다.**"""
+    key = security.login_key(normalize_login_id(login_id))
+    db.execute(delete(LoginThrottle).where(LoginThrottle.key == key))
 
 
 def normalize_login_id(email: str) -> str:
@@ -102,7 +258,7 @@ def normalize_login_id(email: str) -> str:
 
     가입 · 관리자 생성 · 로그인이 **이 하나를 함께 쓴다.** 로그인만 소문자로 바꾸고 공백은
     안 뗐을 때, 붙여 넣다 딸려 온 공백 하나로 「비밀번호가 올바르지 않습니다」 가 났다
-    (2026-10-08) — 비밀번호를 몇 번 다시 쳐 본 사람은 결국 늦추기에 걸린다.
+    (2026-10-08) — 비밀번호를 몇 번 다시 쳐 본 사람은 결국 로그인 시도 제한에 걸린다.
     """
     return email.strip().lower()
 
@@ -114,27 +270,28 @@ def _dummy_hash() -> str:
 
 
 def authenticate(db: Session, email: str, password: str) -> User:
-    user = db.scalar(select(User).where(User.email == normalize_login_id(email)))
+    login_id = normalize_login_id(email)
+    key = security.login_key(login_id)
+    with _login_slots.hold(key):
+        _refuse_while_blocked(db, key)
+        user = db.scalar(select(User).where(User.email == login_id))
 
-    # 계정이 없을 때도 해시 비교를 **한 번만** 수행해 응답 시간으로 계정 존재 여부가
-    # 새지 않게 한다. ⚠️ 여기서 해시를 새로 만들면(bcrypt 한 번 더) 없는 계정 쪽이 두 배
-    # 느려져 거꾸로 새었다(2026-10-08) — 미리 만든 것과 견준다.
-    if user is None:
-        security.verify_password(password, _dummy_hash())
-        raise AppError(code("AUTH", 1), _INVALID_LOGIN, status=401)
+        # 계정이 없을 때도 해시 비교를 **한 번만** 수행하고 같은 길로 실패를 세어, 응답
+        # 시간으로 계정 존재 여부가 새지 않게 한다. ⚠️ 여기서 해시를 새로 만들면(bcrypt 한 번
+        # 더) 없는 계정 쪽이 두 배 느려져 거꾸로 새었다(2026-10-08) — 미리 만든 것과 견준다.
+        if user is None:
+            security.verify_password(password, _dummy_hash())
+            _note_failure(db, key, None)
+            raise AppError(code("AUTH", 1), _INVALID_LOGIN, status=401)
 
-    if not security.verify_password(password, user.password_hash):
-        # **늦추고 나서 거절한다.** 거절부터 하면 다음 시도가 바로 온다.
-        delay = _note_failure(db, user)
-        if delay > 0:
-            _sleep(delay)
-        raise AppError(code("AUTH", 1), _INVALID_LOGIN, status=401)
+        if not security.verify_password(password, user.password_hash):
+            # **세고 나서 거절한다.** 거절부터 하면 다음 시도가 막기 전에 온다.
+            _note_failure(db, key, user)
+            raise AppError(code("AUTH", 1), _INVALID_LOGIN, status=401)
 
     ensure_can_sign_in(user)
-    if user.failed_logins:
-        user.failed_logins = 0
-        user.last_failed_login_at = None
-        db.commit()
+    forget_login_failures(db, login_id)
+    db.commit()
     return user
 
 
@@ -342,6 +499,7 @@ def user_out(db: Session, user: User) -> UserOut:
             )
             for member, workspace in rows
         ],
+        sees_everything=sees_everything(user),
     )
 
 
@@ -372,7 +530,19 @@ def create_pat(
     **키트의 토큰**(`purpose="pipeline_kit"`)은 만료를 비워도 180일이고, 그 사람의 앞선 키트
     토큰(같은 이름, 아직 폐기 안 함)을 같은 트랜잭션에서 폐기한다 — 다시 등록할 때마다 만료
     없는 토큰이 하나씩 쌓였다. 게이트웨이 위임 토큰은 이름이 같아도 건드리지 않는다.
+
+    **임시 비밀번호인 동안은 발급하지 않는다**(AUTH-0110, 2026-12-19 점검 B7) — 그때 만든
+    토큰은 뒤에 비밀번호를 변경해도(끊기는 것은 세션뿐이다) 살아남는다. 그 사람의 로그인
+    세션은 이 길에 닿기 전에 막히지만(`shared/auth.py`) 발급 자체도 거절해 둔다 — 이 함수를
+    부르는 새 길이 생겨도 따라오게. 게이트웨이 위임(`delegation.issue`)은 이 함수를 안 거치고
+    막지도 않는다 — 그 길의 신원은 포털이 보증하고 임시 비밀번호가 끼지 않는다.
     """
+    if user.must_change_password:
+        raise Forbidden(
+            code("AUTH", 110),
+            MUST_CHANGE_PASSWORD_MESSAGE,
+            details={"must_change_password": True},
+        )
     granted = list(dict.fromkeys(granted_scopes or [scopes.READ]))
     known = scopes.known_scopes(server_services.enabled_names(db))
     unknown = [one for one in granted if one not in known]

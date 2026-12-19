@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import functools
 import hashlib
+import hmac
 import os
 import secrets
 import uuid
@@ -95,6 +96,16 @@ def verify_password(password: str, password_hash: str) -> bool:
 def hash_token(raw: str) -> str:
     """불투명 토큰(refresh·PAT)의 저장용 해시. 원문은 어디에도 남기지 않는다."""
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def login_key(login_id: str) -> str:
+    """로그인 시도 제한(`LoginThrottle`)의 열쇠 — 다듬은 아이디의 HMAC-SHA256(서버 비밀).
+
+    **원문을 두지 않는다** — 아이디 칸에 비밀번호를 잘못 치는 사람이 흔하고, 그대로 두면 그
+    비밀번호가 표에 평문으로 남는다. 비밀 없는 sha256 이면 짧은 값은 사전으로 되짚을 수 있다.
+    (2026-12-19 점검 B8 — 계정이 없는 아이디도 센다.)"""
+    secret = get_settings().jwt_secret.encode("utf-8")
+    return hmac.new(secret, login_id.encode("utf-8"), hashlib.sha256).hexdigest()
 
 
 def new_opaque_token() -> str:

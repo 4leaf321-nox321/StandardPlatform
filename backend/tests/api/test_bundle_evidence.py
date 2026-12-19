@@ -157,3 +157,91 @@ def test_근거는_아는_칸만_남기고_길면_자른다() -> None:
     assert evidence.clean({"secret": 1}) is None
     assert evidence.clean("파일") is None
     assert evidence.of_batch([None, {}], 2) is None, "남는 것이 없으면 근거 없음"
+
+
+# --- 근거 하나가 묶음 전체를 막지 않는다 (2026-12-19 점검) ---------------------------------
+
+
+def test_숫자로_못_읽는_숫자_글자와_제어_문자는_그_칸만_다듬는다() -> None:
+    """「①」 · 「²」 는 `isdigit()` 가 참이라 `int()` 로 바꾸다 ValueError 가 났고(근거 하나로
+    묶음 전체가 실패했다), 인용 · 파일 이름의 NUL 은 그대로 남아 감사 기록(JSONB)이 거절했다.
+    행 · 슬라이드는 숫자로 못 읽으면 버리고, 쪽은 「iv」 처럼 표기로 남긴다."""
+    got = evidence.clean(
+        {
+            "file": "점검\x00표.pdf",
+            "sheet": "CFD\x07\x1b",
+            "page": "①",
+            "row": "²",
+            "rows": ["1", "²", "\uff13", "\U00010a40", 7],  # 전각 3 은 3, 카로슈티 1 은 버린다
+            "slide": "³",
+            "quote": "BT2041\x00 팽창 확인\x7f\x9f \x85끝",
+        }
+    )
+    assert got == {
+        "file": "점검표.pdf",
+        "sheet": "CFD",
+        "page": "①",
+        "rows": [1, 3, 7],
+        "quote": "BT2041 팽창 확인 끝",
+    }
+    # 숫자로 못 읽는 것은 그 칸만 빠진다 — 4,300자리를 넘는 숫자 글자는 `int()` 가 거절한다.
+    assert evidence.clean({"row": "9" * 5000, "slide": "٣"}) == {"slide": 3}
+    assert evidence.clean({"row": 10**16, "page": "\x00", "quote": "\x00\x01"}) is None
+    assert evidence.clean({"page": " 3 \x00"}) == {"page": 3}
+
+
+def test_원문자_쪽이나_NUL_이_든_근거도_묶음을_막지_않는다(
+    client: TestClient, admin: Signed
+) -> None:
+    """정제 키트의 AI 가 한글 보고서에서 쪽을 「①」 로 적거나 원문에서 복사한 NUL 섞인 인용을
+    적으면, 미리 보기 · 적용 작업이 통째로 실패했다(「ValueError: invalid literal for int()」,
+    NUL 이면 PostgreSQL 의 DataError) — 수천 줄 묶음이 근거 칸 하나 때문에 안 들어갔다."""
+    bundle, names = _bundle(admin.workspace)
+    tool = names["tool"]
+    # NUL 만 — 감사 기록(JSONB)이 `\u0000` 을 못 담아 작업이 DataError 로 끝났다.
+    bundle["relations"][0]["sources"] = [
+        {"file": "비교표.pdf", "page": "\x00", "quote": "\x00"}
+    ]
+    assert bundle_import(client, admin, bundle)["ok"] is True
+
+    bundle["objects"][1]["sources"] = [
+        {
+            "file": "점검표.pdf",
+            "page": "①",
+            "row": "²",
+            "slide": "³",
+            "quote": "팽창\x00 확인",
+        },
+        {"file": "점검\x00표.xlsx", "sheet": "CFD\x07", "rows": ["1", "²"]},
+    ]
+    assert bundle_import(client, admin, bundle)["ok"] is True
+    done = bundle_import(client, admin, {**bundle, "apply": True})
+    assert done["ok"] is True and done["applied"] is True, done
+
+    first = _object(client, admin, tool, "T-1")
+    lines = _history(client, admin, tool, first["id"])
+    made = next(one for one in lines if one["action"] == "object.create")
+    assert made["evidence"] == {"file": "점검표.pdf", "page": "①", "quote": "팽창 확인"}
+    linked = next(one for one in lines if one["action"] == "object.relation.add")
+    assert linked["evidence"] == {"file": "비교표.pdf"}
+    second = _object(client, admin, tool, "T-2")
+    made = next(
+        one
+        for one in _history(client, admin, tool, second["id"])
+        if one["action"] == "object.create"
+    )
+    assert made["evidence"] == {"file": "점검표.xlsx", "sheet": "CFD", "rows": [1]}
+
+
+def test_앞만_보낸_행_번호는_보낸_쪽이_적은_전부의_수를_지킨다() -> None:
+    """정제 키트의 표 변환은 선 하나를 낸 행이 수백이어도 앞의 20행만 싣고 전부의 수를
+    `rows_total` 로 적는다 — 그 수를 버리면 이력이 「2, 3, 4 외 17행」 처럼 덜 센다."""
+    got = evidence.clean({"file": "BOM.xlsx", "rows": list(range(2, 22)), "rows_total": 240})
+    assert got == {"file": "BOM.xlsx", "rows": list(range(2, 22)), "rows_total": 240}
+    # 보낸 수가 실린 행보다 적거나 숫자가 아니면 실린 행으로 센다.
+    assert (evidence.clean({"rows": list(range(1, 30)), "rows_total": 3}) or {})[
+        "rows_total"
+    ] == 29
+    assert "rows_total" not in (evidence.clean({"rows": [3, 4], "rows_total": "많음"}) or {})
+    assert "rows_total" not in (evidence.clean({"rows": [3, 4], "rows_total": 2}) or {})
+    assert evidence.clean({"rows_total": 5}) is None, "행 번호 없이 수만 오면 근거가 아니다"

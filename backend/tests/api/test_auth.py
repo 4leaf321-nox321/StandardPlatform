@@ -8,6 +8,8 @@ from __future__ import annotations
 
 import logging
 import uuid
+from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -16,13 +18,18 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.branding import ERROR_PREFIX
+from app.config import get_settings
+from app.database import engine
 from app.modules.accounts.models import User
-from app.modules.audit.models import AuditEntry
+from app.modules.audit.models import AccessLog, AuditEntry, RequestTiming
 from app.modules.auth import security
-from app.modules.auth.models import PersonalAccessToken, RefreshToken
+from app.modules.auth import services as auth_services
+from app.modules.auth.models import LoginThrottle, PersonalAccessToken, RefreshToken
 from app.modules.workspaces.models import Workspace
-from app.shared.errors import code
+from app.shared import audit
+from app.shared.errors import Forbidden, code
 from app.shared.request_context import get_request_id
+from app.shared.request_timing import writer as timing_writer
 from tests.api.conftest import PASSWORD, Signed, _make_user
 
 
@@ -123,6 +130,342 @@ def test_처리_못한_오류에도_요청id_가_실린다() -> None:
     assert response.headers["X-Request-ID"] == error["request_id"]
     # 로그의 그 줄에도 같은 ID — 신고받은 ID 로 스택 트레이스를 찾는다.
     assert logged == [error["request_id"]]
+
+
+class _Clock:
+    """로그인 시도 제한이 보는 지금(`auth_services._now`) — 막힌 동안을 기다리지 않고
+    넘긴다."""
+
+    def __init__(self) -> None:
+        self.at = datetime.now(UTC)
+
+    def __call__(self) -> datetime:
+        return self.at
+
+    def advance(self, seconds: float) -> None:
+        self.at += timedelta(seconds=seconds)
+
+
+@pytest.fixture
+def clock(monkeypatch: pytest.MonkeyPatch) -> _Clock:
+    """로그인 시도 제한을 기본값(5번째 실패부터 2초씩, 30초까지, 창 15분)으로 박고 그 시계를
+    손에 쥔다 — 설치의 `.env` 가 다른 값을 줘도 시험이 같은 수를 보고, 막힌 동안을 실제로
+    기다리지 않는다."""
+    settings = get_settings()
+    monkeypatch.setattr(settings, "login_delay_after", 5)
+    monkeypatch.setattr(settings, "login_delay_step_seconds", 2)
+    monkeypatch.setattr(settings, "login_delay_max_seconds", 30)
+    monkeypatch.setattr(settings, "login_failure_window_minutes", 15)
+    held = _Clock()
+    monkeypatch.setattr(auth_services, "_now", held)
+    return held
+
+
+def _throttled(db: Session, user: User) -> list[AuditEntry]:
+    db.expire_all()
+    return list(
+        db.scalars(
+            select(AuditEntry).where(
+                AuditEntry.action == audit.LOGIN_THROTTLED, AuditEntry.target_id == user.id
+            )
+        )
+    )
+
+
+def _throttle(db: Session, login_id: str) -> LoginThrottle | None:
+    """그 아이디의 로그인 시도 제한 줄 — 열쇠는 다듬은 아이디의 HMAC 이다."""
+    db.expire_all()
+    key = security.login_key(auth_services.normalize_login_id(login_id))
+    return db.get(LoginThrottle, key)
+
+
+def _wrong(client: TestClient, email: str) -> Any:
+    return client.post(
+        "/api/auth/login", json={"email": email, "password": "not-the-password"}
+    )
+
+
+def test_긴_요청_ID_를_붙여도_로그인_시도_제한과_감사가_남는다(
+    client: TestClient, db: Session, workspace: Workspace, clock: _Clock
+) -> None:
+    """들어온 `X-Request-ID` 를 검사 없이 쓰던 때, 64자 머리를 붙여 남의 아이디에 비밀번호를
+    대입하면 5번째 실패부터 곧바로 500 이었다 — 그 실패의 `LOGIN_THROTTLED` 감사가 요청 ID 칸
+    (40자)에 안 들어가 저장이 실패하고, 같은 트랜잭션의 실패 횟수 증가도 롤백되어 횟수가 4에
+    멈췄다. 늦추기는 5번째부터라 영영 시작되지 않고, 그 시도들은 접근 로그 · 요청 시간 기록에도
+    안 남았다(2026-12-19 점검 B1). 모양이 아닌 ID 는 새로 만들어 쓴다."""
+    user = _make_user(db, workspace, label="guessed", is_system_admin=False, role="member")
+    long_id = "a" * 64
+    seen: list[str] = []
+    statuses: list[int] = []
+    for _ in range(6):
+        wrong = client.post(
+            "/api/auth/login",
+            json={"email": user.email, "password": "not-the-password"},
+            headers={"X-Request-ID": long_id},
+        )
+        statuses.append(wrong.status_code)
+        rid = wrong.headers["X-Request-ID"]
+        assert rid != long_id and 0 < len(rid) <= 40
+        assert wrong.json()["error"]["request_id"] == rid
+        seen.append(rid)
+
+    # 5번 틀리면 그 아이디를 2초 막는다 — 6번째는 견주지 않고 곧바로 429.
+    assert statuses == [401] * 5 + [429]
+    held = _throttle(db, user.email)
+    assert held is not None and held.failures == 5
+    # 문턱을 넘은 5번째의 감사가 그 요청의 ID 로 남는다.
+    assert [one.request_id for one in _throttled(db, user)] == [seen[4]]
+    # 접근 로그 · 요청 시간 기록에도 여섯 번이 다 남는다.
+    logged = db.scalars(select(AccessLog.request_id).where(AccessLog.request_id.in_(seen)))
+    assert sorted(one or "" for one in logged) == sorted(seen)
+    timing_writer.flush()
+    timed = db.scalars(
+        select(RequestTiming.request_id).where(RequestTiming.request_id.in_(seen))
+    )
+    assert sorted(one or "" for one in timed) == sorted(seen)
+
+
+def test_시도_제한_감사를_못_남겨도_실패를_세고_막는다(
+    client: TestClient,
+    db: Session,
+    workspace: Workspace,
+    clock: _Clock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """**실패 횟수를 먼저 커밋하고 감사는 그 뒤에 따로** 남긴다 — 한 트랜잭션이던 때는 감사
+    저장 하나가 실패하면 횟수 증가도 함께 롤백되어 늦추기가 영영 시작되지 않았다(2026-12-19
+    점검 B1). 감사가 왜 실패하든(여기서는 요청 ID 칸에 안 맞는 값을 흉내 낸다) 이번 실패는
+    세고 막고, 답은 늘 같은 401 이다."""
+    monkeypatch.setattr(audit, "get_request_id", lambda: "x" * 64)
+    user = _make_user(db, workspace, label="unaudited", is_system_admin=False, role="member")
+    for _ in range(5):
+        wrong = _wrong(client, user.email)
+        assert wrong.status_code == 401, wrong.text
+    held = _throttle(db, user.email)
+    assert held is not None and held.failures == 5 and held.blocked_until is not None
+    assert _throttled(db, user) == []
+    # 막힌 동안은 맞는 비밀번호도 기다린다(견주지 않으므로 알 수 없다).
+    blocked = client.post("/api/auth/login", json={"email": user.email, "password": PASSWORD})
+    assert blocked.status_code == 429, blocked.text
+    # 막는 시간(2초)이 지나면 맞는 비밀번호로 들어간다 — 잠그지 않는다.
+    clock.advance(2)
+    right = client.post("/api/auth/login", json={"email": user.email, "password": PASSWORD})
+    assert right.status_code == 200, right.text
+    # 들어오면 그 아이디의 잇단 실패를 지운다.
+    assert _throttle(db, user.email) is None
+
+
+def test_막힌_동안은_비밀번호를_견주지_않고_곧바로_429_와_Retry_After(
+    client: TestClient,
+    db: Session,
+    workspace: Workspace,
+    clock: _Clock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """아는 아이디 하나에 틀린 비밀번호를 한꺼번에 보내면 서비스 전체가 멈췄다 — 5번째 실패부터
+    그 요청의 스레드를 2~30초 재워(`time.sleep`) 늦췄는데, 스레드 자리(프로세스마다 40)를 다른
+    모든 API 가 함께 써서 잠든 로그인이 자리를 다 쥐면 다른 사람의 화면 · MCP · 헬스체크까지
+    섰다(2026-12-19 점검 B2 — 늦추기 중 로그인 50개에 다른 사람의 일반 API 가 0.02초 → 28.9초).
+    이제 자지 않는다: 틀리면 곧바로 401 이고, 막힌 동안의 시도는 bcrypt 도 부르지 않고 곧바로
+    429 와 `Retry-After`(남은 초)다."""
+    import bcrypt
+
+    user = _make_user(db, workspace, label="flooded", is_system_admin=False, role="member")
+    for _ in range(5):
+        assert _wrong(client, user.email).status_code == 401
+
+    called: list[str] = []
+    checkpw = bcrypt.checkpw
+
+    def counted(password: bytes, hashed: bytes) -> bool:
+        called.append("check")
+        return checkpw(password, hashed)
+
+    monkeypatch.setattr(bcrypt, "checkpw", counted)
+    for password in ("not-the-password", PASSWORD):
+        refused = client.post(
+            "/api/auth/login", json={"email": user.email, "password": password}
+        )
+        assert refused.status_code == 429, refused.text
+        assert refused.headers["Retry-After"] == "2"
+        error = refused.json()["error"]
+        assert error["code"] == code("AUTH", 21)
+        assert error["details"]["retry_after"] == 2
+        assert "2초 뒤에 다시" in error["message"]
+    assert called == []  # 막힌 동안은 견주지 않는다
+
+    # 1초 지나면 남은 1초를 말한다 — 막힌 동안의 시도는 실패로 세지 않는다.
+    clock.advance(1)
+    later = _wrong(client, user.email)
+    assert later.status_code == 429 and later.headers["Retry-After"] == "1"
+
+    # 막는 시간이 지나 또 틀리면 이번엔 4초 — 실패할 때마다 늘고 그동안 또 견주지 않는다.
+    clock.advance(1)
+    assert _wrong(client, user.email).status_code == 401
+    assert called == ["check"]
+    again = _wrong(client, user.email)
+    assert again.status_code == 429 and again.headers["Retry-After"] == "4"
+    held = _throttle(db, user.email)
+    assert held is not None and held.failures == 6
+
+
+def test_없는_아이디도_같은_때에_같은_답으로_막는다(
+    client: TestClient, db: Session, workspace: Workspace, clock: _Clock
+) -> None:
+    """로그인하지 않은 사람이 후보 아이디(사번 · 메일 앞부분)마다 틀린 비밀번호로 대여섯
+    번씩 넣어 보면 있는 아이디가 갈렸다 — 실패를 계정 행에 세어 있는 아이디만 5번째 응답부터
+    2초 넘게 늦었다(없는 아이디는 늘 0.2초). 「응답 시간으로 계정 존재 여부가 새지 않게」 ·
+    가입의 「아이디가 이미 있어도 같은 답」 으로 맞춘 것을 늦추기가 물렀다(2026-12-19 점검
+    B8). 이제 계정이 있든 없든 **입력한 아이디로** 세고, 같은 때에 같은 말로 막는다."""
+    user = _make_user(db, workspace, label="real", is_system_admin=False, role="member")
+    ghost = f"ghost-{uuid.uuid4().hex[:8]}@example.local"
+
+    def tries(email: str) -> list[tuple[int, str, str | None]]:
+        out: list[tuple[int, str, str | None]] = []
+        for _ in range(6):
+            got = _wrong(client, email)
+            out.append(
+                (
+                    got.status_code,
+                    got.json()["error"]["message"],
+                    got.headers.get("Retry-After"),
+                )
+            )
+        return out
+
+    real, missing = tries(user.email), tries(ghost)
+    assert real == missing
+    assert [status for status, _, _ in real] == [401] * 5 + [429]
+    assert real[5][2] == "2"
+    # 없는 아이디도 센다 — 아이디 원문은 두지 않는다(아이디 칸에 비밀번호를 친 사람이 있다).
+    held = _throttle(db, ghost)
+    assert held is not None and held.failures == 5
+    assert ghost not in held.key and len(held.key) == 64
+    # 감사는 있는 계정에만 — 없는 아이디에는 가리킬 계정이 없다.
+    assert len(_throttled(db, user)) == 1
+
+
+def test_창이_지나_틀리면_처음부터_세고_지난_줄은_다음_실패가_지운다(
+    client: TestClient, db: Session, clock: _Clock
+) -> None:
+    """마지막 실패에서 창(15분)이 지나면 그 아이디의 잇단 실패는 처음부터다. 없는 아이디도
+    세므로 줄이 쌓이지 않게, 창이 지난 줄은 다음 실패가 지운다(포털 launch 토큰의 jti 와 같은
+    무늬)."""
+    first = f"window-{uuid.uuid4().hex[:8]}@example.local"
+    other = f"other-{uuid.uuid4().hex[:8]}@example.local"
+    for _ in range(4):
+        assert _wrong(client, first).status_code == 401
+    assert _wrong(client, other).status_code == 401
+    clock.advance(15 * 60 + 1)
+
+    assert _wrong(client, first).status_code == 401
+    held = _throttle(db, first)
+    assert held is not None and held.failures == 1 and held.blocked_until is None
+    # 창이 지난 다른 아이디의 줄은 이 실패가 지웠다.
+    assert _throttle(db, other) is None
+
+
+def test_남이_쥔_지난_줄은_기다리지_않고_건너뛴다(
+    client: TestClient, db: Session, clock: _Clock
+) -> None:
+    """창이 지난 줄을 다른 요청이 쥐고 있어도(그 아이디로 지금 틀리는 중 · 다른 실패가 지우는
+    중) 이번 실패는 그 줄을 기다리지 않고 건너뛴다 — 기다리면 그동안 스레드를 쥐어, 몰린 실패가
+    서로를 기다리며 자리를 다 쥔다(2026-12-19 점검 B2). 건너뛴 줄은 다음 실패가 지운다."""
+    stale = f"stale-{uuid.uuid4().hex[:8]}@example.local"
+    fresh = f"fresh-{uuid.uuid4().hex[:8]}@example.local"
+    assert _wrong(client, stale).status_code == 401
+    clock.advance(15 * 60 + 1)
+    stale_key = security.login_key(stale)
+    with engine.connect() as holder, ThreadPoolExecutor(max_workers=1) as pool:
+        holder.execute(
+            select(LoginThrottle.key).where(LoginThrottle.key == stale_key).with_for_update()
+        ).all()
+        attempt = pool.submit(_wrong, client, fresh)
+        try:
+            # 기다리는 지우기라면 쥔 쪽이 놓을 때까지 서서 여기서 시간이 다 된다.
+            status = attempt.result(timeout=10).status_code
+        finally:
+            holder.rollback()
+    assert status == 401
+    assert _throttle(db, stale) is not None
+    assert _wrong(client, fresh).status_code == 401
+    assert _throttle(db, stale) is None
+
+
+def test_비밀번호를_초기화하면_막힌_아이디도_곧바로_들어온다(
+    client: TestClient, db: Session, workspace: Workspace, admin: Signed, clock: _Clock
+) -> None:
+    """관리자가 임시 비밀번호로 되돌리면 그 아이디의 잇단 실패도 지운다 — 막힌 동안이어도 받은
+    임시 비밀번호로 곧바로 들어온다."""
+    user = _make_user(db, workspace, label="forgot", is_system_admin=False, role="member")
+    for _ in range(5):
+        assert _wrong(client, user.email).status_code == 401
+    reset = client.post(f"/api/accounts/{user.id}/reset-password", headers=admin.headers)
+    assert reset.status_code == 200, reset.text
+    temporary = reset.json()["temporary_password"]
+    got = client.post("/api/auth/login", json={"email": user.email, "password": temporary})
+    assert got.status_code == 200, got.text
+
+
+def test_콘솔_복구_도구도_막힌_아이디를_곧바로_풀어_준다(
+    client: TestClient,
+    db: Session,
+    workspace: Workspace,
+    clock: _Clock,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """관리자 복구는 서버 콘솔(`scripts/set_admin.py`)이다 — 그 도구로 비밀번호를 다시 넣었으면
+    막힌 동안이어도 곧바로 들어온다(예전에는 계정 행의 실패 수를 0 으로 돌렸다)."""
+    import importlib.util
+    import sys
+    from pathlib import Path
+
+    user = _make_user(db, workspace, label="console", is_system_admin=False, role="member")
+    for _ in range(5):
+        assert _wrong(client, user.email).status_code == 401
+    script = Path(__file__).resolve().parents[2] / "scripts" / "set_admin.py"
+    monkeypatch.setattr(sys, "path", list(sys.path))  # 그 스크립트가 경로를 하나 더 끼운다
+    spec = importlib.util.spec_from_file_location("set_admin_under_test", script)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    monkeypatch.setattr(
+        sys, "argv", ["set_admin.py", "--email", user.email, "--password", "console-password"]
+    )
+    assert module.main() == 0
+    got = client.post(
+        "/api/auth/login", json={"email": user.email, "password": "console-password"}
+    )
+    assert got.status_code == 200, got.text
+
+
+def test_로그인_확인은_한_프로세스에서_아이디마다_둘_전부_여덟까지만_동시에(
+    client: TestClient, db: Session, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """로그인은 다른 모든 API 와 스레드 자리를 함께 쓴다 — 막힌 동안의 시도도 하나하나는
+    자리를 잠깐 쓰고, 막히기 전의 시도는 bcrypt 한 번만큼 쥔다. 한 아이디에 몰린 요청이나 여러
+    아이디에 뿌린 요청이 그 자리를 다 쥐지 못하게, 한 프로세스에서 동시에 도는 로그인 확인을
+    아이디마다 · 전부 세어 넘으면 기다리게 하지 않고 곧바로 429 다(2026-12-19 점검 B2)."""
+    user = _make_user(db, workspace, label="crowded", is_system_admin=False, role="member")
+    other = _make_user(db, workspace, label="bystander", is_system_admin=False, role="member")
+    key = security.login_key(user.email)
+    right = {"email": user.email, "password": PASSWORD}
+    slots = auth_services._login_slots
+    with slots.hold(key), slots.hold(key):
+        busy = client.post("/api/auth/login", json=right)
+        assert busy.status_code == 429, busy.text
+        assert busy.json()["error"]["code"] == code("AUTH", 22)
+        assert busy.headers["Retry-After"] == "1"
+        # 다른 아이디는 그대로 들어온다.
+        got = client.post("/api/auth/login", json={"email": other.email, "password": PASSWORD})
+        assert got.status_code == 200, got.text
+    assert client.post("/api/auth/login", json=right).status_code == 200
+
+    # 전부의 상한 — 다른 아이디들이 자리를 다 쥐었으면 이 아이디도 기다리지 않고 429.
+    monkeypatch.setattr(auth_services, "LOGIN_SLOTS", 1)
+    with slots.hold("someone-else"):
+        assert client.post("/api/auth/login", json=right).status_code == 429
+    assert client.post("/api/auth/login", json=right).status_code == 200
 
 
 def test_세션은_한_번_쓰면_회전한다(client: TestClient, admin: Signed) -> None:
@@ -795,3 +1138,117 @@ def test_관리자가_아니면_남의_토큰을_보지도_폐기하지도_못�
     )
     assert refused.status_code == 403, refused.text
     assert own.get("/api/auth/me", headers=heads["연동"]).status_code == 200
+
+
+# --- 임시 비밀번호(강제 변경) -----------------------------------------------------------
+
+
+def test_임시_비밀번호로_받은_세션은_변경부터_하고_토큰도_못_만든다(
+    client: TestClient, db: Session, admin: Signed, workspace: Workspace
+) -> None:
+    """강제 변경을 화면의 이동 가드(`ProtectedRoute`)만 지켰다 — 「샜다」 는 신고로 초기화한
+    임시 비밀번호를 본 사람이 API 로 로그인하면 바꾸지 않고 자료를 읽고 액세스 토큰까지
+    발급했고, 원래 사람이 뒤에 비밀번호를 변경해도 끊기는 것은 세션뿐이라 그 토큰이 그대로
+    통했다(2026-12-19 점검 B7). 이제 그 세션은 내 정보 · 비밀번호 변경 · 로그아웃만 한다."""
+    user = _make_user(db, workspace, label="temporary", is_system_admin=False, role="member")
+    reset = client.post(f"/api/accounts/{user.id}/reset-password", headers=admin.headers)
+    assert reset.status_code == 200, reset.text
+    temporary = reset.json()["temporary_password"]
+    own, access = _browser(user.email, temporary)
+
+    me = own.get("/api/auth/me", headers=access)
+    assert me.status_code == 200, me.text
+    assert me.json()["must_change_password"] is True
+
+    read = own.get("/api/notices", headers=access)
+    assert read.status_code == 403, read.text
+    error = read.json()["error"]
+    assert error["code"] == code("AUTH", 110)
+    assert "비밀번호를 먼저 변경" in error["message"]
+    assert error["details"]["must_change_password"] is True
+    assert "POST /api/auth/change-password" in error["details"]["allowed"]
+
+    minted = own.post("/api/auth/tokens", json={"name": "몰래 만든 토큰"}, headers=access)
+    assert minted.status_code == 403, minted.text
+    assert minted.json()["error"]["code"] == code("AUTH", 110)
+    assert (
+        db.scalar(select(PersonalAccessToken.id).where(PersonalAccessToken.user_id == user.id))
+        is None
+    )
+    # 내 정보의 수정 · 토큰 목록도 변경한 뒤에 — 열어 둔 것은 셋뿐이다.
+    assert (
+        own.patch("/api/auth/me", json={"display_name": "남"}, headers=access).status_code
+        == 403
+    )
+    assert own.get("/api/auth/tokens", headers=access).status_code == 403
+    # 로그아웃도 열려 있다(refresh 만 폐기한다 — 받은 세션으로 아래 변경은 그대로 된다).
+    assert own.post("/api/auth/logout", headers=access).status_code == 204
+
+    changed = own.post(
+        "/api/auth/change-password",
+        json={"current_password": temporary, "new_password": "my-own-password"},
+        headers=access,
+    )
+    assert changed.status_code == 204, changed.text
+
+    _, fresh = _browser(user.email, "my-own-password")
+    me = own.get("/api/auth/me", headers=fresh)
+    assert me.status_code == 200 and me.json()["must_change_password"] is False
+    assert own.get("/api/notices", headers=fresh).status_code == 200
+    made = own.post("/api/auth/tokens", json={"name": "내 스크립트"}, headers=fresh)
+    assert made.status_code == 201, made.text
+
+
+def test_관리자가_만든_계정은_첫_로그인에서_변경하기_전에는_내_정보만_읽는다(
+    client: TestClient, admin: Signed, workspace: Workspace
+) -> None:
+    """관리자가 만든 계정도 임시 비밀번호로 시작한다 — 화면을 안 쓰는 계정(스크립트)은 그것을
+    영영 안 바꾼 채 모든 기능을 썼다(2026-12-19 점검 B7)."""
+    email = f"first-{uuid.uuid4().hex[:8]}@example.local"
+    made = client.post(
+        "/api/accounts",
+        json={"email": email, "display_name": "첫 로그인", "workspace_slug": workspace.slug},
+        headers=admin.headers,
+    )
+    assert made.status_code == 201, made.text
+    own, access = _browser(email, made.json()["temporary_password"])
+    assert own.get("/api/auth/me", headers=access).status_code == 200
+    denied = own.get("/api/workspaces", headers=access)
+    assert denied.status_code == 403, denied.text
+    assert denied.json()["error"]["code"] == code("AUTH", 110)
+
+
+def test_임시_비밀번호인_동안에도_전에_발급한_액세스_토큰은_통한다(
+    client: TestClient, db: Session, admin: Signed, workspace: Workspace
+) -> None:
+    """막는 것은 로그인 세션과 새 발급이다 — 초기화가 그 사람의 연동을 말없이 끊지 않게
+    토큰을 남기는 것(`accounts.reset_password`)과 같은 까닭으로, 이미 발급한 토큰은 그대로
+    통한다(끊으려면 계정 › 「토큰」 에서 폐기한다)."""
+    user = _make_user(db, workspace, label="integration", is_system_admin=False, role="member")
+    own, access = _browser(user.email)
+    made = own.post("/api/auth/tokens", json={"name": "연동"}, headers=access)
+    assert made.status_code == 201, made.text
+    pat = {"Authorization": f"Bearer {made.json()['token']}"}
+
+    reset = client.post(f"/api/accounts/{user.id}/reset-password", headers=admin.headers)
+    assert reset.status_code == 200, reset.text
+    db.refresh(user)
+    assert user.must_change_password is True
+    assert own.get("/api/notices", headers=pat).status_code == 200
+
+
+def test_임시_비밀번호인_사람에게는_발급_함수도_토큰을_안_내준다(
+    db: Session, workspace: Workspace
+) -> None:
+    """로그인 세션은 발급 길에 닿기 전에 막히지만(`shared/auth.py`) 발급 자체도 거절한다 —
+    이 함수를 부르는 새 길이 생겨도 임시 비밀번호인 동안의 토큰이 나가지 않게(점검 B7)."""
+    user = _make_user(db, workspace, label="minting", is_system_admin=False, role="member")
+    user.must_change_password = True
+    db.commit()
+    with pytest.raises(Forbidden) as refused:
+        auth_services.create_pat(db, user, "몰래 만든 토큰", None)
+    assert refused.value.code == code("AUTH", 110)
+    assert (
+        db.scalar(select(PersonalAccessToken.id).where(PersonalAccessToken.user_id == user.id))
+        is None
+    )

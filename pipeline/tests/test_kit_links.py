@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import zipfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
 
@@ -189,6 +190,25 @@ def test_두_끝이_모두_키에_맞는_잇는_표는_관계_초안을_낸다(t
     assert any("먼저 넣는다" in one for one in bridge["todo"])
 
 
+def test_잇는_표의_선의_칸도_엑셀_퍼센트_서식의_배율을_낸다(tmp_path: Path) -> None:
+    pairs = [
+        (p, c)
+        for p in PARTS[:6]
+        for c in PARTS[10:16]
+        if (PARTS.index(c) + PARTS.index(p)) % 2
+    ]
+    rows: list[list[Cell]] = [["상위품번", "하위품번", "사용량(%)"]]
+    rows += [[p, c, (f"{0.05 * (n % 4 + 1):.2f}", 1)] for n, (p, c) in enumerate(pairs)]
+    book = _book(tmp_path / "배합.xlsx", [("배합", "", rows)])
+    result = _results(tmp_path, _parts(tmp_path), book)
+    (bridge,) = result["bridges"]
+    assert bridge["state"] == "관계 후보"
+    (share,) = bridge["relation_type"]["properties"]
+    # 예전에는 머리글의 단위 % 만 쓰고 배율을 빠뜨려 셀 0.25(25%)가 0.25% 로 들어갔다.
+    assert share["data_type"] == "number" and share["unit"] == "%"
+    assert share["_number"] == {"scale": 100}
+
+
 def test_잇는_표의_끝이_키에_안_맞으면_확인_필요(tmp_path: Path) -> None:
     rows = [f"{model},{part},1" for model in ("Q1", "Q2", "Q3") for part in PARTS[:4]]
     bom = _csv(tmp_path / "구성.csv", "모델,부품,수량", rows)
@@ -361,18 +381,31 @@ def test_짝의_차례는_표의_차례다(tmp_path: Path) -> None:
 # --------------------------------------------------------------------------
 
 
-def _book(path: Path, sheets: list[tuple[str, str, list[list[str]]]]) -> Path:
-    """글 칸(inlineStr)만 든 작은 통합 문서."""
+Cell = str | tuple[str, int]
+"""글 칸(inlineStr) · (숫자, 서식 번호 — 0 보통 · 1 백분율)."""
+#: 셀 서식 차례 — 0 보통 · 1 백분율(10).
+_STYLES = (
+    '<styleSheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main">'
+    '<cellXfs count="2"><xf numFmtId="0"/><xf numFmtId="10"/></cellXfs></styleSheet>'
+)
+
+
+def _cell(ref: str, value: Cell) -> str:
+    if isinstance(value, tuple):
+        return f'<c r="{ref}" s="{value[1]}"><v>{value[0]}</v></c>'
+    return f'<c r="{ref}" t="inlineStr"><is><t>{value}</t></is></c>'
+
+
+def _book(path: Path, sheets: Sequence[tuple[str, str, Sequence[Sequence[Cell]]]]) -> Path:
+    """작은 통합 문서 — 글 칸(inlineStr)과 서식이 붙은 숫자 칸."""
     ns = 'xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"'
     rns = 'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"'
     with zipfile.ZipFile(path, "w") as archive:
+        archive.writestr("xl/styles.xml", _STYLES)
         for index, (_name, _state, rows) in enumerate(sheets, start=1):
             body = "".join(
                 f'<row r="{r}">'
-                + "".join(
-                    f'<c r="{chr(65 + c)}{r}" t="inlineStr"><is><t>{value}</t></is></c>'
-                    for c, value in enumerate(row)
-                )
+                + "".join(_cell(f"{chr(65 + c)}{r}", value) for c, value in enumerate(row))
                 + "</row>"
                 for r, row in enumerate(rows, start=1)
             )

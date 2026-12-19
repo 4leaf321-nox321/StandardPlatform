@@ -320,20 +320,43 @@ def can_pin(db: Session, user: User, row: MetricSavedAnalysis) -> bool:
 # --- 쓰기 -----------------------------------------------------------------------------
 
 
-def _same_name(db: Session, user: User, metric: MetricDef, name: str) -> None:
-    taken = db.scalar(
-        select(MetricSavedAnalysis.id).where(
-            MetricSavedAnalysis.metric_id == metric.id,
-            MetricSavedAnalysis.owner_id == user.id,
-            MetricSavedAnalysis.name == name,
-        )
+def _same_name(
+    db: Session,
+    user: User,
+    metric: MetricDef,
+    name: str,
+    *,
+    row: MetricSavedAnalysis | None = None,
+) -> None:
+    """같은 지표에 **주인의** 같은 이름이 있으면 409 — 유일 제약이 (지표 · 주인 · 이름)이다.
+    `row` 를 주면(이름 바꾸기) 그 분석의 주인 것에서 찾고 그 분석 자신은 뺀다. 부서 관리자 ·
+    시스템 관리자가 남의 부서 것을 고칠 때도 주인 기준이다 — 고치는 사람이 주인일 때만 찾던
+    때는 검사 없이 커밋이 유일 제약에 걸려 500 이 났다(2026-12-19 점검).
+
+    주인이 아닌 사람에게는 겹친다는 것만 말한다 — 그 이름의 분석이 개인 것인지 · 무엇인지는
+    말하지 않는다(남의 개인 것은 시스템 관리자에게도 안 보인다)."""
+    owner_id = row.owner_id if row is not None else user.id
+    stmt = select(MetricSavedAnalysis.id).where(
+        MetricSavedAnalysis.metric_id == metric.id,
+        MetricSavedAnalysis.owner_id == owner_id,
+        MetricSavedAnalysis.name == name,
     )
-    if taken is not None:
+    if row is not None:
+        stmt = stmt.where(MetricSavedAnalysis.id != row.id)
+    if db.scalar(stmt.limit(1)) is None:
+        return
+    if owner_id == user.id:
         raise Conflict(
             code("METRICS", 100),
             f"이 지표에 같은 이름의 내 저장한 분석이 이미 있습니다: {name} — 다른 이름으로 "
             "저장하거나 있는 것을 삭제하세요.",
         )
+    raise Conflict(
+        code("METRICS", 100),
+        f"이 이름으로는 수정할 수 없습니다: {name} — 이 분석을 만든 사람이 이 지표에서 이미 "
+        "쓰는 이름입니다(저장한 분석의 이름은 만든 사람마다 겹치지 않아야 합니다). 다른 "
+        "이름으로 수정하세요.",
+    )
 
 
 def create(
@@ -394,8 +417,7 @@ def update(
     changes: dict[str, Any] = {}
     if payload.name is not None and payload.name.strip() != row.name:
         name = payload.name.strip()
-        if row.owner_id == user.id:
-            _same_name(db, user, metric, name)
+        _same_name(db, user, metric, name, row=row)
         changes["name"] = {"from": row.name, "to": name}
         row.name = name
     if payload.description is not None and payload.description.strip() != row.description:

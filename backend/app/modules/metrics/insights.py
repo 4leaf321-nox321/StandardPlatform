@@ -8,7 +8,8 @@
 - **언제** — 지표를 다시 센 뒤 작업(`metric_insights`)으로. 계산 안에서 돌리지 않는다.
 - **누구의 눈** — 시스템 관리자(전체). 그래서 결론은 **그 지표의 셀이 든 부서를 모두 보는
   사람**에게만 보인다(`visible_metric_ids`) — 일부만 보는 사람에게 보이면 못 보는 부서의 수가
-  섞여 샌다.
+  섞여 샌다. 열람 제한(ADR 0112)으로 그 사람에게 가려진 지표(분모 지표가 가려진 비율 지표도 —
+  결론에 건수와 비율이 함께 실려 분모가 나온다)의 결론 · 알림도 없다(`access.blocked`).
 - **「새로」** — (지표, 열쇠)가 유일. 처음 훑기의 것도 보인다(경보와 다르다). 이번에 다시 안
   나온 것은 「지남」.
 - **알림** — 스스로 모두에게 알리지 않는다. 그 지표에 「알림 받기」 를 켠 사람에게만 훑기 한
@@ -43,6 +44,7 @@ from app.modules.metrics.models import (
     MetricDef,
     MetricInsight,
     MetricInsightWatch,
+    MetricRun,
     MetricValue,
 )
 from app.modules.metrics.recipes import changes, control, groups, series, sprt
@@ -767,14 +769,30 @@ def system_viewer(db: Session) -> User | None:
 
 def _last_period(db: Session, metric: MetricDef, built: spec_module.Built) -> date | None:
     """자료의 마지막 기간 — 「오래된 변화」 는 오늘이 아니라 이것에서 잰다(자료가 늦게 들어오는
-    설치에서 오늘로 재면 모든 변화가 오래돼 보인다)."""
-    run_id = metric.cells_run_id or metric.current_run_id
-    if run_id is None:
+    설치에서 오늘로 재면 모든 변화가 오래돼 보인다).
+
+    **계산 시점의 기간보다 뒤로는 안 간다**(ADR 0059 의 기록 끝과 같은 선) — 그 실행이 남긴
+    기록 끝(`query.data_through_of`)이 있으면 그것, 없으면(그 칸이 생기기 전의 실행) 건수가
+    있는 셀의 최댓값을 계산 시점까지로 잘라 잰다. 셀 표의 최댓값을 그대로 쓰던 때는 날짜 칸의
+    오타 한 건(접수일 2026 → 2062-09-14)이 「오늘」 을 2062-09 로 밀어, 그 지표의 변화점 ·
+    신호가 모두 「수십 년 전 일」 로 점수 0 이 되어 홈 「눈여겨볼 것」 의 상위에서 빠졌다
+    (2026-12-19 점검)."""
+    cells = metric.cells_run_id or metric.current_run_id
+    if cells is None:
         return None
+    run = db.get(MetricRun, metric.current_run_id) if metric.current_run_id else None
+    if built.time is not None:
+        through = query.data_through_of(run)
+        if through is not None:
+            return through
     column = MetricValue.period if built.time is not None else MetricValue.cohort
     found = db.scalar(
         select(func.max(column)).where(
-            MetricValue.metric_id == metric.id, MetricValue.run_id == run_id
+            MetricValue.metric_id == metric.id,
+            MetricValue.run_id == cells,
+            MetricValue.count > 0,
+            # 기간 시작일이 계산 시점의 날 이하면 그 날의 기간 이하다(`compute.data_through`).
+            column <= compute.computed_on(run),
         )
     )
     return found if isinstance(found, date) else None
@@ -857,7 +875,8 @@ def _same_signal(
 
 def scan(db: Session, metric_id: uuid.UUID) -> ScanResult:
     """지표 하나를 훑어 적는다 — **분석 하나의 실패는 훑기를 멈추지 않는다**(그 줄만
-    적는다)."""
+    적는다). 분석이 **모두** 뜻밖의 오류(AppError 가 아닌 것)로 실패하면 훑은 시각을 밀지
+    않는다 — 지난 결론이 그대로 보인다."""
     result = ScanResult()
     metric = db.get(MetricDef, metric_id)
     if metric is None or not metric.is_active or metric.insights_off:
@@ -877,6 +896,7 @@ def scan(db: Session, metric_id: uuid.UUID) -> ScanResult:
     today = _last_period(db, metric, built) or datetime.now(UTC).date()
     started = monotonic()
     founds: list[Found] = []
+    unexpected = 0
     for plan in plans_of(db, viewer, metric, built):
         if plan.combo and monotonic() - started > SCAN_BUDGET_SECONDS:
             result.failed.append(
@@ -899,8 +919,18 @@ def scan(db: Session, metric_id: uuid.UUID) -> ScanResult:
             result.failed.append(f"{plan.recipe} {plan.values}: {caught.message}")
         except Exception as caught:
             db.rollback()
+            unexpected += 1
             log.exception("눈여겨볼 것 훑기 실패: %s %s", metric.slug, plan)
             result.failed.append(f"{plan.recipe} {plan.values}: {type(caught).__name__}")
+    if result.plans and unexpected == result.plans:
+        # 분석이 모두 뜻밖의 오류로 실패했다(F1 — 예: 날짜 계산이 달력 밖으로). 훑은 시각을
+        # 밀면 지난 결론이 목록에서 빠지고 새것도 서지 않는다 — 시각을 그대로 두어 지난 결론을
+        # 남긴다. 까닭은 작업 결과(`failed`)와 서버 로그에.
+        result.failed.append(
+            "분석이 모두 서버 오류로 실패해 마지막 탐색 시각을 그대로 두었습니다 — 지난 "
+            "결론이 계속 표시됩니다."
+        )
+        return result
     now = datetime.now(UTC)
     existing = {
         row.key: row
@@ -954,7 +984,23 @@ def scan(db: Session, metric_id: uuid.UUID) -> ScanResult:
     metric.insights_scanned_at = now
     metric.insights_owners = _owners(db, metric, built.denominator)
     # 볼 수 있는가는 이번 훑기의 셀 주인(`insights_owners`)으로 본다 — 그래서 그것을 적은 뒤에.
-    result.notified = notify_watchers(db, metric, fresh)
+    # 알림을 만들지 못해도 훑기(결론 · 훑은 시각)는 저장한다 — 알림은 세이브포인트 안에서
+    # 만들고 실패는 로그와 결과의 한 줄로 남긴다. 한 트랜잭션이던 때는 알림 한 통의 실패가
+    # 결론까지 되돌려 아무에게도 안 보였고, 다음 훑기도 같은 자리에서 또 실패했다(2026-12-19
+    # 점검). 훑기의 줄은 먼저 써 둔다 — 그 실패는 알림의 실패와 섞지 않고 그대로 낸다.
+    db.flush()
+    try:
+        with db.begin_nested():
+            result.notified = notify_watchers(db, metric, fresh)
+            db.flush()
+    except Exception as caught:
+        log.warning(
+            "눈여겨볼 것 알림을 만들지 못했습니다(%s) — 훑기는 저장합니다",
+            metric.slug,
+            exc_info=True,
+        )
+        result.notified = 0
+        result.failed.append(f"알림 받기: {type(caught).__name__}")
     db.commit()
     return result
 
@@ -970,7 +1016,8 @@ def notify_watchers(db: Session, metric: MetricDef, fresh: list[MetricInsight]) 
 
     받는 사람은 **활성 계정이고 지금 그 지표의 결론이 보이는 사람**만 — 켤 때 보였어도 셀의
     부서가 늘면 못 볼 수 있다. 못 보면 그 알림만 건너뛰고 알림 받기는 남긴다. 부르는 쪽이
-    커밋한다(훑기와 같은 트랜잭션)."""
+    커밋한다(훑기와 같은 트랜잭션의 세이브포인트 — 알림의 실패가 훑기를 되돌리지 않게,
+    `scan`)."""
     if not fresh:
         return 0
     watchers = list(
@@ -993,11 +1040,13 @@ def notify_watchers(db: Session, metric: MetricDef, fresh: list[MetricInsight]) 
     ]
     if len(ranked) > NOTICE_LINES:
         lines.append(f"외 {len(ranked) - NOTICE_LINES}건")
-    link = (
-        link_of(metric.slug, ranked[0])
-        if len(ranked) == 1
-        else links.href(metric.slug, [("tab", "insights")])
-    )
+    tab = links.href(metric.slug, [("tab", "insights")])
+    link = link_of(metric.slug, ranked[0]) if len(ranked) == 1 else tab
+    if len(link) > notifications.LINK_MAX:
+        # 거르기 값을 다 실은 분석 링크(긴 한글 기준 값)는 알림 칸을 넘는다 — 자른 주소는
+        # 깨지고 물음표 앞만 남기면 「표」 탭이 열리니, 둘 이상일 때와 같은 「눈여겨볼 것」
+        # 탭으로.
+        link = tab
     sent = 0
     for user in watchers:
         if metric.id not in visible_metric_ids(db, user, [metric]):

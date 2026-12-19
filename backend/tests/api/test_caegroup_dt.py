@@ -22,6 +22,7 @@ from app.extensions.caegroup.models import (
     CaeDtStaff,
 )
 from app.modules.server.models import ExtensionState
+from app.shared.errors import code
 from tests.api.conftest import Signed
 from tests.api.test_ontology import _make_object
 
@@ -1567,3 +1568,87 @@ def test_안_채운_것이_홈의_남은_일에_오른다(client: TestClient, ad
     # 가상검증률은 매겼고 자동화는 안 매겼다 — 안 매긴 것만 뜬다.
     assert "디지털 트윈 — 자동화 미평가" in mine
     assert mine["디지털 트윈 — 자동화 미평가"]["link"] == "/ext/caegroup/dt/bulk"
+
+
+def test_부서를_지우려_하면_연계_인력_인프라가_걸린다(
+    client: TestClient, admin: Signed
+) -> None:
+    """세 표 모두 외래키가 RESTRICT 라 DB 가 부서 삭제를 거부한다 — 등록이 없던 때 확인 창은
+    「지워도 잃는 자료가 없습니다」 를 말하고 삭제는 500 이었다(2026-12-19 점검 F11). 이제 세
+    줄이 막는 참조로 서고 삭제는 그 까닭을 단 409 다. **확장을 꺼도 센다** — 행이 남아 있으면
+    DB 는 그대로 막는다."""
+    _setup(client, admin)
+    made = client.post(
+        "/api/workspaces",
+        json={"slug": f"cae-{uuid.uuid4().hex[:8]}", "name": "해석 임시 팀"},
+        headers=admin.headers,
+    )
+    assert made.status_code == 201, made.text
+    space = made.json()["slug"]
+    subject = _make_object(
+        client, admin, "sim_test_item", label=f"낙하 {uuid.uuid4().hex[:4]}"
+    )
+    agent = _make_object(
+        client, admin, "sim_analysis", label=f"낙하 해석 {uuid.uuid4().hex[:4]}"
+    )
+    paired = client.post(
+        f"{DT}/pairs",
+        json={"subject_id": subject["id"], "agent_id": agent["id"], "workspace_slug": space},
+        headers=admin.headers,
+    )
+    assert paired.status_code == 201, paired.text
+    staffed = client.post(
+        f"{DT}/staff",
+        json={"workspace_slug": space, "name": "홍길동", "agents": [agent["id"]]},
+        headers=admin.headers,
+    )
+    assert staffed.status_code == 201, staffed.text
+    filled = client.put(
+        f"{DT}/capacity",
+        params={"workspace": space},
+        json={"note": "공용"},
+        headers=admin.headers,
+    )
+    assert filled.status_code == 200, filled.text
+
+    def lines() -> dict[str, tuple[str, int, bool]]:
+        got = client.get(f"/api/workspaces/{space}/references", headers=admin.headers)
+        assert got.status_code == 200, got.text
+        return {
+            one["table"]: (one["label"], one["count"], one["blocks_delete"])
+            for one in got.json()
+            if one["table"].startswith("cae_dt_")
+        }
+
+    expected = {
+        "cae_dt_pairs": ("디지털 트윈 연계", 1, True),
+        "cae_dt_staff": ("디지털 트윈 인력", 1, True),
+        "cae_dt_capacity": ("디지털 트윈 인프라", 1, True),
+    }
+    assert lines() == expected
+    # 자료 이동은 이 표들을 옮기지 않는다 — 확인 창이 「자료 이동으로 넘기면 이 목록이
+    # 빈다」 만 말하던 때는 안내대로 자료 이동을 마쳐도 다시 409 였고, 인프라는 지울 길도
+    # 없었다(2026-12-19 재점검). 줄마다 정리하는 길을 함께 준다.
+    how = {
+        one["table"]: one["how"]
+        for one in client.get(
+            f"/api/workspaces/{space}/references", headers=admin.headers
+        ).json()
+        if one["table"].startswith("cae_dt_")
+    }
+    assert how == {
+        "cae_dt_pairs": "디지털 트윈 › 역량 화면에서 연계를 다른 부서로 옮기거나 해제합니다.",
+        "cae_dt_staff": "디지털 트윈 › 인력 화면에서 인력 줄을 삭제합니다.",
+        "cae_dt_capacity": (
+            "인프라 줄은 삭제할 수 없습니다 — 이 부서는 삭제하는 대신 보관합니다."
+        ),
+    }
+    refused = client.delete(f"/api/workspaces/{space}", headers=admin.headers)
+    assert refused.status_code == 409, refused.text
+    assert refused.json()["error"]["code"] == code("WORKSPACES", 6)
+    assert "디지털 트윈 연계 1건" in refused.json()["error"]["message"]
+
+    client.patch(
+        "/api/server/extensions/caegroup", json={"enabled": False}, headers=admin.headers
+    )
+    assert lines() == expected

@@ -40,17 +40,18 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, NamedTuple
 
 from sqlalchemy import (
+    ColumnElement,
     Float,
     bindparam,
     delete,
     exists,
     func,
-    literal,
     or_,
     select,
     text,
     true,
     tuple_,
+    update,
 )
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import DBAPIError
@@ -64,7 +65,7 @@ from app.modules.objects.models import ObjectAlias, ObjectDocument, ObjectInstan
 from app.modules.objects.services import properties_of
 from app.modules.ontology.models import ObjectType, PropertyDef, ViewRestriction
 from app.modules.semantic.models import ObjectEmbedding, SemanticMark, SemanticTarget
-from app.shared import audit, embedding, querycap, rerank, vectors, viewlimits
+from app.shared import audit, embedding, querycap, rerank, vectors
 from app.shared.batches import chunks
 from app.shared.errors import AppError, code
 from app.shared.permissions import visible_owner_clause
@@ -114,6 +115,8 @@ FULL_EVERY = timedelta(hours=24)
 #: 지난 차례가 실패했으면(Ollama 가 꺼졌다 …) 이만큼은 다시 넣지 않는다 — 5분마다 실패를 쌓지
 #: 않게.
 RETRY_AFTER = timedelta(hours=1)
+#: 도는 차례에 맡긴 「끝나면 전부 한 번 더」 — 그 까닭(`enqueue` 의 reason)이 값이다.
+AGAIN_KEY = "again"
 #: 기본 글에 넣는 칸의 종류.
 TEXT_KINDS = frozenset({"text", "text_long", "enum"})
 #: 고를 수 있는 칸의 종류 — 기본 글(글 · 선택 · 참조)과 문서의 절.
@@ -132,16 +135,26 @@ def readable_defs(db: Session, type_id: uuid.UUID) -> list[PropertyDef]:
     """뜻의 자리를 지을 때 읽는 칸 — **칸 규칙(열람 제한, ADR 0112)이 하나라도 걸린 칸은
     누구에게나 뺀다.** 뜻의 자리는 모두가 함께 쓰는 색인이라, 들어 있으면 그 값을 묻는 질문으로
     객체를 고르는 길이 열린다(못 보는 사람도). 리랭커가 읽는 글(`piece_texts`)도 같은 칸으로
-    짓는다."""
-    hidden = set(
+    짓는다.
+
+    **규칙과 정의를 한 문장으로 읽는다**(`properties_of` 와 같은 칸 · 차례에 규칙 키를 NOT
+    EXISTS 로). 따로 두 번 읽던 때는 READ COMMITTED 라 문장마다 새로 보는데, 키 변경(규칙 키와
+    정의 키를 한 트랜잭션으로 바꾼다 — `ontology.rename._restrictions`)이 그 사이에 커밋되면 옛
+    키로 거르고 새 키의 정의를 받았다. 그러면 가린 칸이 그 차례의 공유 색인에 들어가 다시 지을
+    때까지 남았다(2026-12-19 점검). 한 문장은 한 시점만 보므로 규칙과 정의가 늘 같은 때의
+    것이다."""
+    masked = exists().where(
+        ViewRestriction.type_id == type_id,
+        ViewRestriction.kind == "field",
+        ViewRestriction.key == PropertyDef.key,
+    )
+    return list(
         db.scalars(
-            select(ViewRestriction.key).where(
-                ViewRestriction.type_id == type_id, ViewRestriction.kind == "field"
-            )
+            select(PropertyDef)
+            .where(PropertyDef.owner_kind == "type", PropertyDef.owner_id == type_id, ~masked)
+            .order_by(PropertyDef.sort_order, PropertyDef.label)
         )
     )
-    defs = properties_of(db, type_id)
-    return [one for one in defs if one.key not in hidden] if hidden else defs
 
 
 def why_not(object_type: ObjectType) -> str | None:
@@ -334,9 +347,26 @@ def basic_text(
     return f"{object_type.label} · " + " · ".join(parts)[:TEXT_MAX]
 
 
-_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*?)[ \t]*#*[ \t]*$")
+#: 제목 줄 — `#` 1~6개와 빈칸 뒤의 글 전부. 끝의 빈칸 · 닫는 `#` 은 `_heading_text` 가 뗀다.
+#:
+#: **끝을 정규식으로 떼지 않는다** — `(.*?)[ \t]*#*[ \t]*$` 로 떼던 때는 글 뒤에 긴 빈칸이
+#: 있고 그 뒤에 글자가 또 있는 줄(「# a」 + 빈칸 1,600개 + 「b」)에서, 게으른 칸이 한 자 늘
+#: 때마다 두 빈칸 칸의 나눔을 다 따져 글자 수의 세제곱만큼 걸렸다 — 1,600자에 3.9초, 1만 자면
+#: 15분이 넘고 그동안 뜻 계산(워커)이 섰다(2026-12-19, 아래 `_LINK` 와 함께 고침).
+_HEADING = re.compile(r"^(#{1,6})[ \t]+(.*)$")
 _FENCE = re.compile(r"^[ \t]*(```|~~~)")
-_LINK = re.compile(r"!?\[([^\]]*)\]\([^)]*\)")
+#: 링크 · 그림 — 글만 남긴다. **글 칸에서 `[` 를, 주소 칸에서 `]` 를 뺀다**(문서 속 이름의
+#: `mentions.finder._LINK` 와 같은 꼴) — 그래야 한 자리의 훑기가 다음 `[` · `]` 앞에서 끊겨
+#: 줄 길이에 비례해 끝난다. 빼지 않았을 때는 `[` 만 잔뜩 든 제목 줄에서 자리마다 줄 끝까지
+#: 다시 훑어 글자 수의 제곱만큼 걸렸다(2만 자 1.2초 — 본문 상한 100만 자면 수십 분, C2 와 같은
+#: 결함).
+_LINK = re.compile(r"!?\[([^\[\]\n]*)\]\([^)\]\n]*\)")
+
+
+def _heading_text(raw: str) -> str:
+    """제목 줄의 글 — 끝의 빈칸, 닫는 `#`, 그 앞의 빈칸을 뗀다(「제목 ##」 → 「제목」). 떼던
+    정규식 `[ \\t]*#*[ \\t]*$` 와 결과가 같다(그 꼴로 뗄 수 있는 가장 긴 끝을 뒤에서부터)."""
+    return raw.rstrip(" \t").rstrip("#").rstrip(" \t")
 
 
 def plain_heading(raw: str) -> str:
@@ -416,7 +446,7 @@ def sections(body: str) -> list[Section]:
         flush()
         lines = []
         level = len(found.group(1))
-        title = plain_heading(found.group(2))
+        title = plain_heading(_heading_text(found.group(2)))
         slug = slug_of(title)
         used[slug] = used.get(slug, 0) + 1
         anchor = slug if used[slug] == 1 else f"{slug}-{used[slug]}"
@@ -610,52 +640,66 @@ def _ref_guard(db: Session, ids: Iterable[uuid.UUID]) -> dict[uuid.UUID, uuid.UU
       것일 때만 싣는다.
 
     규칙을 만들거나 지우면 「전부」 한 차례가 들어가고, 소유 부서 · 값 · 설치의 범위가 바뀐
-    것은 하루 한 번의 「전부」 에서 맞춰진다."""
+    것은 하루 한 번의 「전부」 에서 맞춰진다.
+
+    **규칙과 객체 값을 한 문장으로 견준다**(묶음마다 — `_ruled`). 규칙을 먼저 읽고 값을
+    다음 문장으로 읽던 때는 READ COMMITTED 라 문장마다 새로 보는데, 값 이름 변경 · 키
+    변경(규칙과 객체 값을 한 트랜잭션으로 바꾼다 — `restrictions.rename_value` ·
+    `rename._restrictions`)이 그 사이에 커밋되면 옛 규칙(「대외비」 · 옛 키)으로 새
+    값(「사내한정」 · 새 키)을 견주어 아무것도 가리지 않았다. 그러면 가린 객체의 이름이
+    그것을 가리키는 객체의 글로 공유 색인에 들어가, 이름 변경은 다시 짓지 않으므로 하루 한
+    번의 「전부」 까지 남았다(2026-12-19 점검 — `readable_defs` 와 같은 틈). 한 문장은 한
+    시점만 본다."""
     wanted = sorted(set(ids))
-    rules = (
-        db.execute(
-            select(
-                ViewRestriction.type_id,
-                ViewRestriction.kind,
-                ViewRestriction.key,
-                ViewRestriction.values,
-            ).where(ViewRestriction.kind.in_(("type", "row")))
-        ).all()
-        if wanted
-        else []
-    )
-    by_department = get_settings().view_scope == "department"
-    if not wanted or (not rules and not by_department):
+    if not wanted:
         return {}
-    hidden_types = {one.type_id for one in rules if one.kind == "type"}
-    row_rules = [
-        (one.type_id, str(one.key), {str(value) for value in one.values or []})
-        for one in rules
-        if one.kind == "row"
-    ]
-    # 값 규칙이 없으면 속성(JSON)까지 끌어오지 않는다.
-    values_column = ObjectInstance.properties if row_rules else literal(None)
+    by_department = get_settings().view_scope == "department"
+    if not by_department and (
+        db.scalar(
+            select(ViewRestriction.id)
+            .where(ViewRestriction.kind.in_(("type", "row")))
+            .limit(1)
+        )
+        is None
+    ):
+        return {}  # 타입 · 값 규칙이 없는 설치 — 묶음마다 묻지 않는다
+    ruled = _ruled()
     out: dict[uuid.UUID, uuid.UUID] = {}
     for part in chunks(wanted):
-        found = db.execute(
+        for object_id, owner, hidden in db.execute(
             select(
-                ObjectInstance.id,
-                ObjectInstance.type_id,
-                ObjectInstance.owner_workspace_id,
-                values_column.label("values"),
+                ObjectInstance.id, ObjectInstance.owner_workspace_id, ruled.label("ruled")
             ).where(ObjectInstance.id.in_(part))
-        )
-        for one in found:
-            values = one.values or {}
-            ruled = one.type_id in hidden_types or any(
-                type_id == one.type_id and viewlimits.texts_of(values.get(key)) & hidden
-                for type_id, key, hidden in row_rules
-            )
-            if ruled:
-                out[one.id] = _NOBODY
-            elif by_department and one.owner_workspace_id is not None:
-                out[one.id] = one.owner_workspace_id
+        ).tuples():
+            if hidden:
+                out[object_id] = _NOBODY
+            elif by_department and owner is not None:
+                out[object_id] = owner
     return out
+
+
+def _ruled() -> ColumnElement[bool]:
+    """그 객체 줄에 타입 · 값 규칙이 하나라도 걸리나(누구에게든, 소유 부서 예외 없이) — 규칙
+    표를 그 줄에 견주는 조건(상관 하위 질의)이라, 값을 읽는 문장 안에서 규칙도 같은 시점으로
+    읽는다(`_ref_guard`). 값 규칙은 사람에게 거는 조건(`viewlimits._matches`)과 같게 견준다 —
+    값 하나는 `->>` 가 규칙의 값 중 하나, 목록은 `?|`, 칸이 비면 거짓. id 로 고른 줄에만 쓴다
+    (목록 전체에 붙이지 않는다 — `viewlimits` 의 「규칙을 상수로 펼친다」)."""
+    cell = ObjectInstance.properties[ViewRestriction.key]
+    listed = func.array(
+        select(func.jsonb_array_elements_text(ViewRestriction.values))
+        .correlate(ViewRestriction)
+        .scalar_subquery()
+    )
+    return or_(
+        exists().where(
+            ViewRestriction.kind == "type", ViewRestriction.type_id == ObjectInstance.type_id
+        ),
+        exists().where(
+            ViewRestriction.kind == "row",
+            ViewRestriction.type_id == ObjectInstance.type_id,
+            or_(ViewRestriction.values.has_key(cell.astext), cell.has_any(listed)),
+        ),
+    )
 
 
 def _piece_inputs(
@@ -925,10 +969,17 @@ def needs_work(db: Session) -> bool:
 
 
 def enqueue(db: Session, *, full: bool, reason: str, user: User | None) -> Any:
-    """계산 한 차례를 넣는다 — 이미 기다리거나 돌면 넣지 않고 None. 부르는 쪽이 커밋한다."""
+    """계산 한 차례를 넣는다 — 이미 기다리거나 돌면 넣지 않고 None. 부르는 쪽이 커밋한다.
+
+    **「전부」 를 청했는데 이미 기다리거나 돌면 버리지 않는다**(`_again`) — 기다리는 차례는
+    「전부」 로 올리고, 도는 차례에는 「끝나면 전부 한 번 더」(`params.again`)를 적어 타이머가
+    그 차례가 끝난 뒤 넣는다. 버리던 때는 열람 제한을 바꾼 직후, 도는 차례가 이미 지난 묶음과
+    「바뀐 것만」 에 들지 않은 객체에 가린 이름 · 칸이 하루 한 번의 「전부」 까지 공유 색인에
+    남았다(2026-12-19 최종 확인).
+    """
     from app.modules.jobs import services as job_services
 
-    if _busy(db):
+    if _busy(db) and (not full or _again(db, reason)):
         return None
     return job_services.enqueue(
         db,
@@ -939,12 +990,37 @@ def enqueue(db: Session, *, full: bool, reason: str, user: User | None) -> Any:
     )
 
 
+def _again(db: Session, reason: str) -> bool:
+    """기다리거나 도는 차례에 「전부」 를 맡긴다 — 맡겼으면 True. 그 사이 끝나 맡길 차례가
+    없으면 False(부르는 쪽이 새 차례를 넣는다)."""
+    from app.modules.jobs.models import Job
+
+    raised = db.execute(
+        update(Job)
+        .where(Job.kind == SYNC_KIND, Job.status == "queued")
+        .values(
+            params=Job.params.op("||")(func.jsonb_build_object("full", True, "reason", reason))
+        )
+        .returning(Job.id)
+    ).first()
+    if raised is not None:
+        return True
+    marked = db.execute(
+        update(Job)
+        .where(Job.kind == SYNC_KIND, Job.status == "running")
+        .values(params=Job.params.op("||")(func.jsonb_build_object(AGAIN_KEY, reason)))
+        .returning(Job.id)
+    ).first()
+    return marked is not None
+
+
 def schedule(db: Session, now: datetime | None = None) -> str | None:
     """**워커가 5분마다 부른다** — 차례면 계산을 넣는다(넣었으면 「full」 · 「changed」).
 
     두 워커가 같은 때 봐도 하나만 넣는다(자문 잠금). 끔(`EMBEDDING_BACKEND=off`)이면 아무것도
     안 넣고, 지난 차례가 실패했으면 한 시간은 기다린다 — Ollama 가 꺼진 서버에서 5분마다 실패를
-    쌓지 않게.
+    쌓지 않게. 지난 차례가 도는 중에 「전부」 를 맡았으면(`params.again`, 열람 제한 변경 등)
+    하루를 기다리지 않고 「전부」 를 넣는다.
     """
     if not embedding.enabled():
         return None
@@ -966,14 +1042,17 @@ def schedule(db: Session, now: datetime | None = None) -> str | None:
     # 바뀜을 해시로 다시 보기)가 영영 차례가 안 됐다(2026-11-28).
     succeeded = _when(_last(db, ("done",), full=True))
     chosen = target_ids(db)
+    # 지난 차례가 돌던 중에 「전부」 를 맡았으면(`_again`) 이제 넣는다.
+    again = (last.params or {}).get(AGAIN_KEY) if last is not None else None
     kind: str | None = None
-    if chosen and (succeeded is None or now - succeeded >= FULL_EVERY):
+    if chosen and (again or succeeded is None or now - succeeded >= FULL_EVERY):
         kind = "full"
     elif needs_work(db):
         kind = "changed"
     if kind is None:
         return None
-    enqueue(db, full=kind == "full", reason="timer", user=None)
+    reason = f"{again}(돌던 차례 뒤에 이어서)" if again and kind == "full" else "timer"
+    enqueue(db, full=kind == "full", reason=reason, user=None)
     db.commit()
     return kind
 

@@ -587,8 +587,8 @@ def reset_password(db: Session, *, user_id: uuid.UUID, actor: User) -> str:
     temporary = secrets.token_urlsafe(9)
     user.password_hash = security.hash_password(temporary)
     user.must_change_password = True
-    user.failed_logins = 0
-    user.last_failed_login_at = None
+    # 막힌 동안이어도 새 임시 비밀번호로 곧바로 들어오게(로그인 시도 제한은 아이디마다다).
+    auth_services.forget_login_failures(db, user.email)
     # **열려 있던 로그인을 끊는다** — 초기화는 대개 「비밀번호가 샜다」 이고, 그때 옛 세션
     # (리프레시 사슬)이 살아 있으면 초기화한 뜻이 없다(2026-10-08). 본인이 바꿀 때와 같다.
     # 기계 자격(PAT)은 따로 폐기한다 — 연동이 말없이 끊기지 않게.

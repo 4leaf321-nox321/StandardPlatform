@@ -6,7 +6,7 @@ import uuid
 from datetime import datetime
 from typing import Any
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 
 class AuditEntryOut(BaseModel):
@@ -29,6 +29,10 @@ class AuditEntryOut(BaseModel):
     reason: str | None
     request_id: str | None
     created_at: datetime
+    hidden_properties: list[str] = Field(default_factory=list)
+    """**볼 수 없는 칸**(열람 제한, ADR 0112) — 객체 기록에서 보는 사람에게 가려 `changes`
+    의 속성 전 · 후에서 뺀 칸의 키(그 타입의 가린 칸 전부 — 이 기록에 값이 있었는지도 말하지
+    않게). 여기 든 칸은 「안 바뀌었다」 가 아니라 「볼 수 없다」 로 읽는다."""
 
 
 class AccessLogOut(BaseModel):

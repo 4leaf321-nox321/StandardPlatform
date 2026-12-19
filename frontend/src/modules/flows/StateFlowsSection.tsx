@@ -2,8 +2,9 @@
  * 데이터 품질의 「상태 흐름」 구역(ADR 0121) — 흐름마다 최근 30일의 변경 · 흐름 밖 변경 · 관리자
  * 사유와 길별 수. 하나를 펼치면 흐름 밖 변경(최근 것부터)과 값마다 머문 날(중앙값).
  *
- * 수는 **보는 사람이 볼 수 있는 객체로** 센 것이다. 흐름이 없으면 자리를 띄우지 않는다 — 흐름은
- * 정의 › 타입의 「속성」 창에서 정한다.
+ * 수는 **보는 사람이 볼 수 있는 객체로** 센 것이다. 머문 날은 서버가 센 수를 1분 동안 기억한다 —
+ * 「지금 이 값」 은 그 타입의 객체 전부를 훑기 때문이다. 흐름이 없으면 자리를 띄우지 않는다 —
+ * 흐름은 정의 › 타입의 「속성」 창에서 정한다.
  */
 
 import { useEffect, useState } from 'react'
@@ -32,7 +33,7 @@ function FlowDetail({ row }: { row: FlowQuality }) {
       {stays.data && (
         <table className="text-xs">
           <caption className="text-muted-foreground mb-1 text-left">
-            머문 날(중앙값, 최근 1년) — 흐름을 정한 뒤의 기록으로 셉니다
+            머문 날(중앙값, 최근 1년) — 흐름을 정한 뒤의 기록으로 셉니다 · 최대 1분 전에 센 수입니다
           </caption>
           <thead>
             <tr className="text-muted-foreground">

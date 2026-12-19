@@ -11,6 +11,13 @@ export interface WorkspaceContent {
   kind: string
   label: string
   count: number
+  /**
+   * **미리 선택하지 않는다** — 건수가 있어도 사람이 골라야 옮긴다. 옮기면 받을 부서의 구성원에게
+   * 무엇이 넓어지는 종류다(열람 제한의 볼 수 있는 부서). 옛 서버는 안 보낸다.
+   */
+  opt_in?: boolean
+  /** 그 줄 아래에 적는 한 줄 — 선택하면 무엇이 바뀌나. */
+  hint?: string
 }
 
 /** 자료 이동의 한 종류 — 계획이면 옮길 수(`count`), 적용이면 옮긴 수(`moved`)까지. */
@@ -26,7 +33,8 @@ export interface ReassignItem {
  * (`workspaces/services._reassign_out`). 통폐합 창과 작업 화면이 같은 모양을 그린다.
  *
  * `errors` 는 **막히는 것**(부서 안에서 하나여야 할 식별자가 대상 부서와 겹침) — 하나라도 있으면
- * 적용하지 않는다. 적용할 것이 있나는 `ok`.
+ * 적용하지 않는다. `warnings` 는 막지 않지만 알아야 할 것(받는 부서에 같은 이름의 데이터 규칙이
+ * 있어 둘이 된다) — 옛 판의 결과에는 없다. 적용할 것이 있나는 `ok`.
  */
 export interface ReassignResult {
   reassign: true
@@ -40,6 +48,13 @@ export interface ReassignResult {
   total: number
   moved: Record<string, number>
   errors: string[]
+  /**
+   * **막지는 않지만 옮기면 생기는 일** — 읽고 적용할 줄(멤버만 옮기면 아무에게도 안 맞게 되는
+   * 열람 제한, 받을 부서를 추가하면 새로 보는 사람). 옛 서버 · 옛 작업 결과에는 없다.
+   */
+  warnings?: string[]
+  /** 「확인할 것」 아래에 붙는 안내 — 어떻게 피하나(「열람 제한」 도 선택). 수에 안 든다. 옛 결과에는 없다. */
+  notes?: string[]
   summary: string
 }
 

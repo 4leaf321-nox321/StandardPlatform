@@ -1,4 +1,4 @@
-"""도메인이 공통 화면에 자기를 끼우는 자리 — **일곱.**
+"""도메인이 공통 화면에 자기를 끼우는 자리 — **열.**
 
 공통 틀에는 도메인을 모르는 화면이 있고, 그것들은 도메인이 무엇인지 모른다.
 
@@ -6,8 +6,11 @@
     서버 화면의 「쌓인 것」 -> stats           무엇이 얼마나 있나
     부서 삭제 확인       -> references      무엇이 이 부서를 가리키나
     부서 자료 옮기기     -> contents        이 부서가 가진 것을 어떻게 옮기나
+    자료를 옮긴 뒤       -> workspace_moved  옮겨진 것을 보고 이 모듈이 따라 할 일
     객체의 연도 추론     -> temporal_source  이 객체가 언제 쓰였나
     첨부 올리기 · 떼기   -> attachment_owner 그 자리가 있나 · 고칠 수 있나 · 무엇만 받나
+    첨부 목록 · 내려받기 -> attachment_reader 그 자료를 지금 볼 수 있나
+    변경 이력(감사) 목록 -> audit_view      보는 사람이 못 볼 것(가린 칸 · 못 보는 객체의 이름)
     객체 병합           -> object_merge     진 쪽을 가리키던 이 모듈의 행을 이긴 쪽으로
 
 ## 왜 레지스트리인가
@@ -37,7 +40,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, cast
 
@@ -94,7 +97,18 @@ class WorkspaceReference:
     count: int
     blocks_delete: bool
     """지우려면 먼저 정리해야 하는가. **DB 가 RESTRICT 로 거부하는 것은 반드시
-    True 다** — False 로 두면 화면은 지울 수 있다고 말하고 서버는 500 을 낸다."""
+    True 다** — False 로 두면 화면은 지울 수 있다고 말하고 서버는 500 을 낸다.
+    CASCADE 라도 **사람이 만든 것이 함께 사라지면** True 로 둔다(저장된 뷰 · 저장한 분석 ·
+    남긴 결과 — 자료 이동으로 넘길 수 있고, 지우면 되살릴 길이 백업뿐이다, 2026-12-19)."""
+    how: str = ""
+    """이 줄을 **어떻게 정리하나** — 자료 이동(`register_workspace_content`)으로
+    비지 않는 줄만 적는다(하위 부서 · 관계 · 참조 칸 · 디지털 트윈의 표 — 그 화면에서
+    옮기거나 삭제 · 삭제할 길이 없음). 비면 자료 이동으로 넘긴다는 뜻이다. 삭제 창은 이것을
+    줄 아래에 보이고, 이것이 빈 막는 줄이 있으면 「자료 이동으로 넘기면 이 목록에서
+    제외됩니다」 를, 빈 막지 않는 줄(멤버 · 데이터 규칙 — 삭제와 함께 사라진다)이 있으면
+    「남기려면 먼저 자료 이동으로」 를 표시한다 — 자료 이동이 옮기지 않는 막지 않는 줄을
+    더하면 여기에 그렇다고 적는다. 늘 「자료 이동으로 넘기면 이 목록이 빈다」 고 하던 때는
+    자료 이동을 마쳐도 디지털 트윈 줄이 남아 다시 409 였다(2026-12-19 재점검)."""
 
 
 @dataclass(frozen=True)
@@ -129,12 +143,38 @@ class WorkspaceContent:
     """옮기면 **막히는 것** — 한 줄에 하나, 없으면 빈 목록. 통폐합의 계획이 미리 보인다(객체:
     부서 안에서 하나여야 할 식별자가 대상 부서와 겹침). 적용(`move*`)도 같은 검사로 다시
     막는다 — 계획과 적용 사이에 누가 같은 값을 만들 수 있다."""
+    effects: ReassignEffects | None = None
+    """옮기면 **생기는 일** — 막지는 않지만 사람이 알고 적용해야 하는 것, 한 줄에 하나.
+    통폐합의 계획 · 적용이 `warnings` 로 보인다. **이 종류를 고르지 않았어도 부른다** — 안
+    골라서 생기는 일이 있다(멤버만 옮기면 원본 부서만 볼 수 있던 열람 제한이 아무에게도 안
+    맞는다, 2026-12-19)."""
+    effects_note: str = ""
+    """생기는 일(`effects`)이 있는데 이 종류를 **고르지 않았을 때** 계획이 「확인할 것」 아래에
+    붙이는 안내 한 줄 — 어떻게 피하나(「열람 제한」 도 선택하면 받을 부서를 추가한다). 결과의
+    `notes` 로 따로 싣는다 — `warnings` 에 섞으면 「확인할 것」 의 수가 생기는 일보다 하나
+    많다(2026-12-19 검토)."""
+    opt_in: bool = False
+    """옮기기 화면이 **미리 선택하지 않는다** — 건수가 있어도 사람이 골라야 옮긴다. 옮기는 일이
+    받을 부서의 구성원에게 무엇을 넓힐 때 쓴다(열람 제한의 볼 수 있는 부서)."""
+    hint: str = ""
+    """옮기기 화면이 그 줄 아래에 적는 한 줄 — 고르면 무엇이 바뀌나."""
+    follow: ReassignFollow | None = None
+    """고른 종류를 **다 옮긴 뒤에** 부르는 것 — 옮긴 것을 따라 바꿀 다른 자료. 이 부서가 가진
+    것이 아니라 이 부서 id 를 적어 둔 것이다(남긴 결과의 열람 범위 — 원본의 멤버를 모두 옮기면
+    그 id 를 가진 사람이 남지 않아, 남긴 사람도 못 열었다, 2026-12-19). **이 종류를 고르지
+    않았어도 부른다** — 따라 바꿀지는 이번 통폐합 전체(종류마다 옮긴 수)가 정한다. 따라 바꾼
+    것을 {이름: 건수} 로 돌려준다(통폐합 기록 · 결과의 `followed`). 커밋하지 않는다 — 통폐합의
+    한 트랜잭션이다."""
 
 
 #: 옮기는 쪽이 덩어리마다 부르는 것 — (지금까지 옮긴 수, 전체).
 MoveProgress = Callable[[int, int], None]
 #: (db, 원본 부서 id, 대상 부서 id, 옮기는 사람, 진행률) → 옮긴 건수.
 MoveSteps = Callable[[Session, uuid.UUID, uuid.UUID, User, MoveProgress], int]
+#: (db, 원본 부서 id, 대상 부서 id, 고른 종류들) → 옮기면 생기는 일(한 줄에 하나).
+ReassignEffects = Callable[[Session, uuid.UUID, uuid.UUID, frozenset[str]], list[str]]
+#: (db, 원본 부서 id, 대상 부서 id, 종류마다 옮긴 수) → 따라 바꾼 것 {이름: 건수}.
+ReassignFollow = Callable[[Session, uuid.UUID, uuid.UUID, Mapping[str, int]], dict[str, int]]
 
 
 def rows_changed(result: Result[Any]) -> int:
@@ -188,18 +228,46 @@ class AttachmentOwner:
 #: 묻는다 — 칸이 지워졌거나 종류가 바뀐 뒤에도 이미 붙은 것은 뗄 수 있어야 한다.
 AttachmentOwnerProvider = Callable[[Session, User, uuid.UUID, str | None], AttachmentOwner]
 
+#: (db, 사람, 자료 id) -> 그 자료에 붙은 첨부를 **읽을 수 있나**(목록 · 내려받기 ·
+#: 미리보기). 자료 표마다 하나. 붙이는 길(`AttachmentOwnerProvider`)과 따로다 — 붙이려면
+#: 고칠 수 있어야 하고, 읽으려면 볼 수 있으면 된다.
+AttachmentReaderProvider = Callable[[Session, User, uuid.UUID], bool]
+
+
+@dataclass(frozen=True)
+class AuditView:
+    """변경 이력(감사 목록)의 한 줄을 **보는 사람에게 보일 모양** — 기록을 남긴 도메인이 그
+    사람이 못 보는 것(열람 제한의 가린 칸 · 못 보는 객체의 이름, ADR 0112)을 빼고 돌려준다.
+
+    기록은 고치지 않는다(고칠 수 있으면 감사가 아니다) — 응답만 다르다."""
+
+    target_label: str
+    changes: dict[str, Any]
+    reason: str | None
+    hidden_properties: tuple[str, ...] = ()
+    """뺀 칸의 키 — 응답이 그대로 싣는다(「안 바뀌었다」 가 아니라 「볼 수 없다」 로 읽게)."""
+
+
+#: (db, 보는 사람, 감사 기록들) -> 기록 id → 보일 모양. **손댈 것이 있는 기록만** 싣는다.
+AuditViewProvider = Callable[[Session, User, Sequence[Any]], dict[uuid.UUID, AuditView]]
+
 _maintenance: list[MaintenanceProvider] = []
 _stats: list[StatProvider] = []
 _references: list[ReferenceProvider] = []
 _contents: list[ContentProvider] = []
 _temporal: list[TemporalProvider] = []
 _attachment_owners: dict[str, AttachmentOwnerProvider] = {}
+_attachment_readers: dict[str, AttachmentReaderProvider] = {}
+_audit_views: list[AuditViewProvider] = []
 _profile: list[Callable[[Session], list[ProfileFact]]] = []
 #: 확장이 코드 · 설정에서 slug · 키를 글자로 쓰는 타입 — slug → 까닭(ADR 0093).
 _type_guards: list[Callable[[Session], dict[str, str]]] = []
 #: (db, 진 쪽 id, 이긴 쪽 id) -> 옮긴 행 수. 객체를 병합할 때 부른다(ADR 0106).
 ObjectMergeProvider = Callable[[Session, uuid.UUID, uuid.UUID], int]
 _object_merges: list[ObjectMergeProvider] = []
+#: (db, 원본 부서 id, 대상 부서 id, 옮긴 종류 → 건수). 부서 통폐합이 다 옮긴 뒤 부른다.
+WorkspaceMovedHook = Callable[[Session, uuid.UUID, uuid.UUID, dict[str, int]], None]
+_workspace_moved: list[WorkspaceMovedHook] = []
 
 
 # 셋 다 **같은 것을 두 번 넣어도 안전하다.** `create_app()` 은 시험에서 두 번
@@ -303,6 +371,24 @@ def register_workspace_content(provider: ContentProvider) -> None:
         _contents.append(provider)
 
 
+def register_workspace_moved(hook: WorkspaceMovedHook) -> None:
+    """부서 통폐합이 **고른 것을 다 옮긴 뒤** 이 모듈이 따라 할 일 — 옮긴 종류와
+    건수(`moved`)를 보고 정한다. 고르지 않은 종류의 모듈도 불린다: 데이터 규칙은 객체만 옮겨도
+    두 부서 규칙의 다음 확인을 기준선으로 둔다(부서 규칙이 세는 객체가 바뀐다 — 안 그러면 옮겨
+    온 객체의 오래된 위반이 「새 위반」 으로 알려진다). **커밋하지 않는다** — 통폐합과 같은
+    트랜잭션이다."""
+    if hook not in _workspace_moved:
+        _workspace_moved.append(hook)
+
+
+def workspace_moved(
+    db: Session, source_id: uuid.UUID, target_id: uuid.UUID, moved: dict[str, int]
+) -> None:
+    """등록된 모듈마다 부른다."""
+    for hook in _workspace_moved:
+        hook(db, source_id, target_id, moved)
+
+
 def register_temporal_source(provider: TemporalProvider) -> None:
     """`temporal_kind='derived'` 인 축의 **연도를 도메인이 답한다.**
 
@@ -334,6 +420,43 @@ def attachment_owner(
     if provider is None:
         return None
     return provider(db, user, owner_id, owner_field)
+
+
+def register_attachment_reader(owner_table: str, provider: AttachmentReaderProvider) -> None:
+    """그 표의 자료에 붙은 첨부를 **읽을 때** 그 자료를 볼 수 있는지 묻는 길 — 목록 ·
+    내려받기 · 미리보기가 모두 지난다.
+
+    등록하지 않은 표는 예전 동작이다 — 첨부의 부서(`workspace_id`)만 본다. 그 표에 부서
+    말고도 가리는 판정이 있으면 등록한다: 객체는 열람 제한(ADR 0112)이 객체 표에만 붙어,
+    등록 전에는 객체는 404 인데 그 객체의 파일은 id 만으로 내려받아졌다(2026-12-19 점검)."""
+    _attachment_readers[owner_table] = provider
+
+
+def attachment_readable(
+    db: Session, user: User, owner_table: str, owner_id: uuid.UUID
+) -> bool:
+    """등록된 표면 그 답, 아니면 참(부르는 쪽이 첨부의 부서만 본다)."""
+    provider = _attachment_readers.get(owner_table)
+    return True if provider is None else provider(db, user, owner_id)
+
+
+def register_audit_view(provider: AuditViewProvider) -> None:
+    """변경 이력(감사 목록)을 **보는 사람의 눈으로** 거르는 길.
+
+    감사 기록은 쓸 때의 값 · 이름을 그대로 담는다 — 객체 수정은 속성 전체의 전 · 후를,
+    관계는 양 끝의 이름을. 그 안에 그 사람이 못 보는 것(열람 제한의 가린 칸 · 못 보는 객체,
+    ADR 0112)이 무엇인지 아는 것은 그 기록을 남긴 도메인이다. 등록하지 않으면 목록은 기록을
+    그대로 낸다."""
+    if provider not in _audit_views:
+        _audit_views.append(provider)
+
+
+def audit_views(db: Session, viewer: User, rows: Sequence[Any]) -> dict[uuid.UUID, AuditView]:
+    """등록된 길이 손댄 기록 — 기록 id → 보일 모양. 손대지 않은 기록은 없다(그대로 낸다)."""
+    out: dict[uuid.UUID, AuditView] = {}
+    for provider in _audit_views:
+        out.update(provider(db, viewer, rows))
+    return out
 
 
 def has_temporal_source() -> bool:

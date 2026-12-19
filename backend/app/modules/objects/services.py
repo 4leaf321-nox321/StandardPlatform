@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import uuid
+from collections.abc import Iterable, Mapping
 from typing import TYPE_CHECKING, Any
 
 from sqlalchemy import (
@@ -44,7 +45,12 @@ from app.modules.objects.models import (
     SavedView,
 )
 from app.modules.ontology.models import ObjectType, PropertyDef
-from app.modules.ontology.services import InvalidValue, object_ref_ids
+from app.modules.ontology.services import (
+    InvalidValue,
+    merge_properties,
+    object_ref_ids,
+    validate_properties,
+)
 from app.modules.workspaces.models import Workspace
 from app.shared import audit, extensions
 from app.shared.errors import Conflict, code
@@ -62,6 +68,71 @@ def properties_of(db: Session, type_id: uuid.UUID) -> list[PropertyDef]:
             .order_by(PropertyDef.sort_order, PropertyDef.label)
         )
     )
+
+
+def leftover_properties(
+    defs: Iterable[PropertyDef], values: Mapping[str, Any] | None
+) -> dict[str, Any]:
+    """저장값 가운데 **지금 정의에 없는 키**의 것 — 지운 속성의 값(정의를 지워도 값은 남긴다,
+    ADR 0103 §5)이나 타입 옮기기가 실어 온 옛 값. 화면에는 안 보이고, 같은 키로 정의를
+    되살리면 돌아온다."""
+    known = {one.key for one in defs}
+    return {key: value for key, value in (values or {}).items() if key not in known}
+
+
+def patched_properties(
+    defs: list[PropertyDef], current: Mapping[str, Any] | None, patch: Mapping[str, Any]
+) -> dict[str, Any]:
+    """부분 수정의 값 묶음 — 지금 값에 보낸 칸을 병합해(`merge_properties`) 지금 정의로
+    검사하고 저장할 모양으로 돌려준다. 객체 수정 · 일괄 수정 · 파일 입력 · 행동 실행 · 데이터
+    소스가 함께 쓴다.
+
+    **지금 정의에 없는 저장값(`leftover_properties`)은 검사에서 빼고 그대로 남긴다.** 저장값
+    전체를 지금 정의로 검사하던 때는, 값이 남은 속성을 지운 뒤로 그 객체의 어느 칸을 고쳐도
+    「정의되지 않은 속성입니다」 로 거절됐다 — 지운 칸은 폼에 없어 화면에서는 풀 길도 없었다
+    (2026-12-19 점검).
+
+    **모르는 키는 보낸 칸에서만 거절한다**(ONTOLOGY-0020). 저장된 값을 그대로 되보낸 것은
+    바꾸지 않은 것이라 받고(화면의 수정 폼은 받은 값을 통째로 되보낸다), `null` 은 그 남은 값을
+    지운다.
+    """
+    current = current or {}
+    known = {one.key for one in defs}
+    refused = sorted(
+        key
+        for key, value in patch.items()
+        if key not in known
+        and value is not None
+        and (key not in current or current[key] != value)
+    )
+    if refused:
+        # 정의의 검사(`validate_properties`)와 같은 코드 · 같은 말이다.
+        raise InvalidValue(
+            code("ONTOLOGY", 20),
+            f"정의되지 않은 속성입니다: {', '.join(refused)}. "
+            "속성을 먼저 정의하거나 키를 확인하세요.",
+        )
+    merged = merge_properties(dict(current), dict(patch))
+    cleaned = validate_properties(
+        defs, {key: value for key, value in merged.items() if key in known}
+    )
+    return {**cleaned, **leftover_properties(defs, merged)}
+
+
+def require_year_order(valid_from_year: int | None, valid_to_year: int | None) -> None:
+    """유효 시작 연도가 끝 연도보다 늦으면 거절한다 — 그런 객체는 어느 해의 목록에도 안
+    든다(연도 기준 목록은 「시작 ≤ 그 해 ≤ 끝」 으로 거른다, `apply_year`). 비운 쪽은 열린
+    끝이다."""
+    if (
+        valid_from_year is not None
+        and valid_to_year is not None
+        and valid_from_year > valid_to_year
+    ):
+        raise InvalidValue(
+            code("OBJECTS", 175),
+            f"시작 연도({valid_from_year})가 끝 연도({valid_to_year})보다 늦습니다 — 유효 "
+            "연도는 시작 연도가 끝 연도와 같거나 그 앞이어야 합니다.",
+        )
 
 
 #: 식별자 · 이름의 길이 — 표의 칸(`objects.key` String(120) · `label` String(200))과 같다.
@@ -706,21 +777,39 @@ def workspace_reference(
         )
         or 0
     )
+    # 부서와 함께 쓰는 저장된 뷰 — 외래키가 CASCADE 라 DB 는 막지 않고 부서와 함께 지운다.
+    # 안 세면 확인 창이 「지워도 잃는 자료가 없습니다」 라고 말하고 그 뷰가 말없이 사라진다
+    # (2026-12-19 점검). 막는다 — 자료 이동으로 넘기거나 정리한 뒤에 지운다.
+    views = (
+        db.scalar(
+            select(func.count())
+            .select_from(SavedView)
+            .where(SavedView.workspace_id == workspace_id)
+        )
+        or 0
+    )
     return [
         extensions.WorkspaceReference(
             table="objects", label="객체", count=count, blocks_delete=True
         ),
+        # 관계 선과 참조 칸은 자료 이동이 옮기지 않는다(`workspace_content` — 값이라 고쳐야
+        # 한다) — 삭제 창이 「자료 이동으로 넘기면 빠진다」 고 하지 않게 길을 적는다.
         extensions.WorkspaceReference(
             table="object_links",
             label="이 부서와 이은 객체(관계)",
             count=int(linked),
             blocks_delete=True,
+            how="객체 화면에서 이 부서와의 관계를 해제하거나 다른 부서로 연결합니다.",
         ),
         extensions.WorkspaceReference(
             table="objects.properties",
             label="이 부서를 가리키는 객체(속성)",
             count=int(referring),
             blocks_delete=True,
+            how="객체 화면에서 이 부서를 가리키는 값을 다른 부서로 수정합니다.",
+        ),
+        extensions.WorkspaceReference(
+            table="saved_views", label="저장된 뷰", count=int(views), blocks_delete=True
         ),
     ]
 

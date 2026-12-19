@@ -9,6 +9,10 @@
  *   「맞추지 않음」(안 보냄 — 새 객체는 전역)이고, 부서를 선택하면 그 slug 를 보낸다. `null`(전역)
  *   은 안 보낸 것과 같아져 보내지 않는다. 선택한 부서에 같은 식별자(식별자 범위가 부서인 타입)가
  *   이미 있으면 적용 작업이 MIGRATION-0014 로 실패한다 — 맞춤표를 바꿔 다시 적용한다.
+ * - **이 설치에 없는 열람 제한이 있으면 확인을 받는다**(ADR 0112) — 꾸러미를 낸 인스턴스에서 가려
+ *   둔 타입 · 칸이 이 설치에는 제한이 없어 적용하면 모두에게 보인다. 확인 창이 그 목록을 보이고,
+ *   「열람 제한 없이 적용합니다 — …」 를 선택해야 「적용」 을 클릭할 수 있다(서버의
+ *   `scripts/migration.py` 는 `--accept-missing-restrictions`).
  * - **올리기 상한을 넘는 꾸러미는 보내지 않는다** — 서버의 상한(`/api/jobs/kinds`)과 미리 견주고,
  *   서버가 413 을 내도 같은 안내(서버의 `scripts/migration.py`)를 보인다.
  * - 계획 작업의 번호를 주소(`?plan=`)에 둔다 — 화면을 떠났다 돌아와도 같은 계획을 읽어 적용한다
@@ -31,6 +35,7 @@ import {
   migrationApi,
   migrationPlanOf,
   PLAN_SECTIONS,
+  restrictionText,
   SECTION_LABEL,
 } from '@/modules/migration/api'
 import type { MigrationApplyResult, MigrationPlan } from '@/modules/migration/api'
@@ -69,6 +74,75 @@ const SAME_KEY_HINT =
 const NEWER_HINT =
   '이 설치를 먼저 같은 판 이상으로 갱신하세요 — 갱신한 뒤 같은 꾸러미를 다시 업로드합니다.'
 
+/** 확인 창에 다 적는 열람 제한의 상한 — 나머지는 수로(계획의 경고가 앞의 몇 개를 적는다). */
+const RESTRICTIONS_SHOWN = 30
+
+/**
+ * 이 설치에 없는 열람 제한(ADR 0112) — 적용하면 이 객체 · 칸이 이 설치의 모두에게 보인다. 적용한
+ * 뒤에 제한을 추가해도 그 사이 나간 것은 돌아오지 않으므로, 선택해야 「적용」 을 클릭할 수 있다.
+ */
+function MissingRestrictions({
+  plan,
+  accepted,
+  onAccepted,
+}: {
+  plan: MigrationPlan
+  accepted: boolean
+  onAccepted: (value: boolean) => void
+}) {
+  const gaps = plan.missingRestrictions
+  const shown = gaps.slice(0, RESTRICTIONS_SHOWN)
+  return (
+    <div
+      className="border-destructive/40 bg-destructive/5 space-y-1 rounded border p-2"
+      aria-label="이 설치에 없는 열람 제한"
+    >
+      <p className="text-destructive font-medium">
+        이 설치에 없는 열람 제한 {gaps.length.toLocaleString()}개 — 적용하면 아래 객체 · 칸이 이
+        설치의 모두에게 보입니다.
+      </p>
+      <ul className="list-disc space-y-0.5 pl-5">
+        {/* 차례를 key 에 넣는다 — 값 규칙은 같은 칸 · 같은 값으로 부서만 다르게(또는 똑같이)
+            여럿 둘 수 있어 규칙의 칸만으로는 겹친다. 이 목록은 다시 늘어놓지 않는다. */}
+        {shown.map((one, at) => (
+          <li key={`${at}:${one.type}:${one.kind}:${one.key}`}>
+            {restrictionText(one)}
+            {one.workspaces.length > 0 && (
+              <span className="text-muted-foreground">
+                {' '}
+                (볼 수 있던 부서: {one.workspaces.join(' · ')})
+              </span>
+            )}
+            {one.newType && (
+              <span className="text-muted-foreground"> — 이 설치에 아직 없는 타입</span>
+            )}
+          </li>
+        ))}
+      </ul>
+      {gaps.length > shown.length && (
+        <p className="text-muted-foreground">
+          외 {(gaps.length - shown.length).toLocaleString()}개
+        </p>
+      )}
+      <p className="text-muted-foreground">
+        적용한 뒤에 열람 제한을 추가해도 그 사이 화면 · 코어 API · 코어 구독으로 나간 것은 되돌릴 수
+        없습니다. 가리려면 취소하고 정의 › 「열람 제한」 에서 먼저 추가한 뒤 다시 미리 보세요 — 이
+        설치에 아직 없는 타입은 꾸러미의 definitions.json 을 정의 가져오기로 먼저 가져온 뒤
+        추가합니다.
+      </p>
+      <label className="flex items-start gap-2">
+        <input
+          type="checkbox"
+          className="mt-0.5 size-4"
+          checked={accepted}
+          onChange={(event) => onAccepted(event.target.checked)}
+        />
+        <span>열람 제한 없이 적용합니다 — 이 객체 · 칸이 모두에게 보이는 것을 확인했습니다.</span>
+      </label>
+    </div>
+  )
+}
+
 function failure(job: Job, fallback: string): Error {
   return new Error(job.error ?? (job.status === 'cancelled' ? '취소됐습니다.' : fallback))
 }
@@ -95,6 +169,8 @@ export function MigrationImport() {
   /** 미리 본 계획대로 적용할 수 없다 — 지문이 다름(409 MIGRATION-0012) · 그 사이 바뀜(0008). */
   const [changed, setChanged] = useState<Error | null>(null)
   const [confirming, setConfirming] = useState(false)
+  /** 이 설치에 없는 열람 제한이 모두에게 보이는 것을 확인했다 — 확인 창을 열 때마다 다시 묻는다. */
+  const [openAccepted, setOpenAccepted] = useState(false)
   const [applyJob, setApplyJob] = useState<Job | null>(null)
   const [applied, setApplied] = useState<MigrationApplyResult | null>(null)
   const { running, stuck, follow } = useJobFollower()
@@ -469,7 +545,10 @@ export function MigrationImport() {
           {!applied && (
             <div className="flex flex-wrap items-center gap-2">
               <Button
-                onClick={() => setConfirming(true)}
+                onClick={() => {
+                  setOpenAccepted(false)
+                  setConfirming(true)
+                }}
                 disabled={!canApply}
                 title={blocked ? '오류가 있어 적용할 수 없습니다' : undefined}
               >
@@ -540,8 +619,16 @@ export function MigrationImport() {
                   변경 이력에는 적용 한 번의 요약만 남습니다.
                 </li>
               </ul>
+              {plan.missingRestrictions.length > 0 && (
+                <MissingRestrictions
+                  plan={plan}
+                  accepted={openAccepted}
+                  onAccepted={setOpenAccepted}
+                />
+              )}
             </div>
           }
+          confirmDisabled={plan.missingRestrictions.length > 0 && !openAccepted}
           onConfirm={startApply}
           onClose={() => setConfirming(false)}
         />

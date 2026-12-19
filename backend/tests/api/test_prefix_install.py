@@ -18,12 +18,14 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.database import SessionLocal
 from app.main import create_app
+from app.modules.workspaces.models import Workspace
 from app.shared.errors import code
-from tests.api.conftest import Signed
+from tests.api.conftest import PASSWORD, Signed, _make_user
 
 PREFIX = "/rootdesign"
 
@@ -134,3 +136,30 @@ def test_접두어_아래에서도_접근_로그가_남는다(
             select(func.count()).select_from(AccessLog).where(AccessLog.path == marker)
         )
     assert (after or 0) == (before or 0) + 1
+
+
+def test_접두어_아래에서도_임시_비밀번호_세션은_변경할_수_있다(
+    client: TestClient, db: Session, workspace: Workspace, prefixed: TestClient
+) -> None:
+    """임시 비밀번호인 사람의 로그인 세션이 부를 수 있는 길(내 정보 · 비밀번호 변경 · 로그아웃,
+    2026-12-19 점검 B7)도 범위 표처럼 **접두어를 뗀 경로로** 견준다 — 접두어가 붙은 채 견주면
+    그 길까지 막혀, 접두어 설치의 임시 비밀번호 계정은 변경할 길이 없다."""
+    user = _make_user(db, workspace, label="prefix-temp", is_system_admin=False, role="member")
+    user.must_change_password = True
+    db.commit()
+    login = client.post("/api/auth/login", json={"email": user.email, "password": PASSWORD})
+    assert login.status_code == 200, login.text
+    access = {"Authorization": f"Bearer {login.json()['access_token']}"}
+
+    for path in (f"{PREFIX}/api/auth/me", "/api/auth/me"):
+        got = prefixed.get(path, headers=access)
+        assert got.status_code == 200, (path, got.status_code, got.text)
+    denied = prefixed.get(f"{PREFIX}/api/workspaces", headers=access)
+    assert denied.status_code == 403, denied.text
+    assert _error(denied) == code("AUTH", 110), denied.text
+    changed = prefixed.post(
+        f"{PREFIX}/api/auth/change-password",
+        json={"current_password": PASSWORD, "new_password": "prefix-own-password"},
+        headers=access,
+    )
+    assert changed.status_code == 204, changed.text

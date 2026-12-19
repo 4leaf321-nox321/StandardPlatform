@@ -193,10 +193,21 @@ export interface KeptResult {
   result: unknown | null
 }
 
+/** 내가 열 수 없지만 삭제할 수 있는 남긴 결과 — 본문 · 인자 없이, 메모는 내가 남긴 것만. */
+export interface KeptHidden {
+  id: string
+  created_by_label: string
+  mine: boolean
+  note: string
+  created_at: string
+}
+
 export interface KeptResults {
   items: KeptResult[]
-  /** 남긴 사람이 보던 부서를 내가 다 못 봐서 못 여는 결과 수. */
+  /** 남긴 사람이 보던 부서를 내가 다 못 보거나 열람 제한이 더 걸려 못 여는 결과 수. */
   hidden: number
+  /** `hidden` 가운데 내가 삭제할 수 있는 것 — 내가 남겼거나 그 저장한 분석을 수정할 수 있다. */
+  hidden_deletable?: KeptHidden[]
   limit: number
 }
 
@@ -395,6 +406,15 @@ export interface ReadHeader {
   freshness?: SourceFreshness[]
   /** 같은 조건의 화면 주소 — 분석이면 `?tab=analysis&recipe=…` 와 그 인자. */
   link?: string | null
+  /**
+   * **그 뒤** — 그럴듯한 해 뒤(`later_from` 부터 — 「종료 없음」 9999-12-31 · 먼 미래 오타)의
+   * 기간(추이) · 코호트(코호트 행렬)에 든 기록 수. 추이 · 행렬은 그 기간을 그리지 않는다.
+   * 그럴듯한 해 안의 끝을 주면(`period_to` · `cohort_to`) 0 — 끝이 그 뒤면(9999-12-31) 끝이
+   * 열린 것과 같다. 표는 셀을 그대로 실어 늘 0.
+   */
+  later_count?: number
+  /** 그 뒤의 시작일(2100-01-01) — `later_count` 를 셌을 때만. */
+  later_from?: string | null
 }
 
 export interface MetricCell {
@@ -452,11 +472,33 @@ export interface MetricLine {
   points: MetricPoint[]
 }
 
+/**
+ * 기간이 상한을 넘어 **최근 쪽만** 그린 내역 — 그때 `truncated` 도 참이다. 마지막 기록 뒤의 빈
+ * 기간부터 자르고, 그래도 넘으면 범위(기간 시작)를 안 주었을 때는 최근 쪽 상한 안의 첫 기록부터,
+ * 주었을 때는 그 범위의 최근 쪽 상한만큼이다. 수는 읽은 셀에서 센다.
+ */
+export interface SeriesTrim {
+  /** 기간 상한(1만) — 일 단위 약 27년, 주 단위 약 192년. */
+  max_periods: number
+  /** 자르기 전의 기간 수. */
+  periods_total: number
+  /** 그린 첫 기간의 시작일 — 이 앞의 셀은 그리지 않았다. */
+  shown_from: string
+  /** 그리지 않은 셀 가운데 가장 이른 기간 — 1970-01-01 같은 「모름」 값인지 보게. */
+  earliest?: string | null
+  /** 그리지 않은 셀 수(선마다 따로 센다). */
+  dropped_cells: number
+  /** 그 셀들의 기록 수 — 0 이면 빈 기간만 빠졌다. */
+  dropped_count: number
+}
+
 export interface MetricSeries extends ReadHeader {
   split: string | null
   lines: MetricLine[]
   lines_truncated: boolean
   composition?: boolean
+  /** 기간이 상한을 넘어 최근 쪽만 그렸으면 그 내역. 아니면 null(옛 서버는 없음). */
+  trimmed?: SeriesTrim | null
 }
 
 export interface CohortCell {
@@ -476,10 +518,29 @@ export interface CohortRow {
   cells: CohortCell[]
 }
 
+/**
+ * 코호트 × 경과 칸이 상한을 넘어 **최근 코호트 · 앞쪽 경과만** 실은 내역 — 그때 `truncated` 도
+ * 참이다. 셀이 있는 범위 안에서 자르고, 수는 읽은 셀에서 센다.
+ */
+export interface CohortTrim {
+  /** 칸 상한 — 읽기 셀 상한과 같다. */
+  max_cells: number
+  /** 자르기 전의 코호트 수. */
+  cohorts_total: number
+  /** 자르기 전의 경과 칸 수(0 부터 가장 긴 경과까지). */
+  ages_total: number
+  /** 싣지 않은 칸 가운데 셀(기록)이 있던 칸 수. */
+  dropped_cells: number
+  /** 그 칸들의 기록 수 — 0 이면 빈 칸만 빠졌다. */
+  dropped_count: number
+}
+
 export interface MetricCohort extends ReadHeader {
   cumulative: boolean
   ages: number[]
   rows: CohortRow[]
+  /** 칸이 상한을 넘어 잘랐으면 그 내역. 아니면 null(옛 서버는 없음). */
+  trimmed?: CohortTrim | null
 }
 
 export interface DimValue {
@@ -567,7 +628,8 @@ export interface MetricAlert {
   params: Record<string, string>
   is_active: boolean
   last_checked_at: string | null
-  last_status: 'ok' | 'failed' | null
+  /** `hidden` — 이 지표를 볼 수 없던 동안(열람 제한) 확인을 건너뛰었다. */
+  last_status: 'ok' | 'failed' | 'hidden' | null
   last_error: string | null
   events: number
   created_at: string
@@ -623,7 +685,8 @@ export interface AlertEvent {
 
 export const metricsApi = {
   list: () => api.get<Metric[]>('/metrics'),
-  get: (slug: string) => api.get<Metric>(`/metrics/${slug}`),
+  /** 문서 속 분석 줄(ADR 0119)도 부른다 — slug 는 인코딩해 붙인다(아래 `series` 와 같은 까닭). */
+  get: (slug: string) => api.get<Metric>(`/metrics/${encodeURIComponent(slug)}`),
   /** 저장하지 않고 지어만 본다 — 오류 전부 · 경고 · 어림한 셀 수. */
   plan: (body: { slug?: string | null; source_type_slug: string; spec: MetricSpec }) =>
     api.post<MetricPlan>('/metrics/plan', body),
@@ -653,10 +716,14 @@ export const metricsApi = {
     api.get<MetricTable>(
       `/metrics/${slug}/values${readParams(opts, { composition: opts.composition })}`,
     ),
-  /** 추이 — `composition` 이면 점마다 그 기간의 선들 사이의 몫(%). */
+  /**
+   * 추이 — `composition` 이면 점마다 그 기간의 선들 사이의 몫(%). 문서 속 지표 그림(ADR 0118)도
+   * 부르므로 slug 는 인코딩해 붙인다 — 본문의 표시에서 푼 `/` · `?` 가 경로를 바꾸면 같은 출처의
+   * 다른 API 를 부른다(2026-12-19 점검 C5).
+   */
   series: (slug: string, opts: ReadOptions & { split?: string; composition?: boolean } = {}) =>
     api.get<MetricSeries>(
-      `/metrics/${slug}/series${readParams(opts, {
+      `/metrics/${encodeURIComponent(slug)}/series${readParams(opts, {
         split: opts.split,
         composition: opts.composition ? 'true' : undefined,
       })}`,
@@ -714,9 +781,12 @@ export const metricsApi = {
   ) => api.post<SavedAnalysis>(`/metrics/${slug}/saved-analyses`, body),
   removeSavedAnalysis: (slug: string, id: string) =>
     api.delete<void>(`/metrics/${slug}/saved-analyses/${id}`),
-  /** 저장한 분석 하나 — 문서 속 분석 줄(ADR 0119)이 읽는다. 못 보면 404. */
+  /** 저장한 분석 하나 — 문서 속 분석 줄(ADR 0119)이 읽는다. 못 보면 404. slug · id 는 인코딩해
+   *  붙인다(`series` 와 같은 까닭). */
   savedAnalysis: (slug: string, id: string) =>
-    api.get<SavedAnalysis>(`/metrics/${slug}/saved-analyses/${id}`),
+    api.get<SavedAnalysis>(
+      `/metrics/${encodeURIComponent(slug)}/saved-analyses/${encodeURIComponent(id)}`,
+    ),
   /** 남긴 결과(ADR 0119) — 새것부터, 본문 없이. */
   keptResults: (slug: string, id: string) =>
     api.get<KeptResults>(`/metrics/${slug}/saved-analyses/${id}/results`),

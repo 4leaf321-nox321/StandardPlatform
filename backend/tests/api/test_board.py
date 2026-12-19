@@ -300,3 +300,29 @@ def test_빈_제목과_긴_본문은_받지_않고_토큰으로는_읽기만(
     refused = client.post("/api/board/posts", json={"title": "t", "body": "b"}, headers=token)
     assert refused.status_code == 403
     assert refused.json()["error"]["code"] == code("AUTH", 105)
+
+
+def test_제목이_긴_글에도_남이_댓글을_작성할_수_있다(
+    client: TestClient, manager: Signed, member: Signed
+) -> None:
+    """글 제목은 200자까지인데 알림 제목은 「{이름} 님이 「{글 제목}」 에 댓글을
+    작성했습니다」 다 — 칸(200자)을 넘친 알림 때문에 댓글까지 함께 되돌아가, 글쓴이 말고는
+    아무도 그 글에 댓글을 작성하지 못했다(500, 2026-12-19 점검). 넘치면 가운데(글 제목)를
+    줄인다."""
+    title = "서버 증설 계획 " + "가" * 191
+    assert len(title) == 200
+    post = _post(client, member, title=title)
+    before = len(notifications_of(client, member, notifications.BOARD_COMMENT))
+
+    other = client.post(
+        f"/api/board/posts/{post['id']}/comments",
+        json={"body": "검토 의견입니다"},
+        headers=manager.headers,
+    )
+    assert other.status_code == 201, other.text
+    got = notifications_of(client, member, notifications.BOARD_COMMENT)
+    assert len(got) == before + 1
+    told = got[0]["title"]
+    assert len(told) == 200
+    assert "님이 「서버 증설 계획 가" in told and told.endswith("가」 에 댓글을 작성했습니다")
+    assert got[0]["link"] == f"/board/{post['id']}"

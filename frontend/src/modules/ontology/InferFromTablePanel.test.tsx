@@ -182,7 +182,7 @@ describe('표에서 타입 생성 — 참조 후보', () => {
 
   it('가리킬 타입이 없는 참조 열이 있으면 계획을 보내지 않는다', async () => {
     await open([NAME, column({ header: '모델', key: 'model', data_type: 'object_ref' })])
-    expect(screen.getByText(/참조 열이 가리킬 타입을 고르세요 — 모델/)).toBeInTheDocument()
+    expect(screen.getByText(/참조 열이 가리킬 타입을 선택하세요 — 모델/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: /정의 계획 보기/ })).toBeDisabled()
   })
 

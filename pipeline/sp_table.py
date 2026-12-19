@@ -121,13 +121,15 @@ def used_columns(spec: dict[str, Any]) -> set[str]:
 
 
 def unused_columns(
-    table: Table, spec: dict[str, Any], decided: str = ""
+    table: Table,
+    spec: dict[str, Any],
+    decided: Callable[[str, str], bool] | None = None,
 ) -> list[dict[str, Any]]:
-    """대응에 안 쓴 열마다 찬 행 수 · 가린 모양 · 결정기록에 이름이 있나(ADR 0115).
+    """대응에 안 쓴 열마다 찬 행 수 · 가린 모양 · 사람이 정했나(ADR 0115).
 
     대응에 안 쓴 열은 실행 폴더에 아무 흔적도 없이 버려졌다 — 원천에 새 열이 생겨도, 쓸 열을
-    빠뜨려도 아무도 몰랐다. 결정기록(`decided` — `결정기록.md` 의 글)에 그 열 이름이 있으면
-    사람이 이미 정한 것으로 본다."""
+    빠뜨려도 아무도 몰랐다. `decided(원천 이름, 열 이름)`(`sp_work.decided_columns` — 결정이
+    남긴 열 이름과 정확히 견준다)가 참이면 사람이 이미 정한 것으로 본다."""
     used = used_columns(spec)
     out: list[dict[str, Any]] = []
     for name in table.header:
@@ -141,7 +143,7 @@ def unused_columns(
                 "filled": len(filled),
                 "rows": len(values),
                 "shape": _top(Counter(mask(one) for one in filled), 3) if filled else "",
-                "decided": bool(decided) and name in decided,
+                "decided": decided is not None and decided(table.name, name),
             }
         )
     return out
@@ -171,7 +173,8 @@ class Table:
     """엑셀이면 읽은 시트의 이름."""
     layout: dict[str, Any] = field(default_factory=dict)
     """표 모양에서 먼저 볼 것(`layout_of`) — 두 줄 머리글 · 이름 없는 열 · 합친 칸 · 숨긴 행 ·
-    소계 행 · 표시 형식의 단위. 없으면 빈 dict."""
+    소계 행 · 수식 오류 값 · 표시 형식의 단위 · 백분율 · 나눠 보이는 수(끝 쉼표). 없으면 빈
+    dict."""
 
 
 def read_table(
@@ -204,7 +207,10 @@ def read_table(
             "대응 파일의 source.encoding 에 인코딩을 적으세요"
         )
     reader = csv.reader(io.StringIO(text, newline=""), delimiter=delimiter)
-    header, rows, blank, nameless, _columns = _records(path.name, enumerate(reader, start=1))
+    facts = SheetFacts()
+    header, rows, blank, nameless, columns = _records(
+        path.name, _without_errors(enumerate(reader, start=1), facts)
+    )
     return Table(
         name=path.name,
         encoding=name,
@@ -212,8 +218,21 @@ def read_table(
         rows=rows,
         blank_rows=blank,
         sha256=hashlib.sha256(raw).hexdigest(),
-        layout=layout_of(header, rows, nameless=nameless),
+        layout=layout_of(header, rows, nameless=nameless, facts=facts, columns=columns),
     )
+
+
+def _without_errors(
+    numbered: Iterator[tuple[int, list[str]]], facts: SheetFacts
+) -> Iterator[tuple[int, list[str]]]:
+    """CSV 의 칸에서 엑셀 수식 오류 글(`FORMULA_ERRORS`)을 빈칸으로 — 엑셀이 CSV 로 저장하면
+    계산하지 못한 칸이 그 글로 남는다. 같은 표를 `.xlsx` 로 주나 CSV 로 주나 같게 읽는다."""
+    for number, record in numbered:
+        for index, cell in enumerate(record):
+            if "#" in cell and cell.strip() in FORMULA_ERRORS:
+                facts.errors[index][number] = cell.strip()
+                record[index] = ""
+        yield number, record
 
 
 def _letters(index: int) -> str:
@@ -293,11 +312,35 @@ _VERTICAL_SUM = re.compile(
 _PLAIN_NUMBER = re.compile(r"^[-+]?\d[\d,]*(?:\.\d+)?$")
 #: 보고에 행 번호를 몇 개까지 적나.
 SHOWN_ROWS = 10
+#: 엑셀이 계산하지 못한 칸의 글 — 엑셀 셀(`t="e"`)이 들고, CSV 로 저장하면 이 글이 그대로
+#: 남는다. **값이 아니다.** 글처럼 읽던 때는 VLOOKUP 이 못 찾은 행의 「#N/A」 가 글 칸에 문제
+#: 없이 실리고, 조사 초안의 고를 값(「#N/A」 · 「대한정밀」 · 「한빛금속」)이 되었다(0.4.124
+#: 점검). 빈칸으로 읽고 표 모양에 열 · 행을 모은다.
+FORMULA_ERRORS = frozenset(
+    {
+        "#NULL!",
+        "#DIV/0!",
+        "#VALUE!",
+        "#REF!",
+        "#NAME?",
+        "#NUM!",
+        "#N/A",
+        "#GETTING_DATA",
+        "#SPILL!",
+        "#CALC!",
+        "#FIELD!",
+        "#BLOCKED!",
+        "#CONNECT!",
+        "#BUSY!",
+        "#UNKNOWN!",
+        "#ERROR!",
+    }
+)
 
 
 @dataclass
 class SheetFacts:
-    """엑셀 시트를 읽으며 모은 것 — CSV 에는 없다."""
+    """엑셀 시트를 읽으며 모은 것 — CSV 는 수식 오류 글(`errors`)만 찬다."""
 
     first_row: int = 0
     hidden_rows: set[int] = field(default_factory=set)
@@ -308,6 +351,10 @@ class SheetFacts:
     """열마다 숫자 셀 수 — 표시 형식의 단위 몫을 잴 밑."""
     units: dict[int, Counter[str]] = field(default_factory=lambda: defaultdict(Counter))
     percent: Counter[int] = field(default_factory=Counter)
+    divisors: dict[int, Counter[int]] = field(default_factory=lambda: defaultdict(Counter))
+    """열마다 표시 형식이 셀 값을 나눠 보이는 수(`Style.divisor`)와 그 셀 수 — 1 은 안 센다."""
+    errors: dict[int, dict[int, str]] = field(default_factory=lambda: defaultdict(dict))
+    """열마다 수식 오류 칸 — 행 번호 → 오류 글(`#N/A` · `#REF!` …). 값은 빈칸으로 읽었다."""
 
 
 def _numberish(value: str) -> bool:
@@ -428,9 +475,28 @@ def layout_of(
             "why": dict(Counter(totals.values()).most_common()),
         }
 
+    # 수식 오류 칸 — 값 행에 든 것만(오류뿐인 행은 빈 행으로 건너뛰었다). 열은 많은 차례.
+    erred: dict[str, list[int]] = {}
+    kinds: Counter[str] = Counter()
+    for index, cells in sorted((facts.errors if facts else {}).items()):
+        here = sorted(number for number in cells if number in present)
+        if here:
+            erred[column(index)] = here
+            kinds.update(cells[number] for number in here)
+    if erred:
+        out["formula_errors"] = {
+            "count": sum(len(here) for here in erred.values()),
+            "kinds": dict(kinds.most_common()),
+            "columns": {
+                name: {"count": len(here), "rows": here[:SHOWN_ROWS]}
+                for name, here in sorted(erred.items(), key=lambda item: -len(item[1]))
+            },
+        }
+
     if facts:
         units = {}
         percent = []
+        divisors = {}
         for index, count in sorted(facts.numbers.items()):
             if index >= len(by_index) or count == 0:
                 continue
@@ -439,10 +505,15 @@ def layout_of(
                 units[by_index[index]] = common[0][0]
             if facts.percent[index] >= 0.9 * count:
                 percent.append(by_index[index])
+            scaled = facts.divisors[index].most_common(1)
+            if scaled and scaled[0][1] >= 0.9 * count:
+                divisors[by_index[index]] = scaled[0][0]
         if units:
             out["format_units"] = units
         if percent:
             out["percent"] = percent
+        if divisors:
+            out["format_divisors"] = divisors
     return out
 
 
@@ -491,6 +562,21 @@ def layout_lines(layout: dict[str, Any]) -> list[str]:
             f"- 소계 · 합계로 보이는 행 {totals['count']}개({rows}행 — {why}) — 데이터로"
             " 넣으면 수가 두 번 세진다. 식별자 칸의 blank 에 그 글을 적으면 그 행을 건너뛴다"
         )
+    errors = layout.get("formula_errors")
+    if errors:
+        kinds = " · ".join(f"{kind} {count}" for kind, count in errors["kinds"].items())
+        columns = " · ".join(
+            f"{name} {one['count']}("
+            + " · ".join(map(str, one["rows"]))
+            + (" …" if one["count"] > len(one["rows"]) else "")
+            + "행)"
+            for name, one in errors["columns"].items()
+        )
+        lines.append(
+            f"- 수식 오류 값 {errors['count']}개({kinds}) — {columns}. 엑셀이 계산하지"
+            " 못한 칸(VLOOKUP 이 못 찾음 · 지워진 참조)이라 빈칸으로 읽었다. 원천의 수식을"
+            " 고쳐 다시 받을지, 빈 값으로 둘지 사람에게 묻는다"
+        )
     if layout.get("format_units"):
         lines.append(
             "- 엑셀 표시 형식의 단위: "
@@ -503,6 +589,14 @@ def layout_lines(layout: dict[str, Any]) -> list[str]:
             + " · ".join(layout["percent"])
             + " — 셀에는 비율(0.035 = 3.5%)이 있다"
         )
+    if layout.get("format_divisors"):
+        lines.append(
+            '- 표시 형식이 셀 값을 나눠 보인다(서식 끝의 쉼표 — `#,##0,"천원"`): '
+            + " · ".join(
+                f"{name} ÷{divisor:,}" for name, divisor in layout["format_divisors"].items()
+            )
+            + " — 셀에는 보이는 값의 그 배수가 있다(1,235천원으로 보이는 셀에 1234567)"
+        )
     return lines
 
 
@@ -513,15 +607,37 @@ def layout_lines(layout: dict[str, Any]) -> list[str]:
 # 엑셀을 시트마다 CSV 로 저장하게 하면 사람이 시트를 빠뜨리고, 날짜가 지역 설정 모양
 # (「25. 11. 3.」)으로 바뀌고, 앞자리 0 이 사라진다. 파일을 그대로 읽는다 — 값은 셀에
 # 저장된 것(수식은 마지막 계산 값), 날짜 서식의 셀은 `YYYY-MM-DD`(시각이 있으면
-# `YYYY-MM-DD HH:MM:SS`), 숫자는 저장된 값의 15자리. 합친 셀은 왼쪽 위 칸에만 값이 있다
-# (엑셀과 같다).
+# `YYYY-MM-DD HH:MM:SS`), 시각만 보이는 서식(`h:mm` · `[h]:mm:ss`)의 셀은 `HH:MM(:SS)`(경과
+# 시간은 시간 수 — 「30:00:00」), 숫자는 저장된 값의 15자리를 지수 없이(「0.0000111」),
+# 수식 오류(`#N/A` · `#REF!`)는 빈칸. 합친 셀은 왼쪽 위 칸에만 값이 있다(엑셀과 같다).
 
 XLSX_SUFFIXES = (".xlsx", ".xlsm")
 _MAIN = "{http://schemas.openxmlformats.org/spreadsheetml/2006/main}"
 _REL = "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}"
 _PKG = "{http://schemas.openxmlformats.org/package/2006/relationships}"
-#: 엑셀이 정해 둔 날짜 서식 번호 — 14~22 · 45~47, 한국어 · 동아시아 판의 27~36 · 50~58.
-_DATE_FORMATS = frozenset([*range(14, 23), *range(27, 37), *range(45, 48), *range(50, 59)])
+#: 엑셀이 정해 둔 날짜 서식 번호 — 14~17 · 22(날짜와 시각), 한국어 · 동아시아 판의 27~31 ·
+#: 34~36 · 50~58. 시각만 보이는 번호는 `_TIME_FORMATS` 다.
+_DATE_FORMATS = frozenset([*range(14, 18), 22, *range(27, 32), *range(34, 37), *range(50, 59)])
+#: 엑셀이 정해 둔 **시각만** 보이는 서식 번호 — 18~21(h:mm · h:mm:ss, AM/PM), 한국어 판의 32 ·
+#: 33(h"시" mm"분" · ss"초"), 45(mm:ss) · 47(mmss.0)은 하루 안의 시각(`clock`), 46([h]:mm:ss)은
+#: 하루를 넘는 경과 시간(`elapsed`)이다.
+#:
+#: ⚠️ 날짜 번호에 함께 두던 때는 「09:30」 으로 보이는 셀을 기준일을 붙여
+#:    「1899-12-30 09:30:00」 으로, 30시간 경과(1.25)를 「1899-12-31 06:00:00」 으로 읽었다
+#:    (0.4.124 점검).
+_TIME_FORMATS = {
+    18: "clock",
+    19: "clock",
+    20: "clock",
+    21: "clock",
+    32: "clock",
+    33: "clock",
+    45: "clock",
+    46: "elapsed",
+    47: "clock",
+}
+#: 그중 초를 보이는 번호.
+_SECONDS_FORMATS = frozenset({19, 21, 33, 45, 46, 47})
 _CELL_REF = re.compile(r"^([A-Z]+)(\d+)$")
 
 
@@ -538,30 +654,73 @@ def _date_style(code: str) -> bool:
     return "y" in bare or "d" in bare
 
 
+#: 경과 시간 서식의 대괄호 — `[h]:mm` · `[mm]:ss` · `[ss]` 는 하루(시 · 분 · 초의 한 바퀴)를
+#: 넘겨 센다.
+_ELAPSED = re.compile(r"\[(?:h+|m+|s+)\]")
+
+
+def _time_style(code: str) -> tuple[str, bool]:
+    """사용자 서식이 **시각만** 보이나 — (`clock` · `elapsed` · 빈 글자, 초를 보이나).
+
+    연 · 일이 없고(있으면 날짜 — `_date_style`) 따옴표 · `\\` 글자 · 채움(`_x` · `*x`) ·
+    대괄호를 뺀 서식에 시(h) · 초(s)가 있으면 시각이다. 분(m)은 시 · 초 곁에서만 분이고 홀로면
+    달이라(`mmm` 은 달 이름) 시나 초가 있어야 시각으로 본다. `[h]` · `[mm]` · `[ss]` 가 있으면
+    경과 시간이다. 날짜로만 보던 때는 `hh:mm` 이 연 · 일이 없어 숫자로 읽혀 「17:45」 가
+    「0.739583333333333」 으로 실렸다(0.4.124 점검)."""
+    lowered = re.sub(r'"[^"]*"|\\.|[_*].', "", code.lower())
+    elapsed = bool(_ELAPSED.search(lowered))
+    bare = re.sub(r"\[[^\]]*\]", "", lowered)
+    if "y" in bare or "d" in bare or not (elapsed or "h" in bare or "s" in bare):
+        return "", False
+    seconds = "s" in bare or bool(re.search(r"\[s+\]", lowered))
+    return ("elapsed" if elapsed else "clock"), seconds
+
+
 @dataclass(frozen=True)
 class Style:
-    """셀 서식 하나 — 날짜인가 · 표시 형식에 붙은 단위(`0.0" kg"`) · 백분율인가."""
+    """셀 서식 하나 — 날짜인가 · 시각만 보이나 · 표시 형식에 붙은 단위(`0.0" kg"`) ·
+    백분율인가 · 셀 값을 나눠 보이는 수(`divisor` — 서식 끝 쉼표 하나에 1000: `#,##0,"천원"` 은
+    1234567 을 「1,235천원」 으로 보인다)."""
 
     date: bool = False
     unit: str = ""
     percent: bool = False
+    divisor: int = 1
+    time: str = ""
+    """시각만 보이는 서식 — `clock`(하루 안의 시각: `h:mm` · `mm:ss`) · `elapsed`(경과 시간:
+    `[h]:mm:ss` — 24시간을 넘겨 센다). 빈 글자면 시각 서식이 아니다."""
+    seconds: bool = False
+    """시각 서식이 초를 보이나 — 보이면 초가 0 이어도 「HH:MM:SS」 로 쓴다."""
 
 
 #: 엑셀이 정해 둔 백분율 서식 번호(`0%` · `0.00%`).
 _PERCENT_FORMATS = frozenset({9, 10})
+#: 숫자 자리표(`0` · `#` · `?`) 바로 뒤의 쉼표 — 뒤에 자리표가 더 없으면 끝 쉼표다(값을
+#: 1000 으로 나눠 보인다). 자리표 사이의 쉼표(`#,##0`)는 세 자리 묶음일 뿐이다.
+_TRAILING_COMMAS = re.compile(r"[0#?](,+)[^0#?]*$")
 
 
 def _style_of(code: str) -> Style:
     """사용자 서식 → `Style`. 단위는 첫 칸(양수)의 따옴표 · `\\` 글자 — 숫자가 섞이거나
-    여덟 자를 넘으면 단위가 아니라 꾸밈으로 본다."""
+    여덟 자를 넘으면 단위가 아니라 꾸밈으로 본다. **끝 쉼표도 센다** — 안 세던 때는
+    `#,##0,"천원"` 칸(셀 1234567, 보이기 1,235천원)을 「단위 천원」 으로만 알려 정의 초안이 원
+    단위 셀 값에 천원을 붙였다(1000배, 0.4.124 점검)."""
     if _date_style(code):
         return Style(date=True)
+    time, seconds = _time_style(code)
+    if time:
+        return Style(time=time, seconds=seconds)
     first = re.split(r';(?=(?:[^"]*"[^"]*")*[^"]*$)', code)[0]
     literal = "".join(re.findall(r'"([^"]*)"', first)) + "".join(re.findall(r"\\(.)", first))
     literal = literal.strip()
     bare = re.sub(r'"[^"]*"|\[[^\]]*\]|\\.|[_*].', "", first)
     unit = literal if 0 < len(literal) <= 8 and not any(c.isdigit() for c in literal) else ""
-    return Style(unit=unit, percent="%" in bare)
+    commas = _TRAILING_COMMAS.search(bare)
+    return Style(
+        unit=unit,
+        percent="%" in bare,
+        divisor=1000 ** len(commas.group(1)) if commas else 1,
+    )
 
 
 def _styles(archive: zipfile.ZipFile) -> list[Style]:
@@ -580,7 +739,12 @@ def _styles(archive: zipfile.ZipFile) -> list[Style]:
         out.append(
             custom.get(
                 number,
-                Style(date=number in _DATE_FORMATS, percent=number in _PERCENT_FORMATS),
+                Style(
+                    date=number in _DATE_FORMATS,
+                    percent=number in _PERCENT_FORMATS,
+                    time=_TIME_FORMATS.get(number, ""),
+                    seconds=number in _SECONDS_FORMATS,
+                ),
             )
         )
     return out
@@ -611,14 +775,53 @@ def _serial(value: float, base: date) -> str:
     return moment.strftime("%Y-%m-%d")
 
 
+#: 시각만 적힌 값 — 엑셀 시각 서식의 셀을 이렇게 읽는다(`_clock`: 「09:30」 · 「21:15:00」 ·
+#: 경과 시간 「30:00:00」). CSV 의 「9:30」 도 같다. 경과 시간은 시간 수에 끝이 없다(1만
+#: 시간이면 다섯 자리). 날짜 뒤의 시각(`_MOMENT_TIME`)과 **다른 이름**이어야 한다 — 같은
+#: 이름으로 두었을 때는 뒤의 것이 이것을 덮어 「101:00:00」 을 시각으로 못 세고 「12:99」 를
+#: 시각으로 셌다.
+_CLOCK_ONLY = re.compile(r"^\d+:[0-5]\d(?::[0-5]\d)?$")
+
+
+def clock_of(text: str) -> bool:
+    """날짜 없이 시각만 적힌 값인가 — 플랫폼에는 시각만 받는 칸 종류가 없다(글로 둔다)."""
+    return bool(_CLOCK_ONLY.match(text.strip()))
+
+
+def _clock(value: float, base: date, style: Style) -> str:
+    """시각만 보이는 서식의 셀 → 「HH:MM」 — 초가 있거나 서식이 초를 보이면 「HH:MM:SS」.
+
+    하루 안의 시각(`clock`)은 0 이상 1 미만의 값이다 — 1 을 넘으면 날짜가 든 값이라 날짜
+    서식의 셀처럼 날짜와 시각으로 쓴다(셀에 저장된 것을 다 보인다). 경과 시간(`elapsed`,
+    `[h]:mm:ss`)은 날로 넘기지 않고 **시간 수**로 센다 — 30시간은 「30:00:00」. 초 아래는
+    반올림한다(엑셀도 보이는 자리에서 반올림한다). 음수는 엑셀도 시각으로 못 보인다
+    (`ValueError` — 저장값 그대로)."""
+    if value < 0:
+        raise ValueError(value)
+    if style.time == "clock" and value >= 1:
+        return _serial(value, base)
+    total = round(value * 86400)
+    if style.time == "clock":
+        total %= 86400  # 23:59:59.7 은 다음 날 00:00 — 날짜가 없는 시각이다
+    hours, rest = divmod(total, 3600)
+    minutes, seconds = divmod(rest, 60)
+    shown = f"{hours:02d}:{minutes:02d}"
+    return shown + (f":{seconds:02d}" if style.seconds or seconds else "")
+
+
 def _number(raw: str) -> str:
+    """숫자 셀의 저장값 → 글. 정수면 그대로, 아니면 15자리로 줄여 **지수 없이** 쓴다
+    (`1.11E-05` → 「0.0000111」 — 플랫폼 `conversion.as_text` 도 지수 없이 쓴다). 예전에는
+    0.0001 보다 작은 수를 「1.11e-05」 로 써서, 키트 자신의 숫자 판정이 그 열(열팽창계수 ·
+    ppm 불량률)을 숫자로 못 읽고 글 칸으로 초안했다(0.4.124 점검)."""
     try:
         value = float(raw)
     except ValueError:
         return raw
     if value.is_integer() and abs(value) < 1e15:
         return str(int(value))
-    return format(value, ".15g")
+    shown = Decimal(format(value, ".15g"))
+    return format(shown, "f") if shown.is_finite() else raw
 
 
 def _column_index(ref: str) -> int | None:
@@ -677,8 +880,8 @@ def _sheet_rows(
     facts: SheetFacts | None = None,
 ) -> Iterator[tuple[int, list[str]]]:
     """시트의 행을 차례로 — 처음 값이 있는 행부터(그 위의 빈 행은 머리글 앞이다). `facts` 에
-    숨긴 행 · 열, 합친 칸, 소계 수식, 숫자 셀의 표시 형식을 모은다(끝까지 읽어야 다 찬다 —
-    합친 칸은 시트 끝에 적힌다)."""
+    숨긴 행 · 열, 합친 칸, 소계 수식, 숫자 셀의 표시 형식, 수식 오류 칸을 모은다(끝까지 읽어야
+    다 찬다 — 합친 칸은 시트 끝에 적힌다)."""
     facts = facts if facts is not None else SheetFacts()
     started = False
     with archive.open(member) as stream:
@@ -712,7 +915,11 @@ def _sheet_rows(
                     text = _text(inline) if inline is not None else ""
                 elif kind == "b":
                     text = "TRUE" if raw == "1" else "FALSE" if raw == "0" else raw
-                elif kind in ("str", "e", "d"):
+                elif kind == "e":
+                    # 수식 오류(`#N/A` …)는 값이 아니다 — 빈칸으로, 표 모양에 모은다.
+                    text = ""
+                    facts.errors[index][number] = raw.strip() or "#오류"
+                elif kind in ("str", "d"):
                     text = raw
                 elif raw:
                     index_style = int(cell.get("s", "0"))
@@ -722,6 +929,11 @@ def _sheet_rows(
                             text = _serial(float(raw), base)
                         except (ValueError, OverflowError):
                             text = raw
+                    elif style.time:
+                        try:
+                            text = _clock(float(raw), base, style)
+                        except (ValueError, OverflowError):
+                            text = raw
                     else:
                         text = _number(raw)
                         facts.numbers[index] += 1
@@ -729,6 +941,8 @@ def _sheet_rows(
                             facts.units[index][style.unit] += 1
                         if style.percent:
                             facts.percent[index] += 1
+                        if style.divisor > 1:
+                            facts.divisors[index][style.divisor] += 1
                 else:
                     text = ""
                 formula = cell.find(f"{_MAIN}f")
@@ -1082,8 +1296,17 @@ KO_UNITS = (
     "점",
     "톤",
 )
+#: 숫자 부분 — 플랫폼 `conversion._NUMBER` 와 **같은 꼴**(부호 · 세 자리 묶음 쉼표만 · 소수 ·
+#: 지수). 예전에는 쉼표를 자리와 상관없이 모두 지우고 읽어, 소수 쉼표 「1,5 kg」 이 15 kg ·
+#: 「0,75 kg」 이 75 kg · 값 둘 「10,20」 이 1020 으로 **문제 없이** 들어갔다 — 플랫폼은
+#: 같은 글자를 「숫자가 아닙니다」 로 거절한다. 지수(「1.11e-05」)는 몰라서 플랫폼이 받는 수를
+#: 숫자로 못 읽었다(0.4.124 점검). 값 → 숫자 표(`tests/number_cases.json`)를 양쪽 시험이
+#: 함께 읽는다.
+_NUMBER = r"[-+]?(?:(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?"
 _NUMBER_UNIT = re.compile(
-    "^([-+]?\\d+(?:\\.\\d+)?)\\s*([A-Za-z%°℃㎏㎎㎜㎝㎞㎖\u2113㎛μµ㎡㎥]+[23]?|"
+    "^("
+    + _NUMBER
+    + ")\\s*([A-Za-z%°℃㎏㎎㎜㎝㎞㎖\u2113㎛μµ㎡㎥]+[23]?|"
     + "|".join(sorted(KO_UNITS, key=len, reverse=True))
     + r")?$"
 )
@@ -1098,9 +1321,10 @@ def unit_name(unit: str) -> str:
 
 
 def number_unit(value: str) -> tuple[str, str] | None:
-    """「1,250 g」 → ("1250", "g") — 숫자가 아니면 None. 단위가 없으면 빈 글."""
-    found = _NUMBER_UNIT.match(value.replace(",", "").strip())
-    return (found.group(1), found.group(2) or "") if found else None
+    """「1,250 g」 → ("1250", "g") — 숫자가 아니면 None. 단위가 없으면 빈 글. 쉼표는 세 자리
+    묶음일 때만 뗀다 — 「1,5 kg」 · 「10,20」 은 숫자가 아니다(플랫폼과 같다)."""
+    found = _NUMBER_UNIT.match(value.strip())
+    return (found.group(1).replace(",", ""), found.group(2) or "") if found else None
 
 
 def unit_factor(source: str, target: str) -> Decimal | None:
@@ -1112,6 +1336,10 @@ def unit_factor(source: str, target: str) -> Decimal | None:
         if a in family and b in family:
             return Decimal(family[a]) / Decimal(family[b])
     return None
+
+
+#: 대응 `number` 가 옮기는 가장 큰 수 — 실수(float)가 담는 끝. 넘는 값은 비우고 보고서에.
+LARGEST = Decimal(sys.float_info.max)
 
 
 def _plain(number: Decimal) -> int | float:
@@ -1329,16 +1557,28 @@ class Mapping:
         digits, unit = found
         factor = Decimal(1)
         target = str(rule.get("unit") or "")
+        converted = ""
         if unit and unit_name(unit) != unit_name(target):
             accept = {unit_name(str(k)): v for k, v in (rule.get("accept") or {}).items()}
             if unit_name(unit) not in accept:
                 self._problem(at, f"대응에 없는 단위 {unit}", text)
                 return None
             factor = Decimal(str(accept[unit_name(unit)]))
-            stats = self.stats.setdefault(at, FieldStats())
-            stats.converted[f"{unit} → {target or '(단위 없음)'}"] += 1
-        number = Decimal(digits) * factor * Decimal(str(rule.get("scale", 1)))
-        return _plain(number.normalize())
+            converted = f"{unit} → {target or '(단위 없음)'}"
+        try:
+            number = (
+                Decimal(digits) * factor * Decimal(str(rule.get("scale", 1)))
+            ).normalize()
+        except ArithmeticError:  # 지수가 터무니없이 큰 값(「1e999999999」) — Decimal 이 넘친다
+            number = None
+        if number is None or abs(number) > LARGEST:
+            # 지수를 받으므로 짧은 글자로도 큰 수가 된다 — 「1e5000」 은 5001자리 정수라
+            # 행 파일을 쓰다 멈춘다. 실수가 담지 못하는 수는 비우고 보고서에.
+            self._problem(at, "너무 큰 숫자", text)
+            return None
+        if converted:
+            self.stats.setdefault(at, FieldStats()).converted[converted] += 1
+        return _plain(number)
 
     def _check_match(self, rule: Any, *, where: str) -> None:
         if not isinstance(rule, dict) or not str(rule.get("keys") or "").strip():
@@ -1459,6 +1699,47 @@ def _as_date(text: str) -> str | None:
     return found[0] if found else None
 
 
+#: 날짜 뒤의 시각 — 플랫폼 `conversion._TIME` 과 같은 꼴(초 · 초 아래는 있어도 된다). 시각만
+#: 적힌 값(`_CLOCK_ONLY`)과는 다른 규칙이다.
+_MOMENT_TIME = re.compile(r"^(\d{1,2}):(\d{2})(?::(\d{2})(?:\.\d+)?)?$")
+
+
+def moment_of(text: str) -> datetime | None:
+    """날짜와 시각이 함께 적힌 값 → 그 시각. 날짜만 적힌 값(`date_notation` 이 읽는 것)과
+    시각으로 못 읽는 값은 None.
+
+    플랫폼이 날짜와 시각으로 읽는 모양과 같다 — ISO(`2026-03-02 09:05:00` ·
+    `2026-03-02T09:05`, 플랫폼 표 추론과 같은 `datetime.fromisoformat`)와 「2024.3.5 13:05」
+    처럼 날짜 표기 + 빈칸 + 시각(`conversion._moment_of`). 엑셀 리더가 날짜와 시각 셀을
+    `YYYY-MM-DD HH:MM:SS` 로 쓴다.
+
+    날짜만 적힌 값을 가르는 것은 쌍점이 아니라 `date_notation` 이다 — 플랫폼 표 추론도 날짜
+    표기를 먼저 보고 그다음 `fromisoformat` 을 본다. 쌍점으로 가르던 때는 쌍점 없는 ISO
+    날짜시각(`20260302T090500` · `2026-03-01T00`)을 플랫폼은 시각으로 받는데 키트만 못 읽어,
+    초안이 그 열을 글 칸으로 두고 유효 기간 「2026-03-01T00」 을 막았다(2026-12-19 재점검)."""
+    value = text.strip()
+    # 날짜와 시각은 늘 네 자리 해로 시작하고 숫자만으로는 안 된다(`fromisoformat` 도 숫자만이면
+    # 거절한다) — 숫자 · 글 열의 값마다 아래를 돌지 않게 먼저 거른다(10만 행 표의 초안).
+    if not value[:4].isdigit() or value.isdigit() or date_notation(value) is not None:
+        return None
+    try:
+        return datetime.fromisoformat(value)
+    except ValueError:
+        pass
+    head, _sep, tail = value.partition(" ")
+    day, clock = date_notation(head), _MOMENT_TIME.match(tail.strip())
+    if day is None or clock is None:
+        return None
+    try:
+        return datetime.fromisoformat(day[0]).replace(
+            hour=int(clock.group(1)),
+            minute=int(clock.group(2)),
+            second=int(clock.group(3) or 0),
+        )
+    except ValueError:  # 없는 시각(25:00)
+        return None
+
+
 # --------------------------------------------------------------------------
 # 모으기 — 같은 식별자는 한 객체로, 값이 갈리면 미해결로
 # --------------------------------------------------------------------------
@@ -1552,12 +1833,14 @@ def gather(mapping: Mapping, one: dict[str, Any]) -> TypeResult:
                     " (늘 갈린다면 이 칸은 이 타입이 아니라 행 쪽 타입의 칸입니다)",
                     "options": [value for value, _ in seen.values()],
                     "_source": {
-                        "file": mapping.table.name,
+                        **source_of(mapping.table),
                         "rows": [rows[:10] for _, rows in seen.values()],
                     },
                 }
             )
-        out["_source"] = {"file": mapping.table.name, "row": entry.first_row}
+        # 엑셀이면 시트도 — 「툴목록.xlsx · 13행」 만 보내던 때는 둘째 시트 「CFD」 의 13행을
+        # 사람이 첫 시트 「요약」 의 13행으로 열어 근거로 보았다(0.4.124 점검).
+        out["_source"] = {**source_of(mapping.table), "row": entry.first_row}
         if entry.rows > 1:
             out["_note"] = f"{entry.rows}행에서 모음"
         objects.append(out)
@@ -1589,12 +1872,44 @@ class EdgeResult:
     unresolved: list[dict[str, Any]]
 
 
+#: 여러 행에서 모은 줄의 출처에 적는 행 번호 — 앞의 이만큼(플랫폼도 근거의 `rows` 를 20개까지
+#: 둔다, ADR 0110). 넘으면 전부의 수를 `rows_total` 로 함께 적는다.
+SOURCE_ROWS = 20
+
+
+def source_of(table: Table) -> dict[str, Any]:
+    """출처의 머리 — 파일과, 엑셀이면 **읽은 시트**(`{"file", "sheet"}`). 행 번호는 시트의
+    행이라 시트 없이는 여러 시트 통합 문서의 어느 행인지 모른다(ADR 0110 — 엑셀 근거는
+    `{file, sheet, row}`)."""
+    out: dict[str, Any] = {"file": table.name}
+    if table.sheet:
+        out["sheet"] = table.sheet
+    return out
+
+
+def rows_source(table: Table, numbers: list[int]) -> dict[str, Any]:
+    """여러 행에서 모은 줄의 출처 — 파일 · 시트와 **그 줄을 낸 행들**(`{"file", "sheet",
+    "rows", "rows_total"}`)."""
+    out = source_of(table)
+    out["rows"] = numbers[:SOURCE_ROWS]
+    if len(numbers) > SOURCE_ROWS:
+        out["rows_total"] = len(numbers)
+    return out
+
+
 def gather_edges(mapping: Mapping, one: dict[str, Any]) -> EdgeResult:
     """표 한 장에서 선을 모은다 — **같은 세 끝은 한 줄로.**
 
     한 행에 여러 타입이 섞인 표에서는 같은 선이 수십 행에 되풀이된다(모델이 여러 줄이면
     그 과제로 가는 선도 여러 줄). 세 끝(출발 · 종류 · 도착)이 같으면 한 줄로 모으고,
     **붙는 값이 행마다 다르면 짐작하지 않고** 미해결에 올린다 — 객체 칸과 같은 규칙이다.
+
+    줄마다 **그 선을 낸 행들**을 출처(`_source`)로 붙인다 — 플랫폼의 관계 기록에 근거로 남고
+    (ADR 0110 §2), 원천 잠금이 그 원천에서 넣은 관계를 센다(§4).
+
+    ⚠️ 붙이지 않던 때는 표 변환으로 맺은 선이 모두 근거 없이 들어갔고, 관계만 담은 대응(BOM
+       잇는 표)은 원천 잠금이 비어 BOM 새 판이 들어와도 「원천이 바뀜」 이 뜨지 않았다(0.4.124
+       점검). 검사도 매번 「출처(_source)가 없는 행」 을 경고했다.
     """
     slug = str(one["relation"])
     type_slug = str(one["type_slug"])
@@ -1603,6 +1918,8 @@ def gather_edges(mapping: Mapping, one: dict[str, Any]) -> EdgeResult:
     props: dict[str, Any] = one.get("properties") or {}
     found: dict[tuple[str, str], dict[str, dict[str, tuple[Any, list[int]]]]] = {}
     order: list[tuple[str, str]] = []
+    # 세 끝 → 그 선을 낸 행 번호(나온 차례) — 줄의 출처가 된다.
+    numbers_of: dict[tuple[str, str], list[int]] = {}
     blank_ends = 0
     for number, row in mapping.table.rows:
         src = mapping.value(one["src"], number, row, at=(f"관계 {slug}", "src"))
@@ -1615,6 +1932,7 @@ def gather_edges(mapping: Mapping, one: dict[str, Any]) -> EdgeResult:
         if values is None:
             values = found[ends] = {}
             order.append(ends)
+        numbers_of.setdefault(ends, []).append(number)
         specs = dict(props)
         if note_spec is not None:
             specs["evidence_note"] = note_spec
@@ -1646,7 +1964,7 @@ def gather_edges(mapping: Mapping, one: dict[str, Any]) -> EdgeResult:
                             for value, numbers in seen.values()
                         ],
                         "_source": {
-                            "file": mapping.table.name,
+                            **source_of(mapping.table),
                             "rows": sorted(
                                 number for _, numbers in seen.values() for number in numbers
                             )[:20],
@@ -1663,6 +1981,7 @@ def gather_edges(mapping: Mapping, one: dict[str, Any]) -> EdgeResult:
                 properties[name] = value
         if properties:
             out["properties"] = properties
+        out["_source"] = rows_source(mapping.table, numbers_of[ends])
         rows.append(out)
     assert at
     return EdgeResult(
@@ -1769,11 +2088,8 @@ def convert(
 
     mapping = Mapping(spec, table, keys=keys)
     _ask_platform(mapping, server, token)
-    decisions = base / sp_work.DECISIONS if base is not None else None
     unused = unused_columns(
-        table,
-        spec,
-        decisions.read_text(encoding="utf-8") if decisions and decisions.exists() else "",
+        table, spec, sp_work.decided_columns(base) if base is not None else None
     )
     ontology: dict[str, Any] | None = None
     if spec.get("ontology"):
@@ -1841,7 +2157,7 @@ def convert(
                 "question": "코어에 없는(또는 여럿과 맞는) 식별자입니다 — "
                 "어느 것을 가리키나요? 맞는 것이 없으면 비워 넣습니다",
                 "options": [],
-                "_source": {"file": table.name, "rows": numbers[:20]},
+                "_source": {**source_of(table), "rows": numbers[:20]},
             }
         )
     pipeline._write(run / pipeline.UNRESOLVED, unresolved)
@@ -1994,7 +2310,9 @@ def brief(report: str) -> str:
 # --------------------------------------------------------------------------
 
 #: 조사가 값을 세어 정한 종류 — 정의가 다르면 알린다. 글 · 긴 글 · 고를 값은 사람이 정한다.
-COUNTED_KINDS = frozenset({"number", "date", "bool", "url", "object_ref"})
+#: 날짜와 시각(측정일시)을 글 · 날짜로 적으면 기간 조건 · 축에 못 쓰거나 시각이 붙은 행이
+#: 막힌다.
+COUNTED_KINDS = frozenset({"number", "date", "datetime", "bool", "url", "object_ref"})
 KIND_WORDS = {
     "text": "글",
     "text_long": "긴 글",
@@ -2110,9 +2428,16 @@ def _report(
         "",
     ]
     # 표 모양 가운데 옮긴 결과를 흔드는 것 — 소계 행은 객체가 되고, 둘째 머리글 줄은 값이 된다.
+    # 수식 오류 칸은 빈칸으로 옮겼다(그 칸 · 행을 사람이 봐야 한다).
     shape = {
         key: table.layout[key]
-        for key in ("two_line_header", "merged_body", "hidden_rows", "totals")
+        for key in (
+            "two_line_header",
+            "merged_body",
+            "hidden_rows",
+            "totals",
+            "formula_errors",
+        )
         if key in table.layout
     }
     if shape:
@@ -2176,7 +2501,8 @@ def _report(
             f"대응에 안 쓴 열 {len(unused)}개"
             + (
                 f" — 결정기록에 없는 {len(open_)}개는 버릴지 · 대응에 넣을지 사람에게 묻고 "
-                "decision_record 에 남긴다:"
+                "decision_record(topic=「버린 열」, columns=[열 이름 그대로], "
+                f'source="{table.name}") 에 남긴다:'
                 if open_
                 else " — 모두 결정기록에 있습니다:"
             )

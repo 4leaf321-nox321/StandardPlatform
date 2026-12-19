@@ -71,6 +71,11 @@ export interface DocumentNames {
   enabled: boolean
   can_scan: boolean
   rows: NameLink[]
+  /**
+   * 목록에 대한 안내 — 보이는 확인 전이 한 문서의 상한(가리킨 객체의 소유 부서 · 타입마다 처음
+   * 나온 차례로 500개)에 닿았으면 그 말.
+   */
+  notes: string[]
 }
 
 /** 이 객체를 언급한 문서 하나 — 본문의 링크(`link`)거나 사람이 연결한 이름(`name`). */
@@ -90,7 +95,13 @@ export interface Mention {
 }
 
 export interface ObjectMentions {
+  /** 링크와 연결한 이름 — 최근에 고친 문서부터 한 쪽(`offset` · `limit`). */
   mentions: Mention[]
+  /** 언급한 문서의 전체 수 — 한 쪽보다 많으면 쪽을 넘긴다. */
+  mentions_total: number
+  offset: number
+  limit: number
+  /** 확인 전 — 최근에 고친 문서부터 50건까지(전체 수는 `unconfirmed_total`). */
   unconfirmed: Mention[]
   unconfirmed_total: number
   notes: string[]
@@ -118,6 +129,14 @@ export interface ScanJob {
   error: string | null
 }
 
+/**
+ * 「지금 찾기」 의 답 — 지금의 찾은 이름과 그 문서를 찾는 작업. 찾기는 요청 안에서 하지 않는다 —
+ * 작업이 끝나면 다시 읽는다. 아직 쓴 적 없는 문서면 작업이 없다.
+ */
+export interface DocumentScan extends DocumentNames {
+  job: ScanJob | null
+}
+
 export interface TargetsState {
   types: TargetState[]
   documents: number
@@ -137,12 +156,14 @@ function documentPath(objectId: string, key: string): string {
 }
 
 export const mentionApi = {
-  ofObject: (objectId: string) => api.get<ObjectMentions>(`/mentions/objects/${objectId}`),
+  /** 이 객체를 언급한 문서 — `offset` 부터 한 쪽(서버가 정한 수). */
+  ofObject: (objectId: string, offset = 0) =>
+    api.get<ObjectMentions>(`/mentions/objects/${objectId}${offset ? `?offset=${offset}` : ''}`),
   ofDocument: (objectId: string, key: string) =>
     api.get<DocumentNames>(documentPath(objectId, key)),
-  /** 이 문서를 지금 찾는다 — 그 문서를 수정할 수 있는 사람. */
+  /** 이 문서를 지금 찾는 작업을 넣는다 — 그 문서를 수정할 수 있는 사람. */
   scan: (objectId: string, key: string) =>
-    api.post<DocumentNames>(`${documentPath(objectId, key)}/scan`),
+    api.post<DocumentScan>(`${documentPath(objectId, key)}/scan`),
   /** 연결 · 아님 · 되돌리기(open) — 하나라도 안 되면 아무것도 저장하지 않는다. */
   decide: (decisions: { id: string; status: NameStatus }[]) =>
     api.post<{ changed: number }>('/mentions/decide', { decisions }),

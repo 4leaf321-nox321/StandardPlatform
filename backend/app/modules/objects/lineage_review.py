@@ -15,12 +15,16 @@
   고른 항목에 「추천대로」 를 거는 것이 일괄 확인이다.
 - 「무시」 는 결정 기록에만 기억한다 — 지문은 낡은 선과 그 원천의 지금 값이라, 원천이 또 바뀌면
   다시 뜬다(`reviewkit.ignored`).
+- 결정 기록의 물음 · 말: 보는 사람이 파생물을 지금 못 보면 그 이름을 「(볼 수 없는 객체)」 로
+  (`shown_decisions`, ADR 0112).
 """
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections import defaultdict
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
@@ -28,7 +32,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
-from app.modules.objects import display, lineage, reviewkit
+from app.modules.objects import display, lineage, reviewkit, system
 from app.modules.objects.models import ObjectInstance
 from app.modules.ontology.models import ObjectType, RelationType
 from app.modules.review import registry
@@ -40,6 +44,7 @@ from app.modules.review.registry import (
     Collected,
     Filters,
     Item,
+    Shown,
 )
 from app.shared.errors import AppError, Conflict, code
 from app.shared.permissions import is_any_manager, visible_owner_clause
@@ -64,6 +69,11 @@ CHOICES = (
 
 def _manager(db: Session, user: User) -> bool:
     return is_any_manager(db, user)
+
+
+def _question(label: str) -> str:
+    """항목의 물음 — 결정 기록이 이름을 가릴 때(`shown_decisions`)도 이 모양으로 짓는다."""
+    return f"「{label}」 의 원천이 바뀌었습니다 — 영향을 확인할까요?"
 
 
 def _signature(links: list[lineage.Link]) -> str:
@@ -121,10 +131,7 @@ def collect(db: Session, user: User, flt: Filters) -> Collected:
             Item(
                 kind=KIND,
                 id=str(derived.id),
-                question=(
-                    f"「{shown.get(derived.id, derived.label)}」 의 원천이 바뀌었습니다 — "
-                    "영향을 확인할까요?"
-                ),
+                question=_question(shown.get(derived.id, derived.label)),
                 evidence=[
                     f"{object_type.label} — 원천 {len(mine)}개가 고정 뒤에 바뀜",
                     *(lineage.reason(one, labels.get(one.source_id)) for one in mine),
@@ -297,6 +304,34 @@ def undo(db: Session, user: User, data: dict[str, Any], apply: bool) -> tuple[bo
     return True, message
 
 
+#: 처리 결과의 말 중 파생물의 이름이 드는 것 — 다시 고정이 그 사이 해제된 선을 만나 거절한 말
+#: (`lineage.repin` 의 OBJECTS-135: 「{파생물}의 원천 계보 선이 아닙니다: …」).
+_STRANGER_NAMED = re.compile(r"^.*?(?=의 원천 계보 선이 아닙니다: )", re.S)
+
+
+def shown_decisions(
+    db: Session, viewer: User, decisions: Sequence[Any]
+) -> dict[uuid.UUID, Shown]:
+    """결정 기록을 보는 사람의 눈으로(ADR 0112, `Provider.shown_decisions`) — 물음에 파생물
+    (항목 id)의 이름이 든다. 결정은 그 파생물의 부서에 적혀 그 부서 관리자가 계속 보는데,
+    파생물이 그 뒤에 다른 부서로 옮겨 갔거나 규칙에 가려졌으면 이름을 「(볼 수 없는 객체)」
+    로 — 그 이름이 든 거절 까닭의 말(`_STRANGER_NAMED`)도 같다. 고른 값 이름은 「영향 없음
+    확인」 · 「다시 만들었음」 · 「무시」 라 그대로."""
+    derived = {
+        one.id: uuid.UUID(one.item_id) if _is_uuid(one.item_id) else None for one in decisions
+    }
+    gone = reviewkit.unseen(db, viewer, {one for one in derived.values() if one is not None})
+    return {
+        one.id: Shown(
+            question=_question(system.HIDDEN_LABEL),
+            choice_label=one.choice_label,
+            message=_STRANGER_NAMED.sub(lambda _: system.HIDDEN_LABEL, one.message, count=1),
+        )
+        for one in decisions
+        if derived[one.id] is None or derived[one.id] in gone
+    }
+
+
 STALE_LINEAGE = registry.Provider(
     kind=KIND,
     label="낡은 파생물",
@@ -308,6 +343,7 @@ STALE_LINEAGE = registry.Provider(
     check=check,
     apply=apply,
     undo=undo,
+    shown_decisions=shown_decisions,
     order=50,
 )
 

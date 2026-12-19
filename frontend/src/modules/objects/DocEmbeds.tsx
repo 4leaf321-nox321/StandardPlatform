@@ -8,19 +8,27 @@
  * 있다. 지난 판에서 열어도 지금 값이라고 밝힌다. 못 읽으면(지운 뷰 · 내 것이 아닌 저장한 분석)
  * 캡션과 까닭을 적고 문서는 선다. 남긴 결과(그때의 답)를 문서에 싣지 않는다 — 문서의 판이 그
  * 일을 한다.
+ *
+ * **본문은 남이 적은 글이다**(2026-12-19 점검 C5) — slug 가 서버의 꼴이 아니거나 id 가 UUID 가 아니면
+ * 부르지 않고 「읽을 수 없습니다」 를 적는다(`%2F` · `%3F` 를 푼 slug 로 같은 출처의 아무 GET 이나
+ * 부르게 할 수 있었다). 받은 답은 모양을 보고 그리며, 그래도 그리다 멈추면 이 줄 자리만 까닭을 적는다.
  */
 
 import { Suspense, lazy, useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import { metricsApi } from '@/modules/metrics/api'
+import type { SavedAnalysis } from '@/modules/metrics/api'
 import { viewApi } from '@/modules/objects/api'
 import type { SavedView } from '@/modules/objects/api'
 import { HomeWidget } from '@/modules/objects/HomeWidget'
 import { ontologyApi } from '@/modules/ontology/api'
+import type { ObjectType } from '@/modules/ontology/api'
+import { ErrorBoundary } from '@/shared/components/ErrorBoundary'
 import { Input } from '@/shared/components/ui/input'
 import { useResource } from '@/shared/hooks/useResource'
 import { copyText } from '@/shared/lib/clipboard'
+import { SLUG_RE, UUID_RE } from '@/shared/lib/ids'
 
 const SavedAnalysisBody = lazy(() => import('@/modules/metrics/analysis/SavedAnalysisBody'))
 
@@ -43,19 +51,37 @@ export interface EmbedSource {
   id: string
 }
 
-/** 그림 주소가 뷰 · 저장한 분석 줄이면 그 둘 — 아니면 null. */
+/**
+ * 그림 주소가 뷰 · 저장한 분석 줄이면 그 둘 — 아니면 null. **slug · id 가 꼴에 맞는지는 그림
+ * (`EmbedFigure`)이 부르기 전에 본다** — 꼴이 틀린 줄(조각 수가 다르다 · 못 푸는 `%`)도 뷰 · 분석
+ * 줄이라 캡션만 남기지 않고 「읽을 수 없습니다」 로 선다(그때 owner · id 는 빈 글자).
+ */
 export function embedSource(src: string): EmbedSource | null {
-  const found = /^(view|analysis):([^/?\s]+)\/([^/?\s]+)$/.exec(src.trim())
-  if (!found) return null
+  const text = src.trim()
+  const kind = /^(view|analysis):/.exec(text)?.[1] as EmbedSource['kind'] | undefined
+  if (!kind) return null
+  const found = /^[a-z]+:([^/?\s]+)\/([^/?\s]+)$/.exec(text)
   try {
-    return {
-      kind: found[1] as EmbedSource['kind'],
-      owner: decodeURIComponent(found[2]),
-      id: decodeURIComponent(found[3]),
-    }
+    return found
+      ? {
+          kind,
+          owner: decodeURIComponent(found[1]),
+          // 서버의 id 는 소문자다 — 대문자로 적은 줄도 같은 뷰를 찾게.
+          id: decodeURIComponent(found[2]).toLowerCase(),
+        }
+      : { kind, owner: '', id: '' }
   } catch {
-    return null
+    return { kind, owner: '', id: '' }
   }
+}
+
+/** 부르기 전에 — 타입 · 지표 slug 와 UUID 가 아니면 그 까닭. 경로에 그대로 붙으면 다른 API 를
+ *  부른다. */
+function embedProblem(source: EmbedSource): string | null {
+  if (SLUG_RE.test(source.owner) && UUID_RE.test(source.id)) return null
+  return source.kind === 'view'
+    ? '표시는 view:<타입 slug>/<뷰 id> 형식이어야 합니다.'
+    : '표시는 analysis:<지표 slug>/<저장한 분석 id> 형식이어야 합니다.'
 }
 
 /** 문서 본문에 붙일 줄 — 캡션의 `[` · `]` 는 뺀다(마크다운 그림 꼴을 깬다). */
@@ -73,40 +99,98 @@ export function EmbedFigure({
   alt?: string
   past?: boolean
 }) {
+  const problem = embedProblem(source)
+  const testId = `${source.kind}-figure`
   return (
-    <span className="my-3 block" data-testid={`${source.kind}-figure`}>
-      {source.kind === 'view' ? (
-        <ViewFigure source={source} alt={alt} />
-      ) : (
-        <AnalysisFigure source={source} alt={alt} />
-      )}
-      <span className="text-muted-foreground mt-1 block text-xs">
-        보는 사람의 부서 범위로 센 지금 값
-      </span>
-      {past && (
-        <span className="mt-1 block text-xs text-amber-700 dark:text-amber-400">
-          지난 판을 보는 중이지만 이 {WORDS[source.kind].topic} 지금 값입니다 — 이 판을 쓴 때의 값이
-          아닙니다.
+    // 이 줄 하나가 그리다 멈춰도 문서 · 화면은 선다 — 그 자리에 까닭만 남긴다.
+    <ErrorBoundary
+      resetKey={`${source.kind}:${source.owner}/${source.id}`}
+      fallback={(error) => (
+        <span className="my-3 block" data-testid={testId}>
+          <Unreadable kind={source.kind} alt={alt} why={error.message || String(error)} failed />
         </span>
       )}
-    </span>
+    >
+      <span className="my-3 block" data-testid={testId}>
+        {problem ? (
+          <Unreadable kind={source.kind} alt={alt} why={problem} />
+        ) : source.kind === 'view' ? (
+          <ViewFigure source={source} alt={alt} />
+        ) : (
+          <AnalysisFigure source={source} alt={alt} />
+        )}
+        {!problem && (
+          <span className="text-muted-foreground mt-1 block text-xs">
+            보는 사람의 부서 범위로 센 지금 값
+          </span>
+        )}
+        {!problem && past && (
+          <span className="mt-1 block text-xs text-amber-700 dark:text-amber-400">
+            지난 판을 보는 중이지만 이 {WORDS[source.kind].topic} 지금 값입니다 — 이 판을 쓴 때의
+            값이 아닙니다.
+          </span>
+        )}
+      </span>
+    </ErrorBoundary>
   )
 }
 
-function Unreadable({ kind, alt, why }: { kind: EmbedSource['kind']; alt?: string; why: string }) {
+function Unreadable({
+  kind,
+  alt,
+  why,
+  failed = false,
+}: {
+  kind: EmbedSource['kind']
+  alt?: string
+  why: string
+  /** 읽은 것을 그리다 멈췄다 — 「표시하지 못했습니다」. */
+  failed?: boolean
+}) {
   // 캡션이 있으면 지표 그림과 같은 꼴(「…」 를), 없으면 이름에 맞는 조사.
   const what = alt ? `${WORDS[kind].name} 「${alt}」 를` : WORDS[kind].object
   return (
     <span className="text-muted-foreground block rounded-md border border-dashed p-3 text-xs">
-      {what} 읽을 수 없습니다 — {why}
+      {what} {failed ? '표시하지 못했습니다' : '읽을 수 없습니다'} — {why}
     </span>
   )
 }
 
+/** 목록의 답인가 — 줄마다 객체여야 `find` 가 멈추지 않는다. 아니면 그 까닭으로 던진다. */
+function listOf<T>(what: string) {
+  return (value: unknown): T[] => {
+    if (!Array.isArray(value) || !value.every((one) => one !== null && typeof one === 'object')) {
+      throw new Error(`${what}이 아닌 답을 받았습니다.`)
+    }
+    return value as T[]
+  }
+}
+
+/** 저장한 분석의 답인가 — 그리는 데 쓰는 칸이 그 모양이어야 한다. */
+function savedOf(value: unknown): SavedAnalysis {
+  const found = value as Partial<Record<keyof SavedAnalysis, unknown>> | null
+  if (
+    typeof found?.name !== 'string' ||
+    typeof found.link !== 'string' ||
+    typeof found.recipe !== 'string' ||
+    typeof found.recipe_label !== 'string' ||
+    found.params === null ||
+    typeof found.params !== 'object' ||
+    (found.problem !== null && found.problem !== undefined && typeof found.problem !== 'string')
+  ) {
+    throw new Error('저장한 분석이 아닌 답을 받았습니다.')
+  }
+  return value as SavedAnalysis
+}
+
 function ViewFigure({ source, alt }: { source: EmbedSource; alt?: string }) {
-  const views = useResource(() => viewApi.list(source.owner), [source.owner])
-  const types = useResource(() => ontologyApi.types(), [])
-  if (views.error) return <Unreadable kind="view" alt={alt} why={views.error.message} />
+  const views = useResource(
+    () => viewApi.list(source.owner).then(listOf<SavedView>('뷰 목록')),
+    [source.owner],
+  )
+  const types = useResource(() => ontologyApi.types().then(listOf<ObjectType>('타입 목록')), [])
+  const failed = views.error ?? types.error
+  if (failed) return <Unreadable kind="view" alt={alt} why={failed.message} />
   if (!views.data || !types.data) {
     return <span className="text-muted-foreground block h-24 text-xs">불러오는 중…</span>
   }
@@ -137,7 +221,7 @@ function ViewFigure({ source, alt }: { source: EmbedSource; alt?: string }) {
 
 function AnalysisFigure({ source, alt }: { source: EmbedSource; alt?: string }) {
   const saved = useResource(
-    () => metricsApi.savedAnalysis(source.owner, source.id),
+    () => metricsApi.savedAnalysis(source.owner, source.id).then(savedOf),
     [source.owner, source.id],
   )
   if (saved.error) return <Unreadable kind="analysis" alt={alt} why={saved.error.message} />

@@ -80,10 +80,12 @@ from app.modules.objects import (
     system,
     typecounts,
 )
-from app.modules.objects.models import ObjectAlias, ObjectInstance
+from app.modules.objects.models import ObjectInstance
 from app.modules.objects.schemas import LogCountOut
+from app.modules.objects.services import bigram_plan, containing_ids, word_patterns
 from app.modules.ontology import interfaces
 from app.modules.ontology.models import NavGroup, ObjectType, RelationType
+from app.modules.search.services import MIN_QUERY
 from app.modules.workspaces.models import Workspace
 from app.shared import querycap, readguard, system_sources
 from app.shared.auth import current_user, require_system_admin
@@ -91,6 +93,7 @@ from app.shared.batches import chunks
 from app.shared.errors import AppError, NotFound, code
 from app.shared.permissions import sees_everything, visible_owner_clause
 from app.shared.system_sources import SystemRef
+from app.shared.text import like_escape
 
 router = APIRouter(prefix="/graph", tags=["graph"])
 
@@ -405,7 +408,9 @@ def overview(user: User = Depends(current_user), db: Session = Depends(get_db)) 
 
 @router.get("/search", response_model=list[SearchHitOut])
 def search(
-    q: str = Query(min_length=1, description="이름·식별자의 일부"),
+    q: str = Query(
+        min_length=1, description=f"이름·식별자·별칭의 일부 — {MIN_QUERY}글자부터 찾는다"
+    ),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> list[SearchHitOut]:
@@ -413,21 +418,26 @@ def search(
 
     목록 API 는 타입마다 따로다 — 그래프에서 「어디서 시작하지」 를 물을 때는 타입을
     먼저 고르게 하면 안 된다. 무엇이 어느 타입인지 모르는 사람이 찾는 자리다.
+
+    **통합 검색과 같은 길로 찾는다** — `MIN_QUERY`(두 글자) 미만은 빈 결과(한 글자는 거의
+    모든 행이 걸려 찾기가 아니다), 이름 · 식별자 · 별칭을 따로 묻고 합쳐(`containing_ids`)
+    trigram · 두 글자 조각 색인을 타고, 띄어 쓴 낱말은 한 칸에 모두 든 것(ADR 0057),
+    `%` · `_` 는 글자 그대로, 질의 시간 상한(`querycap`)을 건다. 셋을 한 OR 로 묶어 묻던
+    때는 색인을 못 타 드문 말 하나에 객체 표를 통째로 훑었고, 화면은 글자를 칠 때마다
+    물었다(2026-12-19 점검).
     """
-    needle = f"%{q.strip()}%"
+    term = q.strip()
+    if len(term) < MIN_QUERY:
+        return []
+    querycap.cap(db)
     types = {row.id: row for row in db.scalars(select(ObjectType))}
+    matched = containing_ids(word_patterns(term), escape="\\", bigrams=bigram_plan(db, term))
     rows = db.scalars(
         select(ObjectInstance)
         .where(
             ObjectInstance.deleted_at.is_(None),
             visible_owner_clause(user, ObjectInstance.owner_workspace_id),
-            or_(
-                ObjectInstance.label.ilike(needle),
-                ObjectInstance.key.ilike(needle),
-                ObjectInstance.id.in_(
-                    select(ObjectAlias.object_id).where(ObjectAlias.value.ilike(needle))
-                ),
-            ),
+            ObjectInstance.id.in_(matched),
         )
         .order_by(ObjectInstance.label)
         .limit(SEARCH_LIMIT)
@@ -449,9 +459,7 @@ def search(
     for object_type in _system_types(types).values():
         if not object_type.is_active:
             continue
-        refs, _total = system.source_of(object_type).search(
-            db, user, q.strip(), SEARCH_LIMIT, 0
-        )
+        refs, _total = system.source_of(object_type).search(db, user, term, SEARCH_LIMIT, 0)
         out.extend(
             SearchHitOut(
                 id=ref.id,
@@ -1129,9 +1137,14 @@ def _subgraph(
         visible_owner_clause(user, ObjectInstance.owner_workspace_id),
     ]
     if q and q.strip():
-        needle = f"%{q.strip()}%"
+        # `%` · `_` 는 글자 그대로 — 「A_1」 이 「A 와 1 사이 아무 글자」 로 읽히면
+        # 「Ax1」 까지 걸린다(시작점 찾기와 같은 점검, 2026-12-19).
+        needle = f"%{like_escape(q.strip())}%"
         conditions.append(
-            or_(ObjectInstance.label.ilike(needle), ObjectInstance.key.ilike(needle))
+            or_(
+                ObjectInstance.label.ilike(needle, escape="\\"),
+                ObjectInstance.key.ilike(needle, escape="\\"),
+            )
         )
     if not (q and q.strip()) and sees_everything(user):
         # 계수표(ADR 0038) — 「2,000만 개 중 300개」 의 총수를 세려고 기록 타입을 통째로 훑으면

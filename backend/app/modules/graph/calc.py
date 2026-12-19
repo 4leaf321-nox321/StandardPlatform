@@ -35,7 +35,7 @@ from app.modules.graph.models import (
 from app.modules.objects.models import ObjectInstance
 from app.modules.ontology.models import ObjectType
 from app.shared.errors import Forbidden, NotFound, code
-from app.shared.permissions import sees_everything, visible_owner_clause
+from app.shared.permissions import sees_everything, unseen_reason, visible_owner_clause
 
 log = logging.getLogger(__name__)
 
@@ -435,12 +435,14 @@ def schedule(db: Session, now: datetime | None = None) -> str | None:
 
 
 def require_visible(user: User) -> None:
-    """부서로 좁힌 설치에서는 모든 부서를 보는 사람에게만."""
+    """모든 부서의 모든 객체 · 칸을 보는 사람에게만 — 부서로 좁힌 설치의 남의 부서와 열람
+    제한(ADR 0112)에 걸리는 사람은 못 본다. 거절 문구는 까닭을 갈라 말한다(`unseen_reason` —
+    열람 제한을 부서 범위라고 하면 권한 없는 부서 관리자에게 요청이 간다)."""
     if not sees_everything(user):
         raise Forbidden(
             code("GRAPH", 40),
-            "그래프 계산 값은 모든 부서를 보는 사람에게만 보입니다 — 수가 남의 부서 객체를 "
-            "드러냅니다(조회가 부서로 좁혀진 설치).",
+            "그래프 계산 값은 모든 부서의 모든 객체 · 칸을 보는 사람에게만 보입니다 — 수가 "
+            f"볼 수 없는 것을 드러냅니다({unseen_reason(user)}).",
         )
 
 

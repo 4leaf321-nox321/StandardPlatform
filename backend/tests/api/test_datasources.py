@@ -561,6 +561,40 @@ def test_nextLink_로_넘기던_서버의_마지막_쪽이_꽉_차도_두_번_�
     assert len(plm.requests) == 2  # 쪽 둘 — 다시 묻지 않는다
 
 
+def test_다음_쪽_주소가_등록한_곳_밖이면_비밀을_보내지_않고_동기화가_멈춘다(
+    client: TestClient, admin: Signed
+) -> None:
+    """프록시 뒤의 ERP 가 다음 쪽 주소를 안쪽 주소로 주던 때는 둘째 쪽부터 소스의 토큰이 그
+    주소로 평문으로 나가고, 그 응답이 행으로 들어왔다(C4). 이제 등록한 주소와 scheme · 호스트 ·
+    포트가 같은 다음 쪽만 따라가고, 아니면 아무것도 넣지 않고 주소 오류로 멈춘다."""
+    seen: list[httpx.Request] = []
+
+    def erp(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if request.url.host != "plm.local":
+            return httpx.Response(200, json={"value": [dict(ROWS[2])]})
+        return httpx.Response(
+            200,
+            json={
+                "value": [dict(one) for one in ROWS[:2]],
+                "@odata.nextLink": "http://169.254.169.254/latest/meta-data/?x=1",
+            },
+        )
+
+    services.transport = httpx.MockTransport(erp)
+    try:
+        vendor = _vendor_type(client, admin)
+        source = _source(client, admin, vendor, auth_kind="bearer", auth_secret="TOPSECRET")
+        failed = _sync(client, admin, source["slug"], apply=True).json()
+    finally:
+        services.transport = None
+    assert failed["run"]["status"] == "failed", failed
+    assert failed["run"]["error_kind"] == "source"
+    assert "등록한 주소" in failed["errors"][0] and "169.254.169.254" in failed["errors"][0]
+    assert {one.url.host for one in seen} == {"plm.local"}
+    assert client.get(f"/api/objects/{vendor}", headers=admin.headers).json()["total"] == 0
+
+
 def test_타이머가_돌릴_차례(client: TestClient, admin: Signed, plm: FakeOData) -> None:
     from app.database import SessionLocal
 
@@ -767,6 +801,43 @@ def test_파일을_URL_로_받는다(client: TestClient, admin: Signed, plm: Fak
     )
     done = _sync(client, admin, source["slug"], apply=True).json()
     assert done["applied"] is True and done["counts"]["create"] == 3
+
+
+def test_파일_미리_보기는_앞_몇_행만_받는다(client: TestClient, admin: Signed) -> None:
+    """칸 대응을 맞추려고 누르는 「미리 보기」 가 웹 프로세스에서 파일 전체를 받아 풀지 않는다
+    (2026-12-19 점검 D7) — 예전에는 앞 5행을 보이려고 20만 줄을 다 받아 행으로 만들었다."""
+    given = 0
+
+    def body() -> Iterator[bytes]:
+        nonlocal given
+        yield b"VendorNo,Name,Short,CountryCd,Rating\n"
+        for number in range(200_000):
+            given += 1
+            yield f"V-{number:06d},공급사 {number},,KR,{number % 100}\n".encode()
+
+    vendor = _vendor_type(client, admin)
+    source = _source(
+        client,
+        admin,
+        vendor,
+        kind="file",
+        base_url="",
+        entity_set="http://plm.local/big.csv",
+    )
+    services.transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=body())
+    )
+    try:
+        preview = client.post(
+            f"/api/datasources/{source['slug']}/preview", headers=admin.headers
+        )
+    finally:
+        services.transport = None
+    assert preview.status_code == 200, preview.text
+    shown = preview.json()
+    assert [row["VendorNo"] for row in shown["rows"]] == [f"V-{n:06d}" for n in range(5)]
+    assert shown["mapped"][0]["row"]["country"] == "한국"
+    assert given < 10_000, given
 
 
 # --- 조용히 멎는 것 ------------------------------------------------------------

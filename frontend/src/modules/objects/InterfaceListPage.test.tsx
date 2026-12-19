@@ -5,6 +5,7 @@
  * - 타입 좁히기는 목록 요청의 `types` 로 나간다.
  * - 만들기 · 일괄 입력 · 내보내기가 없다 — 어느 타입에 넣을지 모르는 채로 받지 않는다.
  * - 구현 타입이 없으면 「객체가 없다」 가 아니라 「담을 타입이 없다」 고 말한다.
+ * - 열람 제한으로 가려진 구현 타입(ADR 0112)에는 표시를 단다 — 그 타입은 내 부서 것만 섞인다.
  * - 조건은 상위 인터페이스의 공통 속성까지 건다.
  */
 
@@ -145,6 +146,24 @@ describe('인터페이스 목록', () => {
     expect(screen.queryByRole('button', { name: /일괄 입력/ })).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /내보내기/ })).not.toBeInTheDocument()
     expect(screen.getByRole('button', { name: /통계/ })).toBeInTheDocument()
+  })
+
+  it('열람 제한으로 가려진 구현 타입에 표시를 달고, 비면 「아직 없다」 대신 그 까닭을 말한다', async () => {
+    // 가려진 구현 타입의 객체는 내 부서 것만 섞인다 — 표시 없이 두면 빈 목록이 「아직 없다」 로
+    // 읽힌다(타입 목록과 같은 까닭, 2026-12-19 점검).
+    objectApi.list.mockResolvedValue({
+      items: [],
+      total: 0,
+      limit: 50,
+      offset: 0,
+      restricted_types: ['meter'],
+    })
+    await open(EQUIP)
+    expect(await screen.findByText('볼 수 있는 객체가 없습니다')).toBeInTheDocument()
+    expect(screen.getAllByText('(열람 제한)')).toHaveLength(1)
+    expect(screen.getByText('(열람 제한)').previousElementSibling).toHaveTextContent('계측기')
+    expect(screen.getByText(/내 부서가 가진 객체만 표시합니다/)).toBeInTheDocument()
+    expect(screen.queryByText('아직 아무것도 없습니다')).not.toBeInTheDocument()
   })
 
   it('구현 타입이 없으면 담을 타입이 없다고 말하고 묻지 않는다', async () => {

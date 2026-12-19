@@ -89,7 +89,7 @@ def pareto_analysis(
     거르기는 `d.<기준>=<값>`."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(
         request,
         period_from=period_from,
@@ -140,7 +140,7 @@ def life_analysis(
     `d.<기준>=<값>`(분모에도 걸린다)."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(request, cohort_from=cohort_from, cohort_to=cohort_to)
     out = life.run(
         db,
@@ -185,7 +185,7 @@ def control_analysis(
     거르기는 `d.<기준>=<값>`."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(
         request,
         period_from=period_from,
@@ -231,7 +231,7 @@ def changes_analysis(
     곳을 찾는다. 거르기는 `d.<기준>=<값>`."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(
         request,
         period_from=period_from,
@@ -270,7 +270,7 @@ def changes_scan(
     (여럿을 보니 변화점 벌점에 2·ln K), 마지막 변화가 오름인 값부터."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(
         request,
         period_from=period_from,
@@ -308,7 +308,7 @@ def sprt_scan(
     새 모델 vs 전작 순차 검정(유의수준은 α/K), 「나쁨」 이 선 값부터."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(request)
     out = sprt.scan(
         db,
@@ -352,7 +352,7 @@ def groups_analysis(
     줄인 비율(감마-포아송 경험적 베이즈). 거르기는 `d.<기준>=<값>`."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(
         request,
         period_from=period_from,
@@ -394,7 +394,7 @@ def cutin_analysis(
     · 늘었다 · 차이 없음 · 아직 이르다」, 앞쪽 추세. 모델은 `d.<기준>=<값>` 으로 거른다."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(
         request,
         period_from=period_from,
@@ -445,7 +445,7 @@ def forecast_analysis(
     80 · 95% 구간, 보증 끝까지의 총량, 되짚어 보기. 모델은 `d.<기준>=<값>` 으로 거른다."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(request, cohort_from=cohort_from, cohort_to=cohort_to)
     out = forecast.run(
         db,
@@ -491,7 +491,7 @@ def coverage_analysis(
     거른다."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(
         request,
         period_from=period_from,
@@ -522,7 +522,7 @@ def coverage_ways(
 ) -> list[WayOut]:
     """두 기준의 축 타입 사이의 한 걸음 길 후보 — 화면의 길 고르개."""
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     found = ways.ways(db, ways.axis_type(built, source), ways.axis_type(built, target))
     return [WayOut(address=one.address, label=one.label) for one in found]
 
@@ -548,7 +548,7 @@ def recurrence_analysis(
     나온 것, 여러 세대에 걸쳐 되풀이된 서명."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(
         request,
         period_from=period_from,
@@ -588,7 +588,7 @@ def profile_analysis(
     값(향상도)."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(
         request,
         period_from=period_from,
@@ -626,7 +626,7 @@ def sprt_analysis(
     포아송 SPRT. 매 기간 봐도 된다. 다른 거르기는 `d.<기준>=<값>`(두 모델에 함께)."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(request)
     out = sprt.run(
         db,
@@ -671,7 +671,7 @@ def ratio_analysis(
     기준의 값마다 전부. 다른 거르기는 `d.<기준>=<값>`(두 모델에 함께)."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(request)
     out = ratio.run(
         db,
@@ -711,7 +711,7 @@ def logit_analysis(
     오즈비 · 구간 · LR 검정, AUC. 거르기는 `d.<기준>=<값>`."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(
         request,
         period_from=period_from,
@@ -756,7 +756,7 @@ def assoc_analysis(
     평균 연결 · 실루엣), 대응 분석 지도. 거르기는 `d.<기준>=<값>`."""
     query.snapshot(db)
     metric = services.get(db, slug, user)
-    built = compute.built_of(db, metric)
+    built = compute.built_of(db, metric, viewer=user)
     ask = params.ask_from_request(
         request,
         period_from=period_from,

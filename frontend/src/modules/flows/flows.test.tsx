@@ -26,6 +26,7 @@ const flowApi = vi.hoisted(() => ({
   create: vi.fn(),
   update: vi.fn(),
   remove: vi.fn(),
+  deletePlan: vi.fn(),
   impact: vi.fn(),
   changes: vi.fn(),
   stays: vi.fn(),
@@ -136,6 +137,8 @@ describe('상태 흐름 추가 · 수정', () => {
     )
     // 같은 값끼리는 걸음이 아니다.
     expect(screen.queryByRole('checkbox', { name: '개발 → 개발' })).not.toBeInTheDocument()
+    // 관리자 사유로 넘는 자리는 수정뿐이다(만들기 창에는 사유 칸이 없다).
+    expect(screen.getByText(/만들기 · 일괄 수정은 사유로 넘지 않습니다/)).toBeInTheDocument()
     await userEvent.click(screen.getByRole('checkbox', { name: '개발 → 시험' }))
     await userEvent.click(screen.getByRole('checkbox', { name: '시험 → 양산' }))
     await userEvent.click(screen.getByRole('checkbox', { name: '개발' }))
@@ -169,7 +172,15 @@ describe('상태 흐름 추가 · 수정', () => {
 
   it('막기로 바꾸기 전에 경고만으로 둔 뒤의 흐름 밖 변경을 보이고, 행동이 붙은 걸음은 그대로 둔다', async () => {
     const { FlowEditDialog } = await import('@/modules/flows/FlowEditDialog')
-    flowApi.impact.mockResolvedValue(impact({ total: 40, off: 5, blocked: 4 }))
+    flowApi.impact.mockResolvedValue(
+      impact({
+        total: 40,
+        off: 5,
+        blocked: 4,
+        complete: false,
+        note: '최근 40건의 변경까지만 보았습니다.',
+      }),
+    )
     flowApi.update.mockResolvedValue(flow({ mode: 'block' }))
     const onSaved = vi.fn()
     render(
@@ -197,6 +208,8 @@ describe('상태 흐름 추가 · 수정', () => {
 
     await userEvent.click(screen.getByRole('radio', { name: '막기' }))
     expect(await screen.findByText(/부터 변경 40건 중 흐름 밖 5건/)).toBeInTheDocument()
+    // 상한까지만 센 수는 그렇다고 말한다 — 온전한 수처럼 보이지 않게.
+    expect(screen.getByText('최근 40건의 변경까지만 보았습니다.')).toBeInTheDocument()
     expect(flowApi.impact).toHaveBeenCalledWith('f1')
 
     await userEvent.click(screen.getByRole('checkbox', { name: '양산 → 개발' }))
@@ -236,7 +249,7 @@ describe('상태 흐름 추가 · 수정', () => {
     const pick = await screen.findByRole('combobox', { name: '시험 → 양산 행동' })
     expect(actionApi.list).toHaveBeenCalledWith('part')
     expect(
-      within(pick).getByRole('option', { name: '행동 「단종 처리」 로만(비활성화)' }),
+      within(pick).getByRole('option', { name: '행동 「단종 처리」 로만(비활성)' }),
     ).toBeTruthy()
     await userEvent.selectOptions(pick, 'approve')
     expect(screen.getByText('행동으로만')).toBeInTheDocument()
@@ -252,8 +265,9 @@ describe('상태 흐름 추가 · 수정', () => {
     })
   })
 
-  it('삭제는 한 번 더 묻는다', async () => {
+  it('삭제는 한 번 더 묻고, 함께 삭제되는 기록의 수를 말한다', async () => {
     const { FlowEditDialog } = await import('@/modules/flows/FlowEditDialog')
+    flowApi.deletePlan.mockResolvedValue({ changes: 320, off: 12 })
     flowApi.remove.mockResolvedValue(undefined)
     const onSaved = vi.fn()
     render(
@@ -268,12 +282,66 @@ describe('상태 흐름 추가 · 수정', () => {
         />
       </MemoryRouter>,
     )
+    // 묻기 전에는 세지 않는다.
+    expect(flowApi.deletePlan).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: '삭제…' }))
-    expect(screen.getByText(/객체의 값은 그대로입니다/)).toBeInTheDocument()
+    // ADR 0121 §3 「삭제 확인에 그 수」 — 전에는 수 없이 「그 변경 기록을 삭제합니다」 뿐이었다.
+    expect(
+      await screen.findByText(
+        '이 흐름과 그 변경 기록 320건(흐름 밖 변경 12건 · 머문 날의 근거)을 삭제합니다. 객체의 값은 그대로입니다.',
+      ),
+    ).toBeInTheDocument()
+    expect(flowApi.deletePlan).toHaveBeenCalledWith('f1')
     expect(flowApi.remove).not.toHaveBeenCalled()
     await userEvent.click(screen.getByRole('button', { name: '삭제' }))
     await waitFor(() => expect(flowApi.remove).toHaveBeenCalledWith('f1'))
     expect(onSaved).toHaveBeenCalled()
+  })
+
+  it('기록 수를 세는 동안은 삭제하지 않고, 못 세면 무엇이 삭제되는지만 말한다', async () => {
+    const { FlowEditDialog, deleteMessage } = await import('@/modules/flows/FlowEditDialog')
+    let answer: (plan: { changes: number; off: number }) => void = () => {}
+    flowApi.deletePlan.mockReturnValue(
+      new Promise((resolve) => {
+        answer = resolve
+      }),
+    )
+    const { unmount } = render(
+      <MemoryRouter>
+        <FlowEditDialog
+          typeSlug="part"
+          typeLabel="부품"
+          candidates={[stageDef()]}
+          flow={flow()}
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      </MemoryRouter>,
+    )
+    await userEvent.click(screen.getByRole('button', { name: '삭제…' }))
+    expect(screen.getByRole('button', { name: '삭제' })).toBeDisabled()
+    answer({ changes: 0, off: 0 })
+    expect(await screen.findByText(/쌓인 변경 기록은 없습니다/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '삭제' })).toBeEnabled()
+    unmount()
+
+    flowApi.deletePlan.mockRejectedValue(new Error('기록 수를 세지 못했습니다'))
+    render(
+      <MemoryRouter>
+        <FlowEditDialog
+          typeSlug="part"
+          typeLabel="부품"
+          candidates={[stageDef()]}
+          flow={flow()}
+          onClose={() => {}}
+          onSaved={() => {}}
+        />
+      </MemoryRouter>,
+    )
+    await userEvent.click(screen.getByRole('button', { name: '삭제…' }))
+    expect(await screen.findByText('기록 수를 세지 못했습니다')).toBeInTheDocument()
+    expect(screen.getByText(deleteMessage(null))).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '삭제' })).toBeEnabled()
   })
 })
 
@@ -372,6 +440,8 @@ describe('데이터 품질의 상태 흐름 구역', () => {
     expect(await screen.findByRole('link', { name: '볼트' })).toHaveAttribute('href', '/o/part/o1')
     expect(screen.getByText('관리자 사유: 고객 반품 — 재시험')).toBeInTheDocument()
     expect(screen.getByText('12.5일')).toBeInTheDocument()
+    // 서버가 센 수를 1분 동안 기억한다 — 그렇다고 말한다.
+    expect(screen.getByText(/최대 1분 전에 센 수입니다/)).toBeInTheDocument()
     // 다음 값으로 간 적이 없으면 머문 날을 말하지 않는다.
     expect(screen.getByRole('row', { name: /양산/ })).toHaveTextContent('—')
     expect(flowApi.changes).toHaveBeenCalledWith('f1')

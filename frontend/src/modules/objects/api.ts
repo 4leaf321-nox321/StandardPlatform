@@ -100,6 +100,12 @@ export interface ObjectPage extends Page<ObjectRow> {
   linked_columns?: LinkedColumn[]
   /** `{객체 id: {주소: 칸}}` — 이어진 칸의 값. 이어진 것이 없는 칸은 없다. */
   linked?: Record<string, Record<string, LinkedCell>>
+  /**
+   * 열람 제한의 타입 규칙(ADR 0112)으로 나에게 가려진 타입의 slug — 이 목록의 타입(인터페이스면 구현
+   * 타입 전부) 가운데. 가려진 타입에서 보이는 것은 내 부서가 가진 객체뿐이고 추가할 수 없다
+   * (OBJECTS-0171) — 빈 목록이면 「없다」 가 아니라 「볼 수 없다」. 시험 자료에는 없을 수 있다.
+   */
+  restricted_types?: string[]
 }
 
 /** 이어진 칸 하나의 머리(ADR 0043). */
@@ -426,6 +432,18 @@ export interface MergeResult {
   /** 붙이면 상한을 넘어 진 쪽에 남긴 문서 수. */
   documents_kept?: number
   watches_moved?: number
+  /**
+   * 채우지 않은 칸 — 부서를 넘는 병합에서 진 쪽의 유일 값이 이긴 쪽 부서의 다른 객체와 같아 이긴
+   * 쪽 빈 칸에 채우지 않은 것. 값은 오지 않는다(진 쪽에 남는다).
+   */
+  unfilled?: MergeUnfilled[]
+}
+
+/** 병합이 채우지 않은 칸 하나. */
+export interface MergeUnfilled {
+  key: string
+  label: string
+  reason: string
 }
 
 /** 지운 방법 — 지움 기록의 까닭에서(ADR 0106). */
@@ -447,6 +465,11 @@ export interface DeletedObject {
   can_undelete: boolean
   /** 되살릴 수 없으면 그 까닭. */
   blocked: string | null
+  /**
+   * 되살리면 맞추거나 알릴 것(되살릴 수 있을 때만) — 병합된 객체를 가리키던 칸은 남은 객체로
+   * 바꿔 적고, 지금 정의에 맞지 않는 칸은 칸마다 말한다. 되살리기 전에 보인다.
+   */
+  notes?: string[]
 }
 
 export interface DeletedPage {
@@ -523,6 +546,21 @@ export interface HistoryEntry {
   } | null
   /** 그 줄의 근거(ADR 0110) — 정제 키트가 행마다 실어 온 원천의 자리. */
   evidence?: Evidence | null
+}
+
+/** 이력의 갈래 — 전부 · 값 기록(이 객체의 기록) · 관계 기록(이 객체가 한쪽 끝인 관계 · 제안). */
+export type HistoryKind = 'all' | 'object' | 'relation'
+
+/** 이력의 한 쪽 — 최근 것이 앞(`GET .../history/page`). */
+export interface HistoryPage {
+  items: HistoryEntry[]
+  /** 이 갈래의 전체 기록 수 — 쪽과 상관없이. */
+  total: number
+  /** 갈래마다 기록 수 — `object`(값 기록) · `relation`(관계 기록). */
+  counts: Record<string, number>
+  limit: number
+  /** 더 오래된 기록이 있으면 다음 쪽의 `before` — 없으면 이력의 끝. */
+  next_before: string | null
 }
 
 /** 원천의 자리 하나(ADR 0110) — 엑셀이면 시트 · 행, 문서면 쪽 · 슬라이드와 원문 인용. */
@@ -1017,6 +1055,13 @@ export interface AiUsage {
   review: AiUsageReview[]
   window: string
   notes: string[]
+  /** 달마다 만든 수 · 수정 비율을 감사 기록에서 센 때 — 서버가 한 시간 기억한다. */
+  counted_at: string
+  /**
+   * 읽기 상한에 걸려 세지 못한 부분 — `made`(달마다 만든 수) · `corrected`(수정 비율 · 확신도).
+   * 그 부분의 빈 목록은 「없다」 가 아니다.
+   */
+  uncounted: string[]
 }
 
 export const qualityApi = {
@@ -1227,7 +1272,10 @@ export const aliasCandidateApi = {
 }
 
 export const viewApi = {
-  list: (typeSlug: string) => api.get<SavedView[]>(`/objects/${typeSlug}/views`),
+  /** 문서 속 뷰 줄(ADR 0119)도 부른다 — 본문의 표시에서 푼 `/` · `?` 가 경로를 바꾸지 않게 slug 는
+   *  인코딩해 붙인다(2026-12-19 점검 C5). */
+  list: (typeSlug: string) =>
+    api.get<SavedView[]>(`/objects/${encodeURIComponent(typeSlug)}/views`),
   create: (
     typeSlug: string,
     body: {
@@ -1284,8 +1332,11 @@ export interface Bucket {
   count: number
   value: number | null
   parts: Part[]
-  /** 날짜 축이면 이 칸의 범위 — 막대를 누르면 `gte` · `lt` 두 조건이 된다(`eq` 는 0건). */
-  range?: { gte: string; lt: string } | null
+  /**
+   * 날짜 축이면 이 칸의 범위 — 막대를 누르면 `gte` · `lt` 두 조건이 된다(`eq` 는 0건). `lt` 가
+   * null 이면 끝이 열렸다 — 9999년의 마지막 기간(「종료 없음」 9999-12-31)은 `gte` 하나로 건다.
+   */
+  range?: { gte: string; lt?: string | null } | null
   /**
    * 계층 축(`…@<단계>`, ADR 0035)이면 누를 때 거는 조건 — 그 단계의 조상이면 「하위 전체」,
    * 그보다 얕아 자기 자신이 값이면 「같음」. 기준의 주소는 조건의 칸이 아니라서 따로 온다.
@@ -1324,6 +1375,14 @@ export interface Summary {
   buckets: Bucket[]
   other_groups: number
   other_count: number
+  /**
+   * **그 뒤** — 날짜 축 시간순 창에서 그럴듯한 해 뒤(`later_from` 부터 — 「종료 없음」
+   * 9999-12-31 · 먼 미래 오타)의 기간 수와 건수. 창의 끝을 정하지 않고 막대로도 세우지 않는다.
+   */
+  later_groups?: number
+  later_count?: number
+  /** 그 뒤의 시작일(2100-01-01) — 그 뒤가 있을 때만. */
+  later_from?: string | null
   /** 날짜 축을 시간순으로 세웠다 — 최근 기간부터 잘랐다(ADR 0113). 첫 쪽이면 접힌 것은 앞 기간. */
   recent?: boolean
   /** 이 쪽이 몇 번째 막대부터인가 — 날짜 축 시간순이면 최근에서 몇 기간 앞부터. */
@@ -1647,9 +1706,22 @@ export const objectApi = {
     api.post<SavedObject>(`/objects/${typeSlug}`, body),
   update: (typeSlug: string, id: string, body: Record<string, unknown>) =>
     api.patch<SavedObject>(`/objects/${typeSlug}/${id}`, body),
-  /** 이 객체의 이력 — 최근 것이 앞. 볼 수 있는 사람이면 누구나. */
-  history: (typeSlug: string, id: string) =>
-    api.get<HistoryEntry[]>(`/objects/${typeSlug}/${id}/history`),
+  /**
+   * 이 객체의 이력 한 쪽 — 최근 것이 앞. 볼 수 있는 사람이면 누구나. `before` 는 앞 쪽의
+   * `next_before`, `kind` 로 값 기록 · 관계 기록만 받는다(관계가 수만 건인 객체).
+   */
+  history: (
+    typeSlug: string,
+    id: string,
+    opts: { before?: string | null; kind?: HistoryKind; limit?: number } = {},
+  ) => {
+    const params = new URLSearchParams()
+    if (opts.limit) params.set('limit', String(opts.limit))
+    if (opts.before) params.set('before', opts.before)
+    if (opts.kind && opts.kind !== 'all') params.set('kind', opts.kind)
+    const text = params.toString()
+    return api.get<HistoryPage>(`/objects/${typeSlug}/${id}/history/page${text ? `?${text}` : ''}`)
+  },
   /**
    * 그 시점 값으로 고친다 — 저장과 같은 검증을 거쳐서. `baseUpdatedAt` 은 견준 화면을 그린 객체의
    * `updated_at` — 그 사이 누가 수정했으면 409(OBJECTS-0162, `isStaleEdit`).
@@ -1667,14 +1739,19 @@ export const objectApi = {
   /** `block`(기본)은 가리키는 것이 있으면 409. `detach` 는 참조를 비우고 관계를 끊고 지운다. */
   remove: (typeSlug: string, id: string, mode: 'block' | 'detach' = 'block') =>
     api.delete<void>(`/objects/${typeSlug}/${id}?mode=${mode}`),
-  /** 지운 객체(ADR 0106) — 최근에 지운 것부터, 줄마다 되살릴 수 있나와 그 까닭. */
-  deleted: (typeSlug: string, params: { q?: string; limit?: number; offset?: number } = {}) => {
+  /** 지운 객체(ADR 0106) — 최근에 지운 것부터, 줄마다 되살릴 수 있나와 그 까닭. `signal` 을 주면
+   *  그 요청을 끊을 수 있다(검색어가 바뀐 뒤의 「더 보기」). */
+  deleted: (
+    typeSlug: string,
+    params: { q?: string; limit?: number; offset?: number } = {},
+    options: { signal?: AbortSignal } = {},
+  ) => {
     const query = new URLSearchParams()
     if (params.q) query.set('q', params.q)
     if (params.limit !== undefined) query.set('limit', String(params.limit))
     if (params.offset) query.set('offset', String(params.offset))
     const tail = query.toString()
-    return api.get<DeletedPage>(`/objects/${typeSlug}/deleted${tail ? `?${tail}` : ''}`)
+    return api.get<DeletedPage>(`/objects/${typeSlug}/deleted${tail ? `?${tail}` : ''}`, options)
   },
   /** 지운 객체를 되살린다 — 그사이 같은 식별자의 객체가 생겼으면 409(OBJECTS-0166). */
   undelete: (typeSlug: string, id: string) =>

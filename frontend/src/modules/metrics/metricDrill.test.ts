@@ -4,12 +4,14 @@
 
 import { describe, expect, it } from 'vitest'
 
-import type { ReadHeader, SourceFreshness } from '@/modules/metrics/api'
+import type { MetricCohort, MetricSeries, ReadHeader, SourceFreshness } from '@/modules/metrics/api'
 import {
+  cohortTrimNotice,
   dataGapNotice,
   dataThroughParts,
   drillHref,
   periodLabel,
+  seriesTrimNotice,
   sourceIssueNotice,
 } from '@/modules/metrics/metricDrill'
 import { shownDateTime } from '@/shared/lib/datetime'
@@ -201,6 +203,104 @@ describe('수집 이상', () => {
       }),
     ).toBe(
       `원천 「가 ERP」 수집 실패(최종 수집 시각 ${last}) · 원천 「다 코어」 적재 진행 중(최종 수집 시각 ${last}) · 분모 「판매 대수」 의 원천 「판매 SAP」 수집 지연(최종 수집 시각 없음) — 해당 원천의 새 기록이 집계에 빠졌을 수 있습니다.`,
+    )
+  })
+})
+
+describe('코호트 × 경과의 잘림', () => {
+  const cohort = (trimmed: MetricCohort['trimmed']): MetricCohort => ({
+    ...HEADER,
+    truncated: Boolean(trimmed),
+    cumulative: true,
+    ages: [0, 1, 2],
+    rows: ['2026-01-01', '2026-02-01'].map((when) => ({
+      cohort: when,
+      label: when.slice(0, 7),
+      denominator: null,
+      cells: [],
+    })),
+    trimmed,
+  })
+
+  it('잘리지 않았으면 말하지 않고, 잘렸으면 표시한 것 · 전체 칸 수 · 빠진 기록 수를 말한다', () => {
+    expect(cohortTrimNotice(cohort(null))).toBeNull()
+    expect(cohortTrimNotice(cohort(undefined))).toBeNull()
+    expect(
+      cohortTrimNotice(
+        cohort({
+          max_cells: 20000,
+          cohorts_total: 1524,
+          ages_total: 1516,
+          dropped_cells: 1,
+          dropped_count: 1,
+        }),
+      ),
+    ).toBe(
+      '코호트 × 경과가 상한 20,000칸을 넘어 최근 코호트 2개 · 경과 3칸만 표시합니다(전체 코호트 1,524개 × 경과 1,516칸). 표시하지 않은 칸에 기록 1건이 있습니다 — 아주 오래된 코호트나 아주 긴 경과의 기록은 날짜가 잘못 입력된 것일 수 있습니다. 코호트마다의 기록은 표 탭의 「코호트별」 에서 확인할 수 있습니다.',
+    )
+    // 빈 칸만 빠졌으면 그렇게 말한다.
+    expect(
+      cohortTrimNotice(
+        cohort({
+          max_cells: 20,
+          cohorts_total: 40,
+          ages_total: 3,
+          dropped_cells: 0,
+          dropped_count: 0,
+        }),
+      ),
+    ).toBe(
+      '코호트 × 경과가 상한 20칸을 넘어 최근 코호트 2개 · 경과 3칸만 표시합니다(전체 코호트 40개 × 경과 3칸). 표시하지 않은 칸에는 기록이 없습니다.',
+    )
+  })
+})
+
+describe('추이의 기간 잘림', () => {
+  const series = (trimmed: MetricSeries['trimmed'], grain = 'day'): MetricSeries => ({
+    ...HEADER,
+    grain,
+    truncated: Boolean(trimmed),
+    split: null,
+    lines: [],
+    lines_truncated: false,
+    trimmed,
+  })
+
+  it('잘리지 않았으면 말하지 않고, 잘렸으면 어디부터 표시했는지 · 그 앞의 기록 수를 말한다', () => {
+    expect(seriesTrimNotice(series(null))).toBeNull()
+    expect(seriesTrimNotice(series(undefined))).toBeNull()
+    // 일 단위 지표에 날짜를 모를 때 입력한 1970-01-01 접수일 하나.
+    expect(
+      seriesTrimNotice(
+        series({
+          max_periods: 10000,
+          periods_total: 20798,
+          shown_from: '2026-11-03',
+          earliest: '1970-01-01',
+          dropped_cells: 1,
+          dropped_count: 1,
+        }),
+      ),
+    ).toBe(
+      '기간이 상한 10,000기간을 넘어 2026-11-03부터 표시합니다(전체 20,798기간). 그 앞의 기록 1건(가장 이른 기간 1970-01-01)은 표시하지 않았습니다 — 날짜를 모를 때 입력하는 1970-01-01 같은 값일 수 있습니다. 그 기록은 표 탭에서 「기간으로 묶기」 를 「일별」 로 선택해 확인할 수 있고, 앞 기간은 「기간 시작」 · 「기간 끝(앞까지)」 으로 범위를 좁혀 볼 수 있습니다.',
+    )
+    // 범위를 길게 주어 빈 기간만 빠졌으면 그렇게 말한다 — 기간은 그 단위의 이름으로.
+    expect(
+      seriesTrimNotice(
+        series(
+          {
+            max_periods: 10000,
+            periods_total: 24312,
+            shown_from: '1193-09-01',
+            earliest: null,
+            dropped_cells: 0,
+            dropped_count: 0,
+          },
+          'month',
+        ),
+      ),
+    ).toBe(
+      '기간이 상한 10,000기간을 넘어 1193-09부터 표시합니다(전체 24,312기간). 그 앞 기간에는 기록이 없습니다.',
     )
   })
 })

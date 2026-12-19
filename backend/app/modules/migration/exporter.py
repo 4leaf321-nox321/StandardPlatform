@@ -8,16 +8,27 @@
 ## 안 담는 것
 
 계정 · 토큰 · 설정 · 작업 · 알림 · 감사(변경 이력) · 문서의 지난 판 · 지운 객체와 끊긴 선(무덤)
-· 원 표(부서 · 계정)와 이은 선 · 사람마다의 저장한 보기. 담지 않은 것은 경고로 수를 말한다.
+· 원 표(부서 · 계정)와 이은 선 · 사람마다의 저장된 뷰 · 저장한 분석 · 설치의 것(열람 제한 ·
+데이터 규칙 · 상태 흐름 · 행동 · 문서 속 이름의 판단). 담지 않은 것은 경고로 수를 말하고,
+**그 경고를 목록(`manifest.json` 의 `warnings`)에도 싣는다** — 받는 쪽 계획이 같은 말을 보인다.
+
+**열람 제한(ADR 0112)은 목록에 따로 적는다**(`view_restrictions` — 타입 · 종류 · 칸 · 값).
+꾸러미는 시스템 관리자가 만들어 가린 객체 · 칸 값도 모두 담고 받는 쪽은 기본으로 모두가 모두를
+보므로, 받는 쪽에 같은 제한이 없으면 적용하는 순간 그것이 모두에게 열린다 — 받는 쪽 계획이 그
+목록을 자기 설치의 제한과 견줘 말한다(`planner.restriction_gaps`).
 """
 
 from __future__ import annotations
 
+import re
 import uuid
+from collections import Counter
 from collections.abc import Callable
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
+from urllib.parse import unquote
 
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session, aliased
@@ -28,7 +39,7 @@ from app.modules.bundles import export as bundle_export
 from app.modules.files.models import Attachment
 from app.modules.flows.models import StateFlow
 from app.modules.mentions.models import DocumentNameLink
-from app.modules.metrics.models import MetricDef
+from app.modules.metrics.models import MetricDef, MetricSavedAnalysis
 from app.modules.migration import package
 from app.modules.objects.models import (
     ObjectAlias,
@@ -39,7 +50,8 @@ from app.modules.objects.models import (
     ObjectYear,
     SavedView,
 )
-from app.modules.ontology.models import NavGroup, ObjectType
+from app.modules.ontology.models import NavGroup, ObjectType, PropertyDef, ViewRestriction
+from app.modules.ontology.restrictions import KIND_LABELS
 from app.modules.rules.models import DataRule
 from app.modules.slides.models import Slide, SlideTemplate
 from app.modules.workspaces.models import Workspace
@@ -51,10 +63,137 @@ Progress = Callable[[str, int, int], None]
 
 #: 한 번에 읽는 줄 수 — DB 커서에서 이만큼씩 받아 쓴다.
 BATCH = 2000
+#: 문서 본문의 그림 줄 가운데 꾸러미 밖의 것을 그리는 것 — 뷰 · 저장한 분석(ADR 0119,
+#: `![캡션](view:<타입>/<id>)` · `![캡션](analysis:<지표>/<id>)`)과 지표 그림(ADR 0118,
+#: `![캡션](metric:<지표>?…)`). 캡션에 대괄호 · 줄바꿈이 없는 꼴만 본다(화면의 「문서용 표시
+#: 복사」 가 그렇게 쓴다) — 캡션이 대괄호에서 멈추므로 본문 길이에 비례해 끝난다(대괄호를 빼지
+#: 않은 꼴은 `![` 가 이어진 본문에서 제곱으로 느려졌다 — `objects/docpush.IMAGE` 의 ⚠️).
+FIGURE = re.compile(r"!\[[^\[\]\n]*\]\(\s*<?(view|analysis|metric):([^\s)?>/]*)")
+#: 경고에 이름을 싣는 상한 — 나머지는 수로.
+NAMES_SHOWN = 10
 
 
 def _quiet(_stage: str, _done: int, _total: int) -> None:
     return None
+
+
+@dataclass
+class Figures:
+    """담은 문서의 그림 가운데 받는 쪽에서 그려지지 않을 것(ADR 0118 · 0119) — 그 그림이
+    가리키는 저장된 뷰 · 저장한 분석은 담지 않고(사람마다의 것), 지표는 담은 것만 그린다."""
+
+    #: 꾸러미에 담는 지표 slug — 덧붙임 「지표 정의」 를 고르지 않으면 비었다.
+    carried_metrics: set[str] = field(default_factory=set)
+    #: 뷰 · 저장한 분석 그림이 든 문서 수.
+    embed_documents: int = 0
+    #: 꾸러미에 없는 지표를 그리는 문서 수와 그 지표(slug → 문서 수).
+    metric_documents: int = 0
+    missing_metrics: Counter[str] = field(default_factory=Counter)
+
+    def scan(self, body: str) -> None:
+        embeds = False
+        missing: set[str] = set()
+        for hit in FIGURE.finditer(body):
+            if hit.group(1) != "metric":
+                embeds = True
+                continue
+            slug = unquote(hit.group(2))
+            if slug and slug not in self.carried_metrics:
+                missing.add(slug)
+        if embeds:
+            self.embed_documents += 1
+        if missing:
+            self.metric_documents += 1
+            self.missing_metrics.update(missing)
+
+    def notes(self) -> list[str]:
+        out: list[str] = []
+        if self.embed_documents:
+            out.append(
+                f"문서 {self.embed_documents:,}개에 뷰 · 저장한 분석 그림이 있습니다 — "
+                "저장된 뷰 · 저장한 분석은 담지 않으므로 가져온 설치에서는 그 자리에 "
+                "「읽을 수 없습니다」 와 까닭만 표시됩니다(ADR 0119)"
+            )
+        if self.metric_documents:
+            out.append(
+                f"문서 {self.metric_documents:,}개의 지표 그림이 꾸러미에 없는 지표("
+                + _names(self.missing_metrics)
+                + ")를 그립니다 — 가져온 설치에 같은 지표가 없으면 그 자리에 「읽을 수 "
+                "없습니다」 와 까닭만 표시됩니다(덧붙임 「지표 정의」 는 꾸러미 타입의 지표만 "
+                "담습니다)"
+            )
+        return out
+
+
+def _names(counted: Counter[str]) -> str:
+    """경고에 싣는 이름 — 많이 쓰인 것부터 `NAMES_SHOWN` 개, 나머지는 수로."""
+    shown = [name for name, _ in counted.most_common(NAMES_SHOWN)]
+    more = len(counted) - len(shown)
+    return " · ".join(shown) + (f" 외 {more:,}개" if more else "")
+
+
+def carried_metrics(db: Session, type_ids: list[uuid.UUID]) -> list[MetricDef]:
+    """덧붙임 「지표 정의」 가 담는 지표 — 원천 기록 타입이 꾸러미 안인 것."""
+    return list(
+        db.scalars(
+            select(MetricDef)
+            .where(MetricDef.source_type_id.in_(type_ids))
+            .order_by(MetricDef.slug)
+        )
+    )
+
+
+def view_restrictions(db: Session, types: list[ObjectType]) -> list[dict[str, Any]]:
+    """꾸러미 타입에 있는 열람 제한(ADR 0112) — 목록(`manifest.json`)에 싣는 모양. 규칙 자체는
+    설치의 것이라 받는 쪽에 만들지 않는다 — 받는 쪽 계획이 자기 설치의 제한과 견줘 「이 설치에
+    없는 열람 제한」 을 말한다. 볼 수 있던 부서는 slug 로 적는다(받는 쪽에서 다시 만들 때
+    본다 — 지워진 부서는 뺀다)."""
+    slug_of = {one.id: one.slug for one in types}
+    rows = list(
+        db.scalars(
+            select(ViewRestriction)
+            .where(ViewRestriction.type_id.in_(list(slug_of)))
+            .order_by(ViewRestriction.created_at, ViewRestriction.id)
+        )
+    )
+    if not rows:
+        return []
+    labels = {
+        (one.owner_id, one.key): one.label
+        for one in db.scalars(
+            select(PropertyDef).where(
+                PropertyDef.owner_kind == "type",
+                PropertyDef.owner_id.in_({row.type_id for row in rows if row.key}),
+            )
+        )
+    }
+    wanted: set[uuid.UUID] = set()
+    for row in rows:
+        for one in row.workspace_ids or []:
+            try:
+                wanted.add(uuid.UUID(str(one)))
+            except ValueError:
+                continue
+    places = (
+        {
+            str(workspace.id): workspace.slug
+            for workspace in db.scalars(select(Workspace).where(Workspace.id.in_(wanted)))
+        }
+        if wanted
+        else {}
+    )
+    return [
+        {
+            "type": slug_of[row.type_id],
+            "kind": row.kind,
+            "key": row.key or "",
+            "key_label": labels.get((row.type_id, row.key), row.key or ""),
+            "values": [str(one) for one in row.values or []],
+            "workspaces": [places[one] for one in row.workspace_ids or [] if one in places],
+            "note": row.note or "",
+        }
+        for row in rows
+    ]
 
 
 def source_head(db: Session) -> str | None:
@@ -151,6 +290,8 @@ def export_package(
     kinds = [one["slug"] for one in found.ontology["relation_types"]]
     workspaces = {one.id: one for one in db.scalars(select(Workspace))}
     settings = get_settings()
+    metrics = carried_metrics(db, type_ids) if "metrics" in wanted_extras else []
+    figures = Figures(carried_metrics={one.slug for one in metrics})
 
     writer = package.Writer(out, limit=limit, on_too_big=on_too_big)
     try:
@@ -191,14 +332,15 @@ def export_package(
             ],
         )
         _relations(db, writer, type_ids, kinds, counts, progress)
-        _documents(db, writer, type_ids, counts, progress)
+        _documents(db, writer, type_ids, counts, progress, figures)
         shas = _attachments(db, writer, type_ids, counts, progress)
         if files:
             _files(writer, shas, counts, warnings, progress)
         if "metrics" in wanted_extras:
-            _metrics(db, writer, types, slug_of, counts, warnings)
+            _metrics(writer, metrics, slug_of, counts, warnings)
         if "slides" in wanted_extras:
-            _slides(db, writer, type_ids, slug_of, counts, warnings)
+            _slides(db, writer, type_ids, slug_of, counts, warnings, figures.carried_metrics)
+        warnings.extend(figures.notes())
         warnings.extend(_left_out(db, type_ids, kinds, files=files))
         exported_at = datetime.now(UTC).isoformat(timespec="seconds")
         from app import version
@@ -217,6 +359,9 @@ def export_package(
                 "files": files,
                 "extras": wanted_extras,
                 "counts": counts,
+                # 받는 쪽 계획이 같은 말을 보이게(안 담은 것 — 「왜 없지」 를 묻기 전에).
+                "warnings": warnings,
+                "view_restrictions": view_restrictions(db, types),
             }
         )
     except BaseException:
@@ -396,8 +541,10 @@ def _documents(
     type_ids: list[uuid.UUID],
     counts: dict[str, int],
     progress: Progress,
+    figures: Figures | None = None,
 ) -> None:
-    """문서 칸의 **지금 본문**만 — 지난 판은 안 담는다(사용자 결정, ADR 0104)."""
+    """문서 칸의 **지금 본문**만 — 지난 판은 안 담는다(사용자 결정, ADR 0104). 쓰면서 받는
+    쪽에서 그려지지 않을 그림(`Figures`)을 센다."""
     lines = writer.lines(package.DOCUMENTS_DIR)
     statement = (
         select(
@@ -421,6 +568,8 @@ def _documents(
                     "updated_at": _iso(row.updated_at),
                 }
             )
+            if figures is not None and row.body:
+                figures.scan(row.body)
         counts["documents"] += len(part)
         progress("문서", counts["documents"], 0)
     lines.close()
@@ -517,21 +666,13 @@ def _files(
 
 
 def _metrics(
-    db: Session,
     writer: package.Writer,
-    types: list[ObjectType],
+    rows: list[MetricDef],
     slug_of: dict[uuid.UUID, str],
     counts: dict[str, int],
     warnings: list[str],
 ) -> None:
-    """지표 **정의**만 — 값(셀)은 받는 쪽이 다시 센다."""
-    rows = list(
-        db.scalars(
-            select(MetricDef)
-            .where(MetricDef.source_type_id.in_([one.id for one in types]))
-            .order_by(MetricDef.slug)
-        )
-    )
+    """지표 **정의**만(`carried_metrics`) — 값(셀)은 받는 쪽이 다시 센다."""
     carried = {one.slug for one in rows}
     out = []
     for one in rows:
@@ -567,9 +708,11 @@ def _slides(
     slug_of: dict[uuid.UUID, str],
     counts: dict[str, int],
     warnings: list[str],
+    carried: set[str] | None = None,
 ) -> None:
     """장표 틀(주제 타입이 꾸러미 안인 것)과 그 틀의 장표(지우지 않은 것). 주인은 받는 쪽에서
-    적용한 관리자가 된다."""
+    적용한 관리자가 된다. 지표 그림 영역(ADR 0119)이 꾸러미에 없는 지표(`carried` 밖)를 그리면
+    그 틀의 수를 말한다 — 문서 속 지표 그림과 같은 사정이다."""
     templates = list(
         db.scalars(
             select(SlideTemplate)
@@ -626,6 +769,21 @@ def _slides(
     counts["slides"] = len(slides)
     if any(one.subject_id is None for one in slides):
         warnings.append("주제가 없는 장표도 그대로 담았습니다(주제 객체가 영구 삭제된 것)")
+    missing: Counter[str] = Counter()
+    for one in templates:
+        slugs = {
+            str(area.get("metric_slug") or "")
+            for area in one.areas or []
+            if isinstance(area, dict) and area.get("kind") == "metric"
+        }
+        missing.update(slug for slug in slugs if slug and slug not in (carried or set()))
+    if missing:
+        warnings.append(
+            "장표 틀의 지표 그림 영역이 꾸러미에 없는 지표("
+            + _names(missing)
+            + ")를 그립니다 — 가져온 설치에 같은 지표가 없으면 그 영역은 그려지지 않습니다"
+            "(덧붙임 「지표 정의」 는 꾸러미 타입의 지표만 담습니다)"
+        )
 
 
 def _left_out(
@@ -658,8 +816,41 @@ def _left_out(
     )
     if views:
         out.append(
-            f"저장한 보기 {views:,}개는 사람마다의 것이라 담지 않았습니다(계정을 옮기지 "
-            "않는다)"
+            f"저장된 뷰 {views:,}개는 사람마다의 것이라 담지 않았습니다(계정을 옮기지 않는다)"
+        )
+    analyses = int(
+        db.scalar(
+            select(func.count())
+            .select_from(MetricSavedAnalysis)
+            .join(MetricDef, MetricDef.id == MetricSavedAnalysis.metric_id)
+            .where(MetricDef.source_type_id.in_(type_ids))
+        )
+        or 0
+    )
+    if analyses:
+        out.append(
+            f"저장한 분석 {analyses:,}개와 그 남긴 결과는 사람마다의 것이라 담지 않았습니다"
+            "(계정을 옮기지 않는다, ADR 0118)"
+        )
+    limits = {
+        str(kind): int(number)
+        for kind, number in db.execute(
+            select(ViewRestriction.kind, func.count())
+            .where(ViewRestriction.type_id.in_(type_ids))
+            .group_by(ViewRestriction.kind)
+        )
+    }
+    if limits:
+        parts = " · ".join(
+            f"{label} {limits[kind]:,}"
+            for kind, label in KIND_LABELS.items()
+            if limits.get(kind)
+        )
+        out.append(
+            f"열람 제한 {sum(limits.values()):,}개({parts})는 담지 않았습니다 — 가져온 설치에 "
+            "같은 제한이 없으면 적용하는 순간 그 객체 · 칸이 그 설치의 모두에게 보입니다. "
+            "가져온 설치에서 먼저 열람 제한을 추가하세요(새로 생길 타입이면 정의 가져오기로 "
+            "정의만 먼저 가져온 뒤, ADR 0112)"
         )
     rules = int(
         db.scalar(

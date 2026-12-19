@@ -49,7 +49,7 @@ def test_카탈로그의_최근_수정_시각은_타입_색인의_끝을_집는�
 
 
 def test_코어_창구에_연결하는_대기는_짧고_까닭을_말한다() -> None:
-    with fetchers._core_client(odata.Auth(), None) as client:
+    with fetchers._core_client(odata.Auth(), None, "http://hub.local/api/core") as client:
         assert client.timeout.connect == fetchers.CONNECT_SECONDS == 10.0
         assert client.timeout.read == odata.TIMEOUT_SECONDS
 

@@ -116,7 +116,9 @@ class RunOut(BaseModel):
     """어디서 왔나 — 원천 파이프라인의 실행(`BundleOriginIn`). 비면 직접 넣은 묶음."""
     counts: dict[str, Any] = Field(default_factory=dict)
     undoable: bool = True
-    """거짓이면 되돌릴 수 없다 — 이미 되돌렸거나 보관 기간이 지나 기록을 지웠다."""
+    """거짓이면 되돌릴 수 없다 — 이미 되돌렸거나(`undone_at`), 보관 기간이 지나 기록을
+    지웠거나, 삭제 표식의 병합만 한 판이다(병합은 되돌리지 않아 되돌릴 줄이 없다 —
+    `undo.undo_counts`)."""
     undone_at: datetime | None = None
     undo_note: str = ""
 

@@ -734,4 +734,39 @@ describe('검토함이 많을 때(ADR 0075)', () => {
       }),
     )
   })
+  it('다시 읽는 사이 전체가 줄어 보던 쪽이 끝을 넘으면 마지막 쪽으로 돌아간다', async () => {
+    const rows = Array.from({ length: 60 }, (_, index) => item(`p${index}`))
+    let shrunk = false
+    reviewApi.items.mockImplementation(
+      (_filters: unknown, options: { offset: number; limit: number }) => {
+        // 둘째 쪽을 처음 열 때 다른 사람이 처리해 45줄만 남았다.
+        if (options.offset >= 50) shrunk = true
+        const all = shrunk ? rows.slice(0, 45) : rows
+        return Promise.resolve({
+          ...page(all.slice(options.offset, options.offset + options.limit)),
+          total: all.length,
+          offset: options.offset,
+        })
+      },
+    )
+    const { default: ReviewPage } = await import('@/modules/review/ReviewPage')
+    render(
+      <MemoryRouter initialEntries={['/review?kind=alias_candidate']}>
+        <ReviewPage />
+      </MemoryRouter>,
+    )
+    await screen.findByText('「p0」 을(를) 무엇의 별칭으로 추가할까요?')
+    fireEvent.click(screen.getByRole('button', { name: /다음/ }))
+    await waitFor(() =>
+      expect(reviewApi.items).toHaveBeenLastCalledWith(
+        expect.objectContaining({ kind: 'alias_candidate' }),
+        expect.objectContaining({ offset: 0 }),
+      ),
+    )
+    expect(reviewApi.items).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ offset: 50 }),
+    )
+    expect(await screen.findByText('「p0」 을(를) 무엇의 별칭으로 추가할까요?')).toBeTruthy()
+  })
 })

@@ -17,6 +17,7 @@ from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy import update as sa_update
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
@@ -224,9 +225,34 @@ def create(
     # **만든 사람이 그 부서의 관리자로 들어간다.** 안 그러면 방금 만든 부서에
     # 아무도 손댈 수 없고, 첫 멤버를 넣는 것조차 막힌다.
     db.add(WorkspaceMember(workspace_id=workspace.id, user_id=creator.id, role="manager"))
+    # **만든 것도 남긴다** — 붙여 넣어 추가는 남기는데 화면으로 만든 것만 안 남았다(2026-12-19
+    # 점검). 첫 관리자도 함께 — 그 역할이 이 부서 객체를 고치는 권한이다.
+    audit.record(
+        db,
+        action=audit.WORKSPACE_CREATED,
+        actor=creator,
+        target_table="workspaces",
+        target_id=workspace.id,
+        target_label=workspace.name,
+        workspace_id=workspace.id,
+        changes={
+            "slug": workspace.slug,
+            "parent": parent.slug if parent else None,
+            "manager": creator.email,
+        },
+    )
     db.commit()
     db.refresh(workspace)
     return workspace
+
+
+def _audit_state(workspace: Workspace) -> dict[str, Any]:
+    """부서를 고친 기록의 앞 · 뒤 — 붙여 넣어 추가(`apply_import`)와 같은 칸."""
+    return {
+        "name": workspace.name,
+        "description": workspace.description,
+        "is_active": workspace.is_active,
+    }
 
 
 def update(
@@ -236,16 +262,33 @@ def update(
     name: str | None,
     description: str | None,
     is_active: bool | None,
+    actor: User | None = None,
 ) -> Workspace:
     """**안 보낸 것과 비운 것을 구별한다.** None 은 "안 바꿈" 이다 — 구별하지 않으면
-    이름만 고칠 때마다 보관 상태가 함께 초기화된다."""
+    이름만 고칠 때마다 보관 상태가 함께 초기화된다.
+
+    바뀐 것만 감사에 남긴다(`workspace.updated`) — 보관은 그 부서에 새 활동을 막는 일이고,
+    이름이 바뀌면 옛 기록 · 파일의 부서 이름과 어긋난다. 아무것도 안 바뀌면 안 남긴다."""
     workspace = workspace_by_slug(db, slug)
+    before = _audit_state(workspace)
     if name is not None:
         workspace.name = clean(name)
     if description is not None:
         workspace.description = clean(description)
     if is_active is not None:
         workspace.is_active = is_active
+    changed = audit.diff(before, _audit_state(workspace))
+    if changed:
+        audit.record(
+            db,
+            action=audit.WORKSPACE_UPDATED,
+            actor=actor,
+            target_table="workspaces",
+            target_id=workspace.id,
+            target_label=workspace.name,
+            workspace_id=workspace.id,
+            changes=changed,
+        )
     db.commit()
     db.refresh(workspace)
     return workspace
@@ -372,6 +415,8 @@ def _own_references(
             count=children,
             # RESTRICT — DB 가 거부한다. 먼저 옮기지 않으면 삭제가 500 으로 실패한다.
             blocks_delete=True,
+            # 자료 이동은 하위 부서를 옮기지 않는다 — 트리에서 옮긴다.
+            how="하위 부서를 다른 상위 부서로 옮기거나(끌어 놓기 · 수정) 먼저 삭제합니다.",
         ),
     ]
 
@@ -395,6 +440,7 @@ def references(db: Session, *, slug: str) -> list[WorkspaceReferenceOut]:
             label=one.label,
             count=one.count,
             blocks_delete=one.blocks_delete,
+            how=one.how,
         )
         for one in found
     ]
@@ -431,7 +477,35 @@ def delete(db: Session, *, slug: str, actor: User) -> None:
         target_label=workspace.name,
     )
     db.delete(workspace)
-    db.commit()
+    try:
+        db.flush()
+        db.commit()
+    except IntegrityError as caught:
+        # 감사 한 줄 · 바깥에 알릴 것도 함께 무른다(`events` 가 롤백이면 버린다).
+        db.rollback()
+        raise _held_by_db(caught) from None
+
+
+def _held_by_db(caught: IntegrityError) -> Conflict:
+    """DB 가 부서 삭제를 거절했다 — **삭제 확인(`references`)에 등록이 빠진 표다.**
+
+    등록은 표마다 사람이 하는 일이라 또 빠질 수 있다 — 데이터 소스 · 확장 caegroup 의 표가
+    그랬고, 그때 확인 창은 「지워도 잃는 자료가 없습니다」 라고 말해 놓고 삭제는 500 「서버
+    오류」 였다(2026-12-19 점검). 409 로 바꿔 **아무것도 안 지웠다는 것과 어느 표가 막았는지**
+    말한다 — 표 이름은 DB 가 알려 준 것(FK 위반의 참조하는 쪽)이다. 그 표를 등록하는 것이 진짜
+    고침이다."""
+    diag = getattr(caught.orig, "diag", None)
+    table = str(getattr(diag, "table_name", None) or "")
+    constraint = str(getattr(diag, "constraint_name", None) or "")
+    where = f"(표 {table})" if table else ""
+    details = {"table": table, "constraint": constraint}
+    return Conflict(
+        code("WORKSPACES", 18),
+        f"이 부서를 가리키는 자료{where}가 남아 있어 삭제하지 못했습니다 — 아무것도 "
+        "삭제하지 않았습니다. 그 자료를 다른 부서로 옮기거나 정리한 뒤에 다시 삭제하세요. "
+        "삭제 확인 목록에 없던 자료라면 이 오류 코드와 표 이름을 개발 담당에게 알려 주세요.",
+        details={key: value for key, value in details.items() if value},
+    )
 
 
 # --- 자료 옮기기(부서 통폐합) ------------------------------------------------
@@ -498,7 +572,9 @@ def contents(db: Session, *, slug: str) -> list[WorkspaceContentOut]:
     """
     workspace = workspace_by_slug(db, slug)
     return [
-        WorkspaceContentOut(kind=one.kind, label=one.label, count=one.count)
+        WorkspaceContentOut(
+            kind=one.kind, label=one.label, count=one.count, opt_in=one.opt_in, hint=one.hint
+        )
         for one in _contents(db, workspace.id)
     ]
 
@@ -509,9 +585,11 @@ REASSIGN_KIND = "workspace_reassign"
 
 def _reassign_parts(
     db: Session, *, slug: str, target_slug: str, kinds: list[str]
-) -> tuple[Workspace, Workspace, list[extensions.WorkspaceContent]]:
-    """(원본, 대상, 고른 종류) — 같은 부서 · 모르는 종류는 여기서 거절한다. 고른 종류는 등록된
-    차례 그대로(멤버가 먼저)."""
+) -> tuple[
+    Workspace, Workspace, list[extensions.WorkspaceContent], list[extensions.WorkspaceContent]
+]:
+    """(원본, 대상, 고른 종류, 이 설치가 아는 종류 전부) — 같은 부서 · 모르는 종류는 여기서
+    거절한다. 고른 종류는 등록된 차례 그대로(멤버가 먼저)."""
     source = workspace_by_slug(db, slug)
     target = workspace_by_slug(db, target_slug)
     if source.id == target.id:
@@ -526,7 +604,7 @@ def _reassign_parts(
             f"이 설치가 아는 것: {', '.join(one.kind for one in available)}",
             status=422,
         )
-    return source, target, [one for one in available if one.kind in kinds]
+    return source, target, [one for one in available if one.kind in kinds], available
 
 
 def check_reassign(db: Session, *, slug: str, target_slug: str, kinds: list[str]) -> None:
@@ -550,20 +628,83 @@ def _blockers(
     return out
 
 
+def _effects(
+    db: Session,
+    source: Workspace,
+    target: Workspace,
+    available: list[extensions.WorkspaceContent],
+    picked: list[extensions.WorkspaceContent],
+) -> tuple[list[str], list[str]]:
+    """옮기면 **생기는 일** — 막지는 않지만 사람이 알고 적용할 것(`WorkspaceContent.effects`)과
+    그것을 피하는 안내(`effects_note` — 그 종류를 안 골랐을 때만). (생기는 일, 안내).
+
+    **고르지 않은 종류에도 묻는다** — 안 골라서 생기는 일이 있다. 멤버만 옮기면 원본 부서만
+    「볼 수 있는 부서」 로 정한 열람 제한이 옮겨 간 사람에게 걸리고, 그 규칙은 아무에게도 안
+    맞는다(그 팀이 맡던 자료를 아무도 못 본다 — 2026-12-19 점검). 계획이 말없이 지나가면 그
+    사실은 관리자가 알아챌 때까지 아무 데도 안 뜬다.
+
+    안내는 생기는 일에 섞지 않는다 — 「확인할 것」 의 수가 생기는 일의 수여야 한다."""
+    kinds = frozenset(one.kind for one in picked)
+    out: list[str] = []
+    notes: list[str] = []
+    for one in available:
+        if one.effects is None:
+            continue
+        lines = one.effects(db, source.id, target.id, kinds)
+        out.extend(f"{one.label}: {line}" for line in lines)
+        if lines and one.effects_note and one.kind not in kinds:
+            notes.append(f"{one.label}: {one.effects_note}")
+    return out, notes
+
+
+def _follow(
+    db: Session,
+    source: Workspace,
+    target: Workspace,
+    available: list[extensions.WorkspaceContent],
+    moved: dict[str, int],
+) -> dict[str, int]:
+    """다 옮긴 뒤 **따라 바꾼 것**(`WorkspaceContent.follow`) — {이름: 건수}, 0 건은 뺀다.
+
+    **고르지 않은 종류에도 묻는다** — 원본 부서 id 를 적어 둔 다른 자료는 이번 통폐합 전체를
+    보고 바뀐다. 남긴 결과의 열람 범위가 그렇다: 멤버를 모두 옮기면 원본 id 를 가진 사람이 남지
+    않아, 그 부서의 저장한 분석을 고르지 않았어도(개인 분석에 남긴 것) 남긴 사람까지 못 열었다
+    (2026-12-19 점검).
+
+    옮긴 것을 **먼저 DB 로 내보낸다** — 세션이 저절로 내보내지 않아(`autoflush=False`), 멤버만
+    옮긴 통폐합에서 따라 바꾸는 쪽의 질의가 옮기기 전의 멤버를 읽었다."""
+    db.flush()
+    out: dict[str, int] = {}
+    for one in available:
+        if one.follow is None:
+            continue
+        for name, count in one.follow(db, source.id, target.id, dict(moved)).items():
+            if count:
+                out[name] = out.get(name, 0) + count
+    return out
+
+
 def _reassign_fingerprint(
     source: Workspace,
     target: Workspace,
     picked: list[extensions.WorkspaceContent],
     blockers: list[str],
+    warnings: list[str] | None = None,
 ) -> str:
-    """계획의 지문 — 무엇을 어디서 어디로 몇 건, 무엇이 막혔나. 미리 본 뒤 원본 부서에 객체가
-    들어오거나 나가면 수가 달라지고, 그러면 적용하지 않는다(다시 미리 본다)."""
-    body = {
+    """계획의 지문 — 무엇을 어디서 어디로 몇 건, 무엇이 막혔나 · 무엇이 생기나. 미리 본 뒤 원본
+    부서에 객체가 들어오거나 나가면 수가 달라지고, 그러면 적용하지 않는다(다시 미리 본다).
+
+    생기는 일(`warnings`)도 사람이 읽고 누른 것이다 — 그 사이 열람 제한의 부서나 받을 부서의
+    구성원이 바뀌면 미리 본 넓힘과 다른 것을 적용하게 된다. **없으면 지문에 안 넣는다** —
+    생기는 일이 없는 계획은 예전 지문 그대로다(올리기 전에 세운 계획도 적용된다)."""
+    body: dict[str, Any] = {
         "source": str(source.id),
         "target": str(target.id),
         "items": [(one.kind, one.count) for one in picked],
         "blockers": blockers,
     }
+    if warnings:
+        body["warnings"] = warnings
     raw = json.dumps(body, ensure_ascii=False, sort_keys=True)
     return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
@@ -576,12 +717,22 @@ def _reassign_out(
     *,
     fingerprint: str,
     moved: dict[str, int] | None = None,
+    warnings: list[str] | None = None,
+    notes: list[str] | None = None,
+    followed: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """작업 결과(`jobs.result`) — 작업 화면 · 통폐합 창이 같은 모양을 그린다.
 
+    `warnings` 는 막지는 않지만 옮기면 생기는 일(`_effects`)이다 — `errors`(막는 것)에 섞지
+    않는다. 작업의 공통 판정이 `errors` 가 있는 계획의 적용을 거절한다(JOBS-0011).
+    `notes` 는 그 일을 피하는 안내(「열람 제한」 도 선택)다 — 「확인할 것」 의 수에 안 든다.
+    `followed` 는 적용이 다 옮긴 뒤 따라 바꾼 것(`_follow`) — 계획에서는 빈 사전이다. 옮긴 수
+    (`moved` · `total`)에 넣지 않는다 — 이 부서가 가진 것이 아니다.
+
     `counts` 를 쓰지 않는다 — 작업의 공통 판정(홈의 「적용 대기」 · 알림)은 `counts` 를 일괄
     입력의 새로 · 고침 · 오류로 읽는다. 그 이름이면 옮길 것이 있어도 「바뀌는 것 없음」 으로
-    빠진다(사진 일괄 업로드의 `tally` 와 같은 까닭). 적용할 것이 있나는 `ok` 가 말한다."""
+    빠진다(사진 일괄 업로드의 `tally` 와 같은 까닭). 적용할 것이 있나는 `ok` 가 말한다.
+    `warnings` 는 적용을 막지 않는 경고다(`errors` 는 막는 것)."""
     applied = moved is not None
     items: list[dict[str, Any]] = []
     for one in picked:
@@ -599,6 +750,8 @@ def _reassign_out(
     summary = f"{head}: {shown or '없음'} ({source.name} → {target.name})"
     if blockers:
         summary += f" · 막힘 {len(blockers)}"
+    if warnings:
+        summary += f" · 확인할 것 {len(warnings)}"
     return {
         "reassign": True,
         "applied": applied,
@@ -610,7 +763,10 @@ def _reassign_out(
         "items": items,
         "total": total,
         "moved": moved or {},
+        "followed": dict(followed or {}),
         "errors": blockers,
+        "warnings": list(warnings or []),
+        "notes": list(notes or []),
         "summary": summary,
         "fingerprint": fingerprint,
     }
@@ -619,13 +775,17 @@ def _reassign_out(
 def plan_reassign(
     db: Session, *, slug: str, target_slug: str, kinds: list[str]
 ) -> dict[str, Any]:
-    """통폐합의 **계획** — 무엇이 몇 건 옮겨지나 · 겹쳐서 막히는 것. 아무것도 바꾸지 않는다."""
-    source, target, picked = _reassign_parts(
+    """통폐합의 **계획** — 무엇이 몇 건 옮겨지나 · 겹쳐서 막히는 것 · 옮기면 생기는 일.
+    아무것도 바꾸지 않는다."""
+    source, target, picked, available = _reassign_parts(
         db, slug=slug, target_slug=target_slug, kinds=kinds
     )
     blockers = _blockers(db, source, target, picked)
-    mark = _reassign_fingerprint(source, target, picked, blockers)
-    return _reassign_out(source, target, picked, blockers, fingerprint=mark)
+    warnings, notes = _effects(db, source, target, available, picked)
+    mark = _reassign_fingerprint(source, target, picked, blockers, warnings)
+    return _reassign_out(
+        source, target, picked, blockers, fingerprint=mark, warnings=warnings, notes=notes
+    )
 
 
 def reassign(
@@ -654,16 +814,18 @@ def reassign(
 
     `fingerprint` 를 주면 지금 계획이 미리 본 계획과 같을 때만 옮긴다.
     """
-    source, target, picked = _reassign_parts(
+    source, target, picked, available = _reassign_parts(
         db, slug=slug, target_slug=target_slug, kinds=kinds
     )
     blockers = _blockers(db, source, target, picked)
-    mark = _reassign_fingerprint(source, target, picked, blockers)
+    # 옮기기 **전에** 센다 — 옮긴 뒤에는 누가 원본 부서에 있었는지 모른다.
+    warnings, notes = _effects(db, source, target, available, picked)
+    mark = _reassign_fingerprint(source, target, picked, blockers, warnings)
     if fingerprint and mark != fingerprint:
         raise Conflict(
             code("JOBS", 20),
-            "미리 본 것과 달라졌습니다 — 그 사이에 원본 부서의 자료가 바뀌었습니다. 아무것도 "
-            "옮기지 않았으니 다시 미리 보고 적용하세요.",
+            "미리 본 것과 달라졌습니다 — 그 사이에 원본 부서의 자료(또는 확인할 것)가 "
+            "바뀌었습니다. 아무것도 옮기지 않았으니 다시 미리 보고 적용하세요.",
         )
     if blockers:
         raise Conflict(code("WORKSPACES", 16), " / ".join(blockers))
@@ -684,6 +846,12 @@ def reassign(
             count = one.move(db, source.id, target.id)
         moved[one.kind] = count
         done += count
+    # 다 옮긴 **뒤에** — 원본에 멤버 · 객체가 남았나를 보고 따라 바꾼다(남긴 결과의 열람 범위).
+    # 아래 통폐합 기록보다 먼저다: 따라 바꾸는 쪽이 이 원본의 **앞선** 통폐합 기록을 읽는다.
+    followed = _follow(db, source, target, available, moved)
+    # 옮겨진 것을 보고 따라 할 일 — 고르지 않은 종류의 모듈도(데이터 규칙: 객체가 옮겨지면 두
+    # 부서 규칙의 다음 확인을 기준선으로).
+    extensions.workspace_moved(db, source.id, target.id, moved)
     if progress is not None:
         progress("기록", done, total)
     audit.record(
@@ -694,11 +862,26 @@ def reassign(
         target_id=source.id,
         target_label=source.name,
         workspace_id=source.id,
-        changes={"target": target.slug, "moved": moved},
+        # 확인하고 적용한 「생기는 일」 도 함께 — 반년 뒤 「그 규칙이 왜 아무에게도 안
+        # 맞나」 를 물을 때, 적용한 사람이 그것을 알고 눌렀는지가 여기 남는다. 따라 바꾼 것도
+        # — 「왜 받을 부서 사람이 그 남긴 결과를 여나」 를 여기서 답한다.
+        changes={"target": target.slug, "moved": moved}
+        | ({"followed": followed} if followed else {})
+        | ({"warnings": warnings} if warnings else {}),
         reason=f"{source.name} → {target.name}",
     )
     db.flush()
-    return _reassign_out(source, target, picked, blockers, fingerprint=mark, moved=moved)
+    return _reassign_out(
+        source,
+        target,
+        picked,
+        blockers,
+        fingerprint=mark,
+        moved=moved,
+        warnings=warnings,
+        notes=notes,
+        followed=followed,
+    )
 
 
 def _step(
@@ -769,7 +952,43 @@ def _member_out(db: Session, member: WorkspaceMember) -> MemberOut:
     )
 
 
-def add_member(db: Session, *, workspace: Workspace, email: str, role: str) -> MemberOut:
+def _record_member(
+    db: Session,
+    *,
+    action: str,
+    actor: User | None,
+    workspace: Workspace,
+    user_id: uuid.UUID,
+    before: str | None,
+    after: str | None,
+) -> None:
+    """구성원 · 역할을 바꾼 기록 — 대상은 그 사람, 부서는 `workspace_id`(그 부서의 관리자가
+    변경 이력에서 본다). 계정 화면의 소속 변경(`account.workspaces_changed`)과 같은 대상 모양.
+
+    **권한이 실린 일이다** — 관리자 역할은 그 부서 객체를 고치는 권한이고, 열람 제한(ADR
+    0112)에서는 정한 부서의 구성원이 곧 가려진 타입 · 칸을 볼 사람이다. 안 남기면 「누가 언제
+    X 에게 그 권한을 주고 거뒀나」 를 아무도 답하지 못한다(2026-12-19 점검)."""
+    user = db.get(User, user_id)
+    audit.record(
+        db,
+        action=action,
+        actor=actor,
+        target_table="users",
+        target_id=user_id,
+        target_label=user.email if user else str(user_id),
+        workspace_id=workspace.id,
+        changes={"workspace": workspace.slug, "role": {"before": before, "after": after}},
+    )
+
+
+def add_member(
+    db: Session,
+    *,
+    workspace: Workspace,
+    email: str,
+    role: str,
+    actor: User | None = None,
+) -> MemberOut:
     if role not in ROLES:
         raise AppError(code("WORKSPACES", 8), f"모르는 역할입니다: {role}", status=400)
 
@@ -783,6 +1002,15 @@ def add_member(db: Session, *, workspace: Workspace, email: str, role: str) -> M
 
     member = WorkspaceMember(workspace_id=workspace.id, user_id=user.id, role=role)
     db.add(member)
+    _record_member(
+        db,
+        action=audit.WORKSPACE_MEMBER_ADDED,
+        actor=actor,
+        workspace=workspace,
+        user_id=user.id,
+        before=None,
+        after=role,
+    )
     db.commit()
     db.refresh(member)
     return _member_out(db, member)
@@ -804,7 +1032,14 @@ def manager_count(db: Session, workspace_id: uuid.UUID) -> int:
     )
 
 
-def set_role(db: Session, *, workspace: Workspace, user_id: uuid.UUID, role: str) -> MemberOut:
+def set_role(
+    db: Session,
+    *,
+    workspace: Workspace,
+    user_id: uuid.UUID,
+    role: str,
+    actor: User | None = None,
+) -> MemberOut:
     if role not in ROLES:
         raise AppError(code("WORKSPACES", 8), f"모르는 역할입니다: {role}", status=400)
 
@@ -820,13 +1055,26 @@ def set_role(db: Session, *, workspace: Workspace, user_id: uuid.UUID, role: str
             "부서의 마지막 관리자입니다. 다른 사람을 관리자로 올린 뒤에 바꾸세요.",
         )
 
+    before = member.role
     member.role = role
+    if before != role:
+        _record_member(
+            db,
+            action=audit.WORKSPACE_MEMBER_ROLE_CHANGED,
+            actor=actor,
+            workspace=workspace,
+            user_id=user_id,
+            before=before,
+            after=role,
+        )
     db.commit()
     db.refresh(member)
     return _member_out(db, member)
 
 
-def remove_member(db: Session, *, workspace: Workspace, user_id: uuid.UUID) -> None:
+def remove_member(
+    db: Session, *, workspace: Workspace, user_id: uuid.UUID, actor: User | None = None
+) -> None:
     member = membership_of(db, workspace_id=workspace.id, user_id=user_id)
     if member is None:
         raise NotFound(code("WORKSPACES", 11), "이 부서의 멤버가 아닙니다.")
@@ -835,6 +1083,15 @@ def remove_member(db: Session, *, workspace: Workspace, user_id: uuid.UUID) -> N
             code("WORKSPACES", 12),
             "부서의 마지막 관리자입니다. 다른 사람을 관리자로 올린 뒤에 빼세요.",
         )
+    _record_member(
+        db,
+        action=audit.WORKSPACE_MEMBER_REMOVED,
+        actor=actor,
+        workspace=workspace,
+        user_id=user_id,
+        before=member.role,
+        after=None,
+    )
     db.delete(member)
     db.commit()
 
@@ -1168,9 +1425,12 @@ def apply_import(db: Session, rows: list[dict[str, Any]], *, actor: User) -> Imp
             db.add(workspace)
             db.flush()
             by_slug[slug] = workspace
+            # 화면으로 만든 것과 **같은 이름**(`workspace.created`) — 예전 이름
+            # `workspace.create` 는 화면 길에 기록이 없던 때의 것이다(2026-12-19). 두 이름이면
+            # 「부서를 만든 일」 을 찾는 사람이 한쪽만 찾는다.
             audit.record(
                 db,
-                action="workspace.create",
+                action=audit.WORKSPACE_CREATED,
                 actor=actor,
                 target_table="workspaces",
                 target_id=workspace.id,
@@ -1198,7 +1458,7 @@ def apply_import(db: Session, rows: list[dict[str, Any]], *, actor: User) -> Imp
         }
         audit.record(
             db,
-            action="workspace.update",
+            action=audit.WORKSPACE_UPDATED,
             actor=actor,
             target_table="workspaces",
             target_id=workspace.id,

@@ -152,6 +152,70 @@ def test_결과를_남기면_서버가_세어_그대로_두고_남긴_사람만�
         assert check.get(MetricAnalysisResult, uuid.UUID(body["id"])) is None
 
 
+def test_남긴_결과_목록은_결과_본문을_읽지_않고_내_부서는_한_번만_읽는다(
+    client: TestClient,
+    admin: Signed,
+    manager: Signed,
+    member: Signed,
+    department_scope: None,
+) -> None:
+    """「남긴 결과 보기」 · MCP `kept="list"` 는 본문 없이 나간다. 본문(결과 하나 100만 자 ·
+    100개 상한)까지 읽어 풀었다 버리던 때는 한 번 열 때마다 최대 1억 자를 읽었고, 부서로 좁힌
+    설치는 줄마다 내 부서를 다시 물었다(2026-12-19 점검)."""
+    from sqlalchemy import event, select
+    from sqlalchemy import inspect as sa_inspect
+
+    from app.database import SessionLocal
+    from app.modules.accounts.models import User
+    from app.modules.metrics import kept
+    from app.modules.metrics.models import MetricSavedAnalysis
+
+    _, monthly = _planted(client, admin)
+    slug = monthly["slug"]
+    shared = _save(
+        client,
+        manager,
+        slug,
+        "changes",
+        {},
+        name="팀 변화점",
+        workspace_slug=manager.workspace,
+    ).json()
+    for note in ("하나", "둘", "셋", "넷"):
+        made = client.post(
+            f"{_path(slug)}/{shared['id']}/results",
+            json={"note": note},
+            headers=member.headers,
+        )
+        assert made.status_code == 201, made.text
+
+    statements: list[str] = []
+
+    def heard(_c: Any, _cur: Any, statement: str, _p: Any, _ctx: Any, _many: bool) -> None:
+        statements.append(statement)
+
+    with SessionLocal() as fresh:
+        user = fresh.scalars(select(User).where(User.email == member.email)).one()
+        row = fresh.get(MetricSavedAnalysis, uuid.UUID(shared["id"]))
+        assert row is not None
+        engine = fresh.get_bind()
+        event.listen(engine, "before_cursor_execute", heard)
+        try:
+            shown, hidden = kept.listing(fresh, user, row)
+        finally:
+            event.remove(engine, "before_cursor_execute", heard)
+        assert len(shown) == 4 and hidden == 0
+        assert all("result" in sa_inspect(one).unloaded for one in shown), "본문은 안 읽는다"
+    reads = [one for one in statements if "FROM metric_analysis_results" in one]
+    assert reads and not any("metric_analysis_results.result" in one for one in reads)
+    # 내 부서 한 번 — 열람 제한 규칙이 있는 DB 면 규칙의 소속 판정이 한 번 더 묻는다.
+    asked = [one for one in statements if "FROM workspace_members" in one]
+    assert len(asked) <= 2, asked
+    listed = _results(client, member, slug, shared["id"])
+    assert sorted(one["note"] for one in listed["items"]) == sorted(["하나", "둘", "셋", "넷"])
+    assert all(one["result"] is None for one in listed["items"])
+
+
 def test_부서와_함께_쓰는_분석은_부서_관리자가_홈에_올리고_뷰_지표와_한_줄에_선다(
     client: TestClient, admin: Signed, manager: Signed, member: Signed
 ) -> None:

@@ -15,6 +15,9 @@ from __future__ import annotations
 import csv
 import io
 import json
+from collections.abc import Callable, Iterable, Iterator
+from functools import partial
+from pathlib import Path
 from typing import Any
 
 import httpx
@@ -23,6 +26,7 @@ from app.config import get_settings
 from app.modules.datasources import odata, retry
 from app.modules.datasources.models import DataSource
 from app.modules.datasources.odata import Auth, Fetched
+from app.modules.ontology import conversion
 from app.shared import tabular
 from app.shared.errors import AppError, code
 
@@ -131,6 +135,40 @@ def core_shape(source: DataSource) -> str:
 CORE_DELETED = "deleted"
 
 
+def deleted_mark(value: Any) -> bool | None:
+    """무덤 표시 칸의 값 → 참(지워짐) · 거짓(산 행) · None(읽지 못함 — 부르는 쪽이 산 행으로
+    보고 그 까닭을 남긴다).
+
+    **분명한 참값만 지워짐이다.** CSV 는 값이 모두 글자라, 파이썬 참거짓으로 보면 `"false"` ·
+    `"0"` · `"N"` 도 참이 된다 — 원천이 연동 지침서(§3.2)대로 `deleted` 열을 더하고 산 행에
+    `false` 를 적은 날, 그 소스의 객체가 값 하나 안 바뀐 채 전부 사용 중지됐다(2026-12-19
+    점검). 글자는 **일괄 입력의 참/거짓 어휘**(`conversion.TRUE_WORDS` · `FALSE_WORDS`)로
+    읽는다 — 같은 칸을 예/아니오 속성으로도 받으면 그 어휘로 읽히므로, 따로 두면 「속성은
+    거짓인데 사용 중지」 가 생긴다. 숫자는 1 · 0 만, 빈 값 · null · 칸 없음은 산 행이다.
+    """
+    if value is None:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int | float):
+        if value == 1:
+            return True
+        return False if value == 0 else None
+    text = str(value).strip().lower()
+    if not text:
+        return False
+    if text in conversion.TRUE_WORDS:
+        return True
+    if text in conversion.FALSE_WORDS:
+        return False
+    return None
+
+
+def is_deleted(row: dict[str, Any]) -> bool:
+    """이 행이 무덤인가 — 무덤 표시가 **분명한 참**일 때만(`deleted_mark`)."""
+    return deleted_mark(row.get(CORE_DELETED)) is True
+
+
 def core_row(item: dict[str, Any]) -> dict[str, Any]:
     """한 행을 평평하게 — `properties` 를 펴고 봉투를 위에 얹는다."""
     values = item.get("properties")
@@ -172,13 +210,17 @@ def unreachable(caught: httpx.HTTPError) -> str:
     return f"코어 창구에 닿지 못했습니다: {caught}"
 
 
-def _core_client(auth: Auth, transport: httpx.BaseTransport | None) -> httpx.Client:
+def _core_client(auth: Auth, transport: httpx.BaseTransport | None, url: str) -> httpx.Client:
+    """`url` 의 origin 밖으로는 넘겨도 따라가지 않는다(`odata.stay_within`) — 포털 뒤의
+    허브는 세션이 끝나면 다른 호스트의 로그인으로 넘기고, 이름 붙은 머리글의 비밀은 그리로
+    따라갔다."""
     return httpx.Client(
         timeout=httpx.Timeout(odata.TIMEOUT_SECONDS, connect=CONNECT_SECONDS),
         transport=transport,
         headers={"Accept": "application/json", **auth.headers()},
         auth=auth.basic(),
         follow_redirects=True,
+        event_hooks={"request": [odata.stay_within(url)]},
     )
 
 
@@ -224,7 +266,7 @@ def _core_pages(
     out = Fetched()
     current = cursor or None
     try:
-        with _core_client(auth, transport) as client:
+        with _core_client(auth, transport, url) as client:
             while out.pages < MAX_PAGES:
                 params = {"limit": str(page_size), **(extra_params or {})}
                 if since:
@@ -312,12 +354,12 @@ def last_alive_per_key(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     last: dict[str, int] = {}
     for index, one in enumerate(rows):
         key = one.get("key")
-        if key not in (None, "") and not one.get(CORE_DELETED):
+        if key not in (None, "") and not is_deleted(one):
             last[str(key)] = index
     return [
         one
         for index, one in enumerate(rows)
-        if one.get(CORE_DELETED)
+        if is_deleted(one)
         or one.get("key") in (None, "")
         or last.get(str(one.get("key"))) == index
     ]
@@ -461,9 +503,10 @@ def core_catalog(
     *, base_url: str, auth: Auth, transport: httpx.BaseTransport | None
 ) -> dict[str, Any]:
     """상대가 **무엇을 열어 뒀나.** 대응을 손으로 옮겨 적지 않게 하는 자리."""
+    url = f"{base_url.rstrip('/')}/core"
     try:
-        with _core_client(auth, transport) as client:
-            response = client.get(f"{base_url.rstrip('/')}/core")
+        with _core_client(auth, transport, url) as client:
+            response = client.get(url)
             _raise_for_core(response)
             body = _core_body(response, "/api/core")
     except httpx.HTTPError as caught:
@@ -499,9 +542,10 @@ def core_definitions(
     params: dict[str, str] = {"known": known}
     if groups:
         params["groups"] = ",".join(groups)
+    url = f"{base_url.rstrip('/')}/core/sp-definitions"
     try:
-        with _core_client(auth, transport) as client:
-            response = client.get(f"{base_url.rstrip('/')}/core/sp-definitions", params=params)
+        with _core_client(auth, transport, url) as client:
+            response = client.get(url, params=params)
             if response.status_code == 404 and not _said_code(response).endswith("-CORE-0004"):
                 return None
             _raise_for_core(response)
@@ -584,6 +628,7 @@ def fetch_rest(
             headers={"Accept": "application/json", **auth.headers()},
             auth=auth.basic(),
             follow_redirects=True,
+            event_hooks={"request": [odata.stay_within(url)]},
         ) as client:
             while next_url and out.pages < MAX_PAGES:
                 params = dict(fixed)
@@ -642,7 +687,9 @@ def fetch_rest(
                     if not cursor:
                         next_url = None
                     elif cursor.startswith(("http://", "https://")):
-                        next_url = cursor
+                        # 다음 URL 은 등록한 곳(`url` 의 origin) 안일 때만 — 밖이면 비밀을
+                        # 싣기 전에 멈춘다(`odata.next_page`).
+                        next_url = odata.next_page(url, url, cursor)
                         fixed = {}
                     # 커서가 URL 이 아니면 같은 주소에 파라미터로 붙인다.
                 elif len(rows) < page_size:
@@ -661,8 +708,33 @@ def fetch_rest(
 
 
 # --- 파일 -----------------------------------------------------------------------
+#
+# **받는 바이트와 만드는 행에 상한이 있다**(2026-12-19 점검 D7). 예전에는 파일 전체를 받아
+# (`response.content` · `read_bytes()`) 모든 행을 만든 뒤에야 5만 행 상한으로 잘랐다 — 원천의
+# 내보내기가 200만 행(약 200MB)으로 커지면 동기화는 GB 단위 메모리를 쓴 끝에 「끊었습니다」 로
+# 아무것도 넣지 않았고, 앞 5행만 보여 주는 「미리 보기」 도 웹 프로세스에서 같은 일을 했다
+# (15MB · 10만 행 CSV 에 157MB).
+#
+#   크기    밝힌 크기(Content-Length · 파일 크기)가 `DATASOURCE_FILE_MAX_BYTES` 를 넘으면
+#           몸통을 받기 전에, 밝히지 않았으면 받다가 넘는 자리에서 멈춘다(`_read`).
+#   CSV     흘려 받으며 풀어 상한보다 한 행 더 읽은 곳에서 멈춘다 — 바이트도 그만큼만 받는다.
+#           미리 보기(앞 몇 행)는 파일 크기와 상관없이 앞 몇 KB 만 받는다.
+#   Excel   zip 이라 다 받아야 열린다. 행은 CSV 와 같은 자리에서 멈춘다.
+#   JSON    통째로 푼다 — 크기 상한이 그 메모리의 상한이다.
 
 FILE_FORMATS = ("csv", "xlsx", "json")
+#: 흘려 받고 읽는 조각의 크기(바이트).
+CHUNK = 64 * 1024
+#: 오류 응답에서 읽는 앞부분(바이트) — 문구에는 그중 300자를 싣는다.
+ERROR_HEAD = 4 * 1024
+#: CSV 의 글자를 읽는 차례 — `tabular.decode_text` 와 같다(UTF-8(BOM 벗김) → CP949).
+CSV_ENCODINGS = ("utf-8-sig", "cp949")
+
+Rows = list[dict[str, Any]]
+#: 연 파일의 바이트 조각을 행으로 — 잠깐의 실패로 다시 열면 처음부터 다시 불린다(읽기만 한다).
+Consume = Callable[[Iterator[bytes]], Rows]
+#: 파일을 열어 바이트 조각을 `Consume` 에 넘기는 쪽 — URL · 로컬 파일(`_read`) · 받은 바이트.
+Opener = Callable[[Consume], Rows]
 
 
 def _format_of(location: str, options: dict[str, Any]) -> str:
@@ -688,34 +760,61 @@ def _format_of(location: str, options: dict[str, Any]) -> str:
     )
 
 
-def _read_bytes(location: str, auth: Auth, transport: httpx.BaseTransport | None) -> bytes:
-    if location.startswith(("http://", "https://")):
-        try:
-            with httpx.Client(
-                timeout=odata.TIMEOUT_SECONDS,
-                transport=transport,
-                headers=auth.headers(),
-                auth=auth.basic(),
-                follow_redirects=True,
-            ) as client:
-                response = retry.get(client, location)
-        except httpx.HTTPError as caught:
-            raise AppError(
-                code("DATASOURCES", 13),
-                f"연결하지 못했습니다: {str(caught)[:300]}",
-                status=502,
-            ) from None
-        if response.status_code >= 400:
-            raise AppError(
-                code("DATASOURCES", 12),
-                f"HTTP {response.status_code}: {response.text[:300]}",
-                status=502,
-                details={"upstream_status": response.status_code},
-            )
-        return response.content
+def _mb(size: int) -> str:
+    """사람이 읽는 크기 — 1MB 아래는 KB 로."""
+    if size < 1024 * 1024:
+        return f"{size / 1024:,.1f}KB"
+    return f"{size / (1024 * 1024):,.1f}MB"
 
-    # 로컬 파일 — 허용 폴더 아래만. 아무 경로나 읽게 두면 이 화면이 서버의 모든 파일을 읽는
-    # 문이 된다.
+
+def _too_big(limit: int, size: int | None) -> AppError:
+    """받는 상한을 넘었다 — 다시 해도 같으므로 주소 · 응답 오류(사람 몫)다. `size` 는 밝힌
+    크기 — 모르면(받다가 넘음) None."""
+    what = (
+        f"파일({_mb(size)})이 받는 상한({_mb(limit)})보다 커서 읽지 않았습니다"
+        if size is not None
+        else f"파일이 받는 상한({_mb(limit)})을 넘어 읽다가 멈췄습니다"
+    )
+    return AppError(
+        code("DATASOURCES", 68),
+        f"{what} — 한 번에 받는 행은 {odata.MAX_ROWS:,}개까지입니다. 원천에서 나눠 "
+        "내보내거나, 운영자가 .env 의 DATASOURCE_FILE_MAX_BYTES 를 늘려야 합니다.",
+        status=502,
+        details={"limit_bytes": limit, "size_bytes": size},
+    )
+
+
+def _capped(chunks: Iterable[bytes], limit: int) -> Iterator[bytes]:
+    """받은 만큼을 세다가 상한을 넘으면 멈춘다 — 크기를 밝히지 않은 응답 · 그사이 커진 파일."""
+    total = 0
+    for chunk in chunks:
+        total += len(chunk)
+        if 0 < limit < total:
+            raise _too_big(limit, None)
+        yield chunk
+
+
+def _declared(response: httpx.Response) -> int | None:
+    """응답이 밝힌 몸통 크기(Content-Length) — 압축해 보냈으면 압축된 크기다(푼 것은 더
+    크다)."""
+    raw = response.headers.get("Content-Length", "").strip()
+    return int(raw) if raw.isdigit() else None
+
+
+def _error_head(response: httpx.Response) -> str:
+    """오류 응답 몸통의 앞부분 — 몸통 전부를 받지 않는다."""
+    head = bytearray()
+    for chunk in response.iter_bytes(ERROR_HEAD):
+        head += chunk
+        if len(head) >= ERROR_HEAD:
+            break
+    text = bytes(head[:ERROR_HEAD]).decode(response.encoding or "utf-8", errors="replace")
+    return text[:300]
+
+
+def _local_file(location: str) -> Path:
+    """로컬 파일 — 허용 폴더 아래만. 아무 경로나 읽게 두면 이 화면이 서버의 모든 파일을 읽는
+    문이 된다."""
     base = get_settings().datasource_dir
     if base is None:
         raise AppError(
@@ -734,10 +833,103 @@ def _read_bytes(location: str, auth: Auth, transport: httpx.BaseTransport | None
         )
     if not target.is_file():
         raise AppError(code("DATASOURCES", 34), f"파일이 없습니다: {location}", status=502)
-    return target.read_bytes()
+    return target
 
 
-def _rows_from_xlsx(raw: bytes, sheet: str) -> list[dict[str, Any]]:
+def _read(
+    location: str, auth: Auth, transport: httpx.BaseTransport | None, consume: Consume
+) -> Rows:
+    """파일을 열어 바이트를 **조각으로** `consume` 에 넘긴다 — URL 은 흘려 받고
+    (`retry.stream` — 잠깐의 실패면 처음부터 다시), 로컬 파일은 조각으로 읽는다. `consume` 이
+    멈추면 남은 몸통은 받지 않는다. 받는 상한(`DATASOURCE_FILE_MAX_BYTES`)은 밝힌 크기로 먼저,
+    받는 중에는 받은 만큼으로 본다."""
+    limit = get_settings().datasource_file_max_bytes
+    if location.startswith(("http://", "https://")):
+
+        def answered(response: httpx.Response) -> Rows:
+            if response.status_code >= 400:
+                raise AppError(
+                    code("DATASOURCES", 12),
+                    f"HTTP {response.status_code}: {_error_head(response)}",
+                    status=502,
+                    details={"upstream_status": response.status_code},
+                )
+            declared = _declared(response)
+            if declared is not None and 0 < limit < declared:
+                raise _too_big(limit, declared)
+            return consume(_capped(response.iter_bytes(CHUNK), limit))
+
+        try:
+            with httpx.Client(
+                timeout=odata.TIMEOUT_SECONDS,
+                transport=transport,
+                headers=auth.headers(),
+                auth=auth.basic(),
+                follow_redirects=True,
+                # 넘겨도 그 주소의 origin 밖으로는 따라가지 않는다(`odata.stay_within`).
+                event_hooks={"request": [odata.stay_within(location)]},
+            ) as client:
+                return retry.stream(client, location, answered)
+        except httpx.HTTPError as caught:
+            raise AppError(
+                code("DATASOURCES", 13),
+                f"연결하지 못했습니다: {str(caught)[:300]}",
+                status=502,
+            ) from None
+
+    target = _local_file(location)
+    size = target.stat().st_size
+    if 0 < limit < size:
+        raise _too_big(limit, size)
+    with target.open("rb") as handle:
+        return consume(_capped(iter(partial(handle.read, CHUNK), b""), limit))
+
+
+class _Chunks(io.RawIOBase):
+    """바이트 조각의 흐름을 읽기 전용 파일로 — `TextIOWrapper` 가 필요한 만큼만 당겨 푼다."""
+
+    def __init__(self, chunks: Iterator[bytes]) -> None:
+        super().__init__()
+        self._chunks = chunks
+        self._left = b""
+
+    def readable(self) -> bool:
+        return True
+
+    def readinto(self, buffer: Any) -> int:
+        while not self._left:
+            chunk = next(self._chunks, None)
+            if chunk is None:
+                return 0
+            self._left = chunk
+        size = min(len(buffer), len(self._left))
+        buffer[:size] = self._left[:size]
+        self._left = self._left[size:]
+        return size
+
+
+def _csv_rows(chunks: Iterator[bytes], *, encoding: str, limit: int | None) -> Rows:
+    """CSV — 흘려 풀며 **상한보다 한 행 더 읽은 곳에서 멈춘다**(끊겼는지 알려고). 바이트도
+    그만큼만 당긴다. 이 글자 판으로 못 풀면 `UnicodeDecodeError` 를 그대로 낸다 — 부르는 쪽이
+    다음 판으로 처음부터 다시 연다."""
+    out: Rows = []
+    with io.TextIOWrapper(
+        io.BufferedReader(_Chunks(chunks), CHUNK), encoding=encoding, newline=""
+    ) as text:
+        try:
+            for row in csv.DictReader(text):
+                # 열 이름의 앞뒤 공백은 사람 눈에 안 보이는 오타다(`tabular.parse_rows`).
+                out.append({(k or "").strip(): v for k, v in row.items() if k is not None})
+                if limit is not None and len(out) > limit:
+                    break
+        except csv.Error as caught:
+            raise AppError(
+                code("DATASOURCES", 10), f"CSV 를 읽을 수 없습니다: {caught}", status=502
+            ) from None
+    return out
+
+
+def _rows_from_xlsx(raw: bytes, sheet: str, limit: int | None = None) -> Rows:
     try:
         from openpyxl import load_workbook
     except ImportError:  # pragma: no cover - requirements 에 있다
@@ -755,44 +947,70 @@ def _rows_from_xlsx(raw: bytes, sheet: str) -> list[dict[str, Any]]:
         ) from None
     rows_iter = worksheet.iter_rows(values_only=True)
     header = [str(cell).strip() if cell is not None else "" for cell in next(rows_iter, ())]
-    out: list[dict[str, Any]] = []
+    out: Rows = []
     for values in rows_iter:
         if values is None or all(cell is None for cell in values):
             continue
         out.append({name: cell for name, cell in zip(header, values, strict=False) if name})
+        # 상한보다 한 행 더 읽은 곳에서 멈춘다 — 나머지 시트는 풀지 않는다.
+        if limit is not None and len(out) > limit:
+            break
     return out
 
 
-def parse_file(raw: bytes, *, fmt: str, sheet: str = "") -> list[dict[str, Any]]:
-    """바이트 → 행. CSV·JSON 은 일괄 입력와 같은 규칙(BOM 벗김, CP949 도 읽음,
-    `{"rows": [...]}` 허용)."""
-    if fmt == "xlsx":
-        return _rows_from_xlsx(raw, sheet)
+def _rows_from_json(raw: bytes, limit: int | None = None) -> Rows:
     try:
         text = tabular.decode_text(raw)
     except tabular.TabularError as caught:
         raise AppError(code("DATASOURCES", 10), str(caught), status=502) from None
-    if fmt == "json":
-        try:
-            data = json.loads(text)
-        except json.JSONDecodeError as caught:
-            raise AppError(
-                code("DATASOURCES", 10), f"JSON 을 읽을 수 없습니다: {caught}", status=502
-            ) from None
-        rows = (
-            data.get("rows", data.get("items", data.get("value")))
-            if isinstance(data, dict)
-            else data
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError as caught:
+        raise AppError(
+            code("DATASOURCES", 10), f"JSON 을 읽을 수 없습니다: {caught}", status=502
+        ) from None
+    rows = (
+        data.get("rows", data.get("items", data.get("value")))
+        if isinstance(data, dict)
+        else data
+    )
+    if not isinstance(rows, list):
+        raise AppError(
+            code("DATASOURCES", 10),
+            'JSON 은 객체의 배열이거나 {"rows": [...]} 여야 합니다.',
+            status=502,
         )
-        if not isinstance(rows, list):
-            raise AppError(
-                code("DATASOURCES", 10),
-                'JSON 은 객체의 배열이거나 {"rows": [...]} 여야 합니다.',
-                status=502,
-            )
-        return [one for one in rows if isinstance(one, dict)]
-    reader = csv.DictReader(io.StringIO(text))
-    return [{(k or "").strip(): v for k, v in row.items() if k is not None} for row in reader]
+    out = [one for one in rows if isinstance(one, dict)]
+    return out if limit is None else out[: limit + 1]
+
+
+def _parse(open_file: Opener, *, fmt: str, sheet: str, max_rows: int | None) -> Rows:
+    """연 파일 → 행. `max_rows` 를 주면 그보다 한 행 더 읽은 곳에서 멈춘다(끊겼는지 알려고)."""
+    if fmt == "csv":
+        for encoding in CSV_ENCODINGS:
+            try:
+                return open_file(partial(_csv_rows, encoding=encoding, limit=max_rows))
+            except UnicodeDecodeError:
+                continue  # 이 글자 판이 아니다 — 다음 판으로 처음부터 다시 연다
+        raise AppError(
+            code("DATASOURCES", 10),
+            "글자를 읽을 수 없습니다 — UTF-8 도 CP949 도 아닙니다. 엑셀에서 만든 파일이면 "
+            "「CSV UTF-8 (쉼표로 분리)」 로 저장하게 하세요.",
+            status=502,
+        )
+    if fmt == "xlsx":
+        return open_file(lambda chunks: _rows_from_xlsx(b"".join(chunks), sheet, max_rows))
+    return open_file(lambda chunks: _rows_from_json(b"".join(chunks), max_rows))
+
+
+def parse_file(
+    raw: bytes, *, fmt: str, sheet: str = "", max_rows: int | None = None
+) -> list[dict[str, Any]]:
+    """바이트 → 행. CSV·JSON 은 일괄 입력와 같은 규칙(BOM 벗김, CP949 도 읽음,
+    `{"rows": [...]}` 허용). `max_rows` 를 주면 그보다 한 행 더 읽은 곳에서 멈춘다."""
+    return _parse(
+        lambda consume: consume(iter([raw])), fmt=fmt, sheet=sheet, max_rows=max_rows
+    )
 
 
 def fetch_file(
@@ -804,8 +1022,12 @@ def fetch_file(
     transport: httpx.BaseTransport | None,
 ) -> Fetched:
     fmt = _format_of(location, options)
-    raw = _read_bytes(location, auth, transport)
-    rows = parse_file(raw, fmt=fmt, sheet=str(options.get("sheet") or ""))
+    rows = _parse(
+        partial(_read, location, auth, transport),
+        fmt=fmt,
+        sheet=str(options.get("sheet") or ""),
+        max_rows=max_rows,
+    )
     out = Fetched(pages=1)
     if len(rows) > max_rows:
         out.truncated = True

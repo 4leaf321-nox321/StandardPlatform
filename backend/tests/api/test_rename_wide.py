@@ -603,3 +603,34 @@ def test_끊어_옮기는_사이에_들어온_작은_id_의_줄도_다시_훑어
             db.flush()
     db.rollback()
     assert seen[-1] == late and len(seen) == 2, seen
+
+
+def test_공통_속성_키를_바꾸는_동안_앞서_끝낸_구현_타입에_들어온_객체도_옮긴다(
+    client: TestClient, admin: Signed, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """공통 속성은 구현 타입마다 차례로 값을 옮긴다 — 뒤 타입을 옮기는 동안 앞서 끝낸 타입에
+    옛 키로 들어온 객체는 그 타입의 바퀴가 이미 끝나 옛 키로 남았다(2026-12-19 점검). 커밋
+    바로 앞에서 한 번 더 훑는다."""
+    from tests.api.test_rename import _late_object, _racing
+
+    iface = _iface(client, admin)
+    _common(client, admin, iface, "cc")
+    one = _make_type(client, admin, label=f"선반 {_hex()}", interface_slugs=[iface])
+    two = _make_type(client, admin, label=f"밀링 {_hex()}", interface_slugs=[iface])
+    _make_object(client, admin, one, label="A", properties={"cc": "1공장"})
+    _make_object(client, admin, two, label="B", properties={"cc": "2공장"})
+    late = _racing(
+        monkeypatch,
+        lambda _owner, before: _late_object(before[0].id, {"cc": "3공장"}),
+        on_call=2,
+    )
+
+    path = f"interfaces/{iface}/properties/cc/rename-key"
+    done = _post(client, admin, path, to="site", apply=True)
+    assert done.status_code == 200, done.text
+    assert late, "뒤 타입의 값을 옮기는 사이에 객체를 넣지 못했다"
+    db.expire_all()
+    row = db.get(ObjectInstance, late[0])
+    assert row is not None and row.properties == {"site": "3공장"}, (
+        row.properties if row else None
+    )

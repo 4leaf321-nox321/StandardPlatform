@@ -20,7 +20,7 @@ import { jobsApi } from '@/modules/jobs/api'
 import type { Job } from '@/modules/jobs/api'
 import { objectApi } from '@/modules/objects/api'
 import { useObjectOptions } from '@/modules/objects/useObjectOptions'
-import type { ObjectRow } from '@/modules/objects/api'
+import type { MergeUnfilled, ObjectRow } from '@/modules/objects/api'
 import { ApiError } from '@/shared/api/client'
 import { useAuth } from '@/shared/auth/AuthContext'
 import { isManagerOf, isSystemAdmin } from '@/shared/auth/roles'
@@ -65,6 +65,11 @@ export function ObjectDeleteDialog({
   /** 작업으로 도는 중 — 가리키는 기록이 많아 수십 초 걸린다. */
   const [waiting, setWaiting] = useState(false)
   const [error, setError] = useState<ApiError | Error | null>(null)
+  /**
+   * 병합은 됐는데 채우지 않은 칸이 있다(부서를 넘는 병합에서 이긴 쪽 부서에 같은 유일 값이 있음) —
+   * 바로 이긴 쪽으로 가면 그 사실이 어디에도 안 남으니, 읽고 넘어가게 창에 세운다.
+   */
+  const [merged, setMerged] = useState<{ into: string; unfilled: MergeUnfilled[] } | null>(null)
 
   const blocked = Boolean(refs.data && refs.data.total > 0)
   const { user } = useAuth()
@@ -93,14 +98,24 @@ export function ObjectDeleteDialog({
   }, [refs.data])
 
   /** 가리키는 기록이 많으면 서버가 작업으로 가라고 한다(OBJECTS-96) — 넣고 끝까지 기다린다. */
-  async function viaJob(start: () => Promise<Job>): Promise<void> {
+  async function viaJob(start: () => Promise<Job>): Promise<Job> {
     setWaiting(true)
     try {
       const done = await jobsApi.waitFor((await start()).id)
       if (done.status !== 'done') throw new Error(done.error ?? '작업이 끝나지 않았습니다.')
+      return done
     } finally {
       setWaiting(false)
     }
+  }
+
+  /** 병합이 끝났다 — 채우지 않은 칸이 있으면 창에 세우고, 없으면 이긴 쪽으로 간다. */
+  function afterMerge(target: string, unfilled: MergeUnfilled[] | undefined) {
+    if (unfilled && unfilled.length > 0) {
+      setMerged({ into: target, unfilled })
+      return
+    }
+    onDone(target)
   }
 
   const tooMany = (caught: unknown) =>
@@ -124,11 +139,13 @@ export function ObjectDeleteDialog({
       } else if (choice === 'merge' && into) {
         try {
           const result = await objectApi.merge(typeSlug, object.id, into)
-          onDone(result.into)
+          afterMerge(result.into, result.unfilled)
         } catch (caught) {
           if (!tooMany(caught)) throw caught
-          await viaJob(() => objectApi.mergeJob(typeSlug, object.id, into))
-          onDone(into)
+          const done = await viaJob(() => objectApi.mergeJob(typeSlug, object.id, into))
+          // 작업의 결과는 요청의 답과 같은 모양이다(`run_rewrite_job`).
+          const unfilled = done.result?.unfilled
+          afterMerge(into, Array.isArray(unfilled) ? (unfilled as MergeUnfilled[]) : undefined)
         }
       }
     } catch (caught) {
@@ -150,10 +167,16 @@ export function ObjectDeleteDialog({
         : '삭제'
 
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()}>
+    <Dialog
+      open
+      // 병합한 뒤에 닫으면 이긴 쪽으로 간다 — 이 객체는 이미 지워졌다.
+      onOpenChange={(open) => !open && (merged ? onDone(merged.into) : onClose())}
+    >
       <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-lg">
         <DialogHeader>
-          <DialogTitle>{object.label} 을(를) 삭제합니다</DialogTitle>
+          <DialogTitle>
+            {object.label} 을(를) {merged ? '병합했습니다' : '삭제합니다'}
+          </DialogTitle>
           <DialogDescription>
             목록에서 사라집니다. <b>기록은 남습니다</b> — 첨부와 감사 기록이 밖에 있어서, 지운
             흔적까지 없애면 그것들이 무엇을 가리키는지 설명할 수 없게 됩니다.
@@ -167,7 +190,7 @@ export function ObjectDeleteDialog({
         )}
         {refs.error && <ErrorNotice error={refs.error} />}
 
-        {refs.data && summary && (
+        {refs.data && summary && !merged && (
           <div className="space-y-3 text-sm">
             {summary.props + summary.rels === 0 ? (
               <p className="text-muted-foreground">이 객체를 가리키는 것이 없습니다.</p>
@@ -326,18 +349,42 @@ export function ObjectDeleteDialog({
         )}
         {error && <ErrorNotice error={error} />}
 
+        {merged && (
+          <div className="space-y-1 rounded-md border p-3 text-sm" role="status">
+            <p className="font-medium text-amber-700 dark:text-amber-400">
+              병합했습니다 — 채우지 않은 칸이 있습니다
+            </p>
+            <ul className="space-y-0.5 text-xs">
+              {merged.unfilled.map((one) => (
+                <li key={one.key}>
+                  「{one.label}」 — {one.reason}
+                </li>
+              ))}
+            </ul>
+            <p className="text-muted-foreground text-xs">
+              그 칸은 이긴 쪽에서 비어 있습니다 — 필요하면 이긴 쪽에서 직접 수정하세요.
+            </p>
+          </div>
+        )}
+
         <DialogFooter>
-          <Button variant="outline" onClick={onClose} disabled={busy}>
-            취소
-          </Button>
-          <Button
-            variant={choice === 'merge' && blocked ? 'default' : 'destructive'}
-            disabled={!canRun}
-            onClick={() => void run()}
-          >
-            {busy && <Loader2 className="mr-1 size-3.5 animate-spin" />}
-            {runLabel}
-          </Button>
+          {merged ? (
+            <Button onClick={() => onDone(merged.into)}>이긴 쪽 열기</Button>
+          ) : (
+            <>
+              <Button variant="outline" onClick={onClose} disabled={busy}>
+                취소
+              </Button>
+              <Button
+                variant={choice === 'merge' && blocked ? 'default' : 'destructive'}
+                disabled={!canRun}
+                onClick={() => void run()}
+              >
+                {busy && <Loader2 className="mr-1 size-3.5 animate-spin" />}
+                {runLabel}
+              </Button>
+            </>
+          )}
         </DialogFooter>
       </DialogContent>
     </Dialog>

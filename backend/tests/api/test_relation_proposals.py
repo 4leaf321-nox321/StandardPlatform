@@ -18,7 +18,9 @@ from fastapi.testclient import TestClient
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.modules.accounts.models import User
 from app.modules.audit.models import AuditEntry
+from app.modules.objects import proposals
 from app.modules.objects.models import ObjectRelation, RelationProposal
 from app.modules.workspaces.models import Workspace
 from tests.api.conftest import Signed, _make_user, maintenance_counts
@@ -29,6 +31,7 @@ from tests.api.test_ontology import (
     _make_relation,
     _make_type,
 )
+from tests.api.test_view_scope import _elsewhere
 
 
 def _propose(
@@ -692,6 +695,38 @@ def test_끝을_지우면_목록과_검토함에서_빠지고_확정은_거절�
     assert refused.json()["error"]["code"].endswith("OBJECTS-0141")
     cleared = _decide(client, admin, first["id"], "reject", note="공급사 삭제됨")
     assert cleared.status_code == 200, cleared.text
+
+
+def test_못_보는_도착이_삭제돼도_확정의_거절에_그_이름을_싣지_않는다(
+    client: TestClient, admin: Signed, manager: Signed, db: Session, department_scope: None
+) -> None:
+    """확정 앞의 검사(`proposals._ready` — 검토함의 미리 보기 · 적용이 함께 쓴다)는 끝이
+    삭제됐으면 그 끝의 이름을 실어 거절한다(OBJECTS-141). 검토함은 출발만 보이면 제안을 내므로
+    적용하는 사이 못 보는 도착이 삭제되면, 상세가 404 인 객체의 이름이 적용의 답과 결정 기록의
+    말에 섰다. 못 보면 안 지웠을 때처럼 「이을 객체를 찾을 수 없습니다」(OBJECTS-28,
+    ADR 0112)."""
+    tag = uuid.uuid4().hex[:6]
+    part, vendor, kind = _pair(client, admin)
+    far = _elsewhere(client, admin)
+    bolt = _make_object(client, admin, part, label=f"볼트{tag}")
+    secret = _make_object(client, admin, vendor, label=f"비밀공급사{tag}", workspace_slug=far)
+    proposal = _propose(client, admin, part, bolt["id"], kind, secret["id"])["proposal"]
+    gone = client.delete(f"/api/objects/{vendor}/{secret['id']}", headers=admin.headers)
+    assert gone.status_code == 204, gone.text
+    row = _row(db, proposal["id"])
+
+    def decider(who: Signed) -> User:
+        found = db.scalar(select(User).where(User.email == who.email))
+        assert found is not None
+        return found
+
+    denied = proposals.blocker(db, decider(manager), row)
+    assert denied is not None and denied.code.endswith("OBJECTS-0028"), denied
+    assert f"비밀공급사{tag}" not in denied.message
+    # 보는 사람에게는 그대로 「삭제됨」 — 거절하거나 되살린 뒤 확정한다.
+    seen = proposals.blocker(db, decider(admin), row)
+    assert seen is not None and seen.code.endswith("OBJECTS-0141"), seen
+    assert f"비밀공급사{tag}" in seen.message
 
 
 def test_합치면_제안이_이긴_쪽으로_옮겨지고_같은_제안은_하나로(

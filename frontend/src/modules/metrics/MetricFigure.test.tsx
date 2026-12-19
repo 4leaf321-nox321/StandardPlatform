@@ -9,9 +9,14 @@ import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const metricsApi = vi.hoisted(() => ({ series: vi.fn() }))
+/** 그림 도구가 그리다 멈춘 때를 흉내 낸다. */
+const chart = vi.hoisted(() => ({ broken: false }))
 vi.mock('@/modules/metrics/api', () => ({ metricsApi }))
 vi.mock('@/shared/charts', () => ({
-  Chart: ({ data }: { data: unknown[] }) => <div>그림 {data.length}기간</div>,
+  Chart: ({ data }: { data: unknown[] }) => {
+    if (chart.broken) throw new Error('그림 도구가 멈췄습니다')
+    return <div>그림 {data.length}기간</div>
+  },
 }))
 
 import { figureMarker, metricSource } from '@/modules/metrics/MetricFigure'
@@ -114,5 +119,61 @@ describe('문서 속 지표 그림', () => {
       await screen.findByText(/지표 「gone」 를 읽을 수 없습니다 — 없는 지표입니다/),
     ).toBeInTheDocument()
     expect(screen.getByText(/지난 판을 보는 중이지만 이 그림은 지금 값입니다/)).toBeInTheDocument()
+  })
+})
+
+describe('문서 속 지표 그림 — 본문의 표시 하나가 화면을 넘어뜨리지 않는다(2026-12-19 점검 C5)', () => {
+  beforeEach(() => {
+    metricsApi.series.mockReset()
+    chart.broken = false
+  })
+
+  it('slug 가 서버의 꼴이 아닌 표시는 부르지 않고 「읽을 수 없습니다」 를 적는다', async () => {
+    // 전에는 `%2F` · `%3F` 를 푼 slug 를 경로에 그대로 붙여 `/api/metrics/../health?/series`, 곧
+    // `/api/health` 를 불렀고, 그 답을 추이로 그리다 객체 상세 화면 전체가 오류가 됐다.
+    metricsApi.series.mockResolvedValue({ status: 'ok', version: 'v0.4.124' })
+    show(
+      '앞 문단\n\n![개요](metric:..%2Fhealth%3F)\n\n![](metric:Cases?split=x)\n\n' +
+        '![](metric:%E0%A4%A)\n\n![](metric:)\n\n뒤 문단',
+    )
+    expect(
+      await screen.findByText(
+        '지표 「../health?」 를 읽을 수 없습니다 — 표시의 지표 slug 는 소문자로 시작하는 영문 · 숫자 · 밑줄 32자 이내여야 합니다.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByText('개요')).toBeInTheDocument()
+    expect(screen.getByText(/^지표 「Cases」 를 읽을 수 없습니다/)).toBeInTheDocument()
+    expect(screen.getByText(/^지표 「\(비어 있음\)」 를 읽을 수 없습니다/)).toBeInTheDocument()
+    // 못 푸는 `%` 도 캡션만 남기지 않고 지표 그림 자리에 까닭을 적는다.
+    expect(screen.getAllByText(/를 읽을 수 없습니다 — 표시의 지표 slug/)).toHaveLength(4)
+    expect(screen.getByText('앞 문단')).toBeInTheDocument()
+    expect(screen.getByText('뒤 문단')).toBeInTheDocument()
+    expect(metricsApi.series).not.toHaveBeenCalled()
+    // 열 지표가 없으니 「지표 열기」 도 달지 않는다.
+    expect(screen.queryByRole('link', { name: '지표 열기' })).toBeNull()
+  })
+
+  it('추이가 아닌 답은 그리지 않고 까닭을 적는다', async () => {
+    metricsApi.series.mockResolvedValue({ status: 'ok', version: 'v0.4.124' })
+    show('![월 인입](metric:cases)\n\n뒤 문단')
+    expect(
+      await screen.findByText(
+        '지표 「cases」 를 읽을 수 없습니다 — 지표 추이가 아닌 답을 받았습니다.',
+      ),
+    ).toBeInTheDocument()
+    expect(screen.getByText('뒤 문단')).toBeInTheDocument()
+  })
+
+  it('그림 하나가 그리다 멈춰도 그 자리만 까닭을 적고 문서는 선다', async () => {
+    chart.broken = true
+    const quiet = vi.spyOn(console, 'error').mockImplementation(() => {})
+    metricsApi.series.mockResolvedValue(series())
+    show('# 보고\n\n![월 인입](metric:cases)\n\n뒤 문단')
+    expect(
+      await screen.findByText('지표 「cases」 를 표시하지 못했습니다 — 그림 도구가 멈췄습니다'),
+    ).toBeInTheDocument()
+    expect(screen.getByRole('heading', { name: '보고' })).toBeInTheDocument()
+    expect(screen.getByText('뒤 문단')).toBeInTheDocument()
+    quiet.mockRestore()
   })
 })

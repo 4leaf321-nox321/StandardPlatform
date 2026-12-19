@@ -9,7 +9,7 @@
  * 비우고 삭제했을 때 비운 남의 칸)을 그대로 말한다.
  */
 
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { Loader2, RotateCcw } from 'lucide-react'
 
@@ -63,6 +63,16 @@ export function DeletedObjectsDialog({
   const [busy, setBusy] = useState<Set<string>>(() => new Set())
   const [done, setDone] = useState<Record<string, UndeleteResult>>({})
   const [errors, setErrors] = useState<Record<string, Error>>({})
+  /** 마지막에 받은 쪽이 다 차지 않았다 — 서버 목록의 끝까지 받았다. */
+  const [ended, setEnded] = useState(false)
+  /**
+   * 지금 목록의 차례 — 검색어가 바뀌거나 창을 닫으면 늘어난다. 「더 보기」 는 보낸 때의 차례를
+   * 쥐고 있다가, 답이 왔을 때 차례가 바뀌었으면 그 답을 버린다(새 검색 결과를 옛 목록으로 덮지
+   * 않게, 새 검색이 도는 동안 불러오는 중 표시를 끄지 않게).
+   */
+  const generation = useRef(0)
+  /** 진행 중인 「더 보기」 — 검색어가 바뀌면 끊는다. */
+  const moreRequest = useRef<AbortController | null>(null)
 
   // 글자를 칠 때마다 묻지 않는다 — 잠깐 멈추면 처음부터 다시 읽는다.
   useEffect(() => {
@@ -74,6 +84,7 @@ export function DeletedObjectsDialog({
         .then((next) => {
           if (!alive) return
           setPage(next)
+          setEnded(next.items.length < PAGE)
           setLoadError(null)
         })
         .catch((caught: unknown) => {
@@ -86,23 +97,53 @@ export function DeletedObjectsDialog({
     return () => {
       alive = false
       window.clearTimeout(timer)
+      generation.current += 1
+      moreRequest.current?.abort()
+      moreRequest.current = null
     }
   }, [typeSlug, query])
 
+  const items = page?.items ?? []
+  /**
+   * 서버 목록에서 받은 줄 수 — **되살린 줄은 빼고 센다.** 되살린 줄은 결과를 보이려고 창에 남지만
+   * 서버의 지운 객체 목록에서는 빠진다. 창의 줄 수를 다음 쪽의 시작 자리로 보내면 되살린 수만큼
+   * 서버 차례가 당겨져 그만큼의 줄을 건너뛰었다(120건 중 3건을 되살리면 51~53번째가 끝내 안
+   * 나오고 「117 / 117개」 로 끝났다, 2026-12-19 점검 M1).
+   */
+  const listed = items.filter((row) => !done[row.id]).length
+
   async function more() {
     if (!page) return
+    const mine = generation.current
+    const controller = new AbortController()
+    moreRequest.current = controller
     setLoading(true)
     try {
-      const next = await objectApi.deleted(typeSlug, {
-        q: query.trim() || undefined,
-        limit: PAGE,
-        offset: page.items.length,
+      const next = await objectApi.deleted(
+        typeSlug,
+        { q: query.trim() || undefined, limit: PAGE, offset: listed },
+        { signal: controller.signal },
+      )
+      if (generation.current !== mine) return
+      setPage((before) => {
+        if (!before) return before
+        // 그사이 누가 더 지웠으면 차례가 밀려 받은 줄이 다시 온다 — 같은 줄을 두 번 두지 않는다.
+        const have = new Set(before.items.map((row) => row.id))
+        return {
+          items: [...before.items, ...next.items.filter((row) => !have.has(row.id))],
+          total: next.total,
+        }
       })
-      setPage({ items: [...page.items, ...next.items], total: next.total })
+      setEnded(next.items.length < PAGE)
     } catch (caught) {
-      setLoadError(caught instanceof Error ? caught : new Error(String(caught)))
+      if (generation.current === mine) {
+        setLoadError(caught instanceof Error ? caught : new Error(String(caught)))
+      }
     } finally {
-      setLoading(false)
+      if (generation.current === mine) {
+        moreRequest.current = null
+        setLoading(false)
+      }
     }
   }
 
@@ -112,6 +153,13 @@ export function DeletedObjectsDialog({
     try {
       const result = await objectApi.undelete(typeSlug, row.id)
       setDone((before) => ({ ...before, [row.id]: result }))
+      // 서버 목록에서 한 줄 빠졌다 — 전체 수도 함께 줄인다(받은 줄 수와 같은 것을 센다). 그사이
+      // 검색어가 바뀌어 그 줄이 없는 목록이면 그 목록의 수는 이미 그것을 뺀 것이다.
+      setPage((before) =>
+        before && before.items.some((one) => one.id === row.id)
+          ? { ...before, total: Math.max(0, before.total - 1) }
+          : before,
+      )
       onRestored()
     } catch (caught) {
       setErrors((before) => ({
@@ -126,8 +174,6 @@ export function DeletedObjectsDialog({
       })
     }
   }
-
-  const items = page?.items ?? []
 
   return (
     <Dialog open onOpenChange={(open) => !open && onClose()}>
@@ -171,10 +217,8 @@ export function DeletedObjectsDialog({
         </div>
 
         <div className="flex items-center justify-between text-sm">
-          <span className="text-muted-foreground">
-            {page ? `${items.length} / ${page.total}개` : ''}
-          </span>
-          {page && items.length < page.total && (
+          <span className="text-muted-foreground">{page ? `${listed} / ${page.total}개` : ''}</span>
+          {page && !ended && listed < page.total && (
             <Button size="sm" variant="outline" onClick={more} disabled={loading}>
               {loading && <Loader2 className="mr-1 size-4 animate-spin" />}더 보기
             </Button>
@@ -251,6 +295,16 @@ function DeletedRow({
           참조를 비우고 삭제한 객체입니다 — 되살려도 그때 비운 다른 객체의 칸과 끊은 관계는 돌아오지
           않습니다.
         </p>
+      )}
+      {/* 지운 동안 바뀐 정의 — 되살리면 맞추거나 알릴 것을 되살리기 전에 말한다. */}
+      {!result && row.can_undelete && (row.notes?.length ?? 0) > 0 && (
+        <div className="space-y-0.5 text-xs">
+          {row.notes?.map((one) => (
+            <p key={one} className="text-amber-700 dark:text-amber-400">
+              {one}
+            </p>
+          ))}
+        </div>
       )}
       {result && (
         <div className="space-y-0.5 text-xs" role="status">

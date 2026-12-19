@@ -172,6 +172,21 @@ def _request_timing_in_foreground() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def _access_log_right_away() -> Iterator[None]:
+    """접근 로그는 **모으지 않고 그 자리에서** 넣는다 — 운영은 모아서 따로 도는 스레드가
+    넣지만(2026-12-19 점검 B4), 요청 직후 접근 로그를 읽는 시험이 많고 시험마다 따로 띄운
+    앱이라 손으로 `flush()` 를 부를 자리가 없다. 모아 넣는 길은 `tests/api/test_access_log.py`
+    가 이것을 끄고 본다."""
+    from app.shared.access_log import writer
+
+    writer.background = False
+    writer.immediate = True
+    writer.discard()
+    yield
+    writer.discard()
+
+
+@pytest.fixture(autouse=True)
 def _no_real_ollama() -> Iterator[None]:
     """**진짜 Ollama 에 닿지 않는다**(ADR 0050) — 개발 PC 에는 떠 있고 CI 에는 없어, 서버
     화면을 부르는 시험의 답이 PC 마다 갈린다. 닿지 않는 것으로 두고, 보는 시험은 제 가짜를

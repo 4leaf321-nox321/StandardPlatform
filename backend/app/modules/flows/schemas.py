@@ -111,6 +111,16 @@ class StateFlowPreviewOut(BaseModel):
     """지난 90일의 감사 기록(수정만)에 이 흐름을 대어 본 것."""
 
 
+class StateFlowDeletePlanOut(BaseModel):
+    """흐름을 삭제하면 함께 삭제되는 기록(ADR 0121 §3 「삭제 확인에 그 수」) — 객체의 값 · 감사
+    기록은 그대로다."""
+
+    changes: int
+    """변경 기록 전부 — 흐름 안 · 밖(머문 날의 근거)."""
+    off: int
+    """그중 흐름 밖 변경."""
+
+
 class FlowChangeOut(BaseModel):
     id: int
     object_id: uuid.UUID

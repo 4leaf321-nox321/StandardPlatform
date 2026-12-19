@@ -32,6 +32,10 @@ MAX_WORDS = 8
 MAX_GAP = 4
 #: 처음 나온 문장의 길이.
 SNIPPET_MAX = 240
+#: 한 편에서 찾는 글자의 끝 — 문서 한 편의 상한(`objects.documents.MAX_CHARS`)과 같다.
+#: 저장하는 길은 그보다 긴 본문을 받지 않지만, 이관 꾸러미처럼 상한을 안 보는 길로 들어와도
+#: 앞의 이만큼만 찾는다 — 한 편이 워커를 오래 쥐지 않게(C2, 2026-12-19).
+MAX_CHARS = 1_000_000
 
 #: 낱말 — 글자 · 숫자가 이어진 덩어리(어느 글자든). 밑줄은 이음 글자다.
 _WORD = re.compile(r"[^\W_]+")
@@ -42,7 +46,14 @@ _JOINABLE = re.compile(r"[ \t\u00a0\u3000\-\u2010\u2011\u2013_./\\()\uff08\uff09
 _FULL_OPEN = "\uff08"
 _FULL_CLOSE = "\uff09"
 #: 링크 · 그림 — 글까지 통째로 가린다(쓴 사람이 이미 고른 것).
-_LINK = re.compile(r"!?\[[^\]\n]*\]\([^)\n]*\)")
+#:
+#: **글 칸에서 `[` 를, 주소 칸에서 `]` 를 뺀다** — 그래야 한 자리의 훑기가 다음 링크의
+#: `[` · `]` 앞에서 끊겨 본문 길이에 비례해 끝난다. 빼지 않았을 때는 `[` 만 잔뜩 든 줄
+#: (또는 `](` 뒤에 `)` 가 없는 줄)에서 자리마다 줄 끝까지 다시 훑어 글자 수의 제곱만큼
+#: 걸렸다 — 4만 자 3.3초, 100만 자면 35분이고 그동안 정규식이 GIL 을 놓지 않아 워커가
+#: 통째로 섰다(C2, 2026-12-19). 주소 칸의 여는 괄호는 그대로 둔다 — 위키백과처럼 주소에
+#: 괄호가 든 링크도 첫 `)` 까지 가린다(전과 같다).
+_LINK = re.compile(r"!?\[[^\[\]\n]*\]\([^)\]\n]*\)")
 #: 맨 주소 · 객체 주소 · 사진 · 지표 그림 표시.
 _URL = re.compile(
     r"(?:https?://|ftp://|www\.)\S+"
@@ -312,9 +323,11 @@ def find(
     body: str, dictionary: Dictionary, *, skip: Iterable[uuid.UUID] = ()
 ) -> dict[uuid.UUID, Found]:
     """본문이 가리킨 객체마다 — `skip`(문서를 가진 객체 자신 · 이미 링크로 가리킨 것)은 뺀다.
-    빼는 객체는 다른 객체의 「같은 말에 맞은 다른 객체」 에도 들지 않는다."""
+    빼는 객체는 다른 객체의 「같은 말에 맞은 다른 객체」 에도 들지 않는다. 본문은 앞의
+    `MAX_CHARS` 자까지만 본다."""
     if not body or not len(dictionary):
         return {}
+    body = body[:MAX_CHARS]
     skipped = set(skip)
     text = _masked(body)
     found_words, joins = _words(text)
@@ -377,8 +390,10 @@ def find(
     return out
 
 
-#: 문장에서 지우는 마크다운 — 링크는 글만 남기고, 그림 · 강조 · 머리 표시는 뺀다.
-_SNIPPET_LINK = re.compile(r"!\[[^\]\n]*\]\([^)\n]*\)|\[([^\]\n]*)\]\([^)\n]*\)")
+#: 문장에서 지우는 마크다운 — 링크는 글만 남기고, 그림 · 강조 · 머리 표시는 뺀다. 칸의 모양은
+#: `_LINK` 와 같은 까닭으로 같다 — 「이 객체를 언급한 문서」 의 링크 문장은 링크의 자리
+#: (`services._link_span`)가 길면 자르지 않은 긴 글을 통째로 받는다(C2).
+_SNIPPET_LINK = re.compile(r"!\[[^\[\]\n]*\]\([^)\]\n]*\)|\[([^\[\]\n]*)\]\([^)\]\n]*\)")
 _SNIPPET_MARKS = re.compile(r"(\*\*|__|`|~~)")
 _SNIPPET_HEAD = re.compile(r"^\s*(?:#{1,6}\s+|>\s*|[-*+]\s+|\d+[.)]\s+)+")
 _SPACES = re.compile(r"\s+")
@@ -386,11 +401,20 @@ _SPACES = re.compile(r"\s+")
 
 def snippet(body: str, start: int, end: int, limit: int = SNIPPET_MAX) -> str:
     """`start:end` 가 든 **줄**에서 그 자리를 가운데 둔 문장 — 마크다운 표시는 걷는다. 줄이
-    길면 앞 · 뒤를 자르고 「…」 를 붙인다."""
-    line_start = body.rfind("\n", 0, start) + 1
-    line_end = body.find("\n", end)
+    길면 앞 · 뒤를 자르고 「…」 를 붙인다.
+
+    줄의 끝은 그 자리 앞뒤 `limit + 1` 자 안에서만 찾고 그 안만 베낀다 — 문장이 쓰는 것은 그
+    자리 앞뒤 `limit` 자까지라, 한 자 넓게 봐서 줄바꿈이 없으면 줄이 그 밖으로 이어진 것이고
+    그때도 자르는 자리 · 「…」 가 줄 전체로 정한 것과 같다. 전에는 찾은 이름마다 줄 전체를
+    훑고 베껴, 100만 자 한 줄에 이름 9만 개면 한 편이 18초였다(C2 보완, 2026-12-19)."""
+    reach = limit + 1
+    low = max(0, start - reach)
+    high = min(len(body), end + reach)
+    newline = body.rfind("\n", low, start)
+    line_start = newline + 1 if newline >= 0 else low
+    line_end = body.find("\n", end, high)
     if line_end < 0:
-        line_end = len(body)
+        line_end = high
     line = body[line_start:line_end]
     left, right = start - line_start, end - line_start
     head = tail = ""

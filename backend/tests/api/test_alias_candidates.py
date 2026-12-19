@@ -225,6 +225,29 @@ def test_다른_객체가_쓰는_별칭이면_막고_범위_밖_객체에는_안
     assert wrong.status_code == 422 and "OBJECTS-0113" in wrong.json()["error"]["code"]
 
 
+def test_이름과_같은_말을_붙이면_안_보였을_까닭을_부서와_열람_제한_둘로_말한다(
+    client: TestClient, admin: Signed
+) -> None:
+    """붙일 말이 그 객체의 이름(식별자)과 같으면 계획이 경고한다 — 찾은 사람에게 그 객체가
+    안 보였을 수 있다. 까닭은 부서 범위만이 아니라 시스템 관리자가 정한 열람 제한(ADR 0112)일
+    수도 있는데 「(부서 밖)」 으로만 말해, 검토자가 부서 일로 읽었다(2026-12-19 점검, A25 와
+    같은 모양)."""
+    tool = _make_type(client, admin, label="툴")
+    word = f"Nastran{uuid.uuid4().hex[:4]}"
+    assert _resolve(client, admin, tool, word) == "none"
+    (row,) = _candidates(client, admin, type=tool)
+    # 그 뒤에 그 이름의 객체가 생겼다(찾은 사람에게는 없거나 안 보였다).
+    target = _make_object(client, admin, tool, label=word)
+    plan = client.post(
+        f"/api/objects/alias-candidates/{row['id']}/attach",
+        json={"object_id": target["id"]},
+        headers=admin.headers,
+    )
+    assert plan.status_code == 200, plan.text
+    (warned,) = [one for one in plan.json()["warnings"] if "이름(식별자)과 같습니다" in one]
+    assert "부서 밖" in warned and "열람 제한" in warned, warned
+
+
 @pytest.mark.usefixtures("department_scope")
 def test_부서_관리자_이상만_보고_자기_부서_것에만_붙인다(
     client: TestClient, admin: Signed, member: Signed, db: Session

@@ -2,7 +2,7 @@
  * 데이터 규칙 화면(ADR 0120)이 지키는 것.
  *
  * - 저장 창은 **미리 보기를 본 뒤에만** 저장한다 — 무엇이든 바꾸면 다시 미리 본다.
- * - 데이터 품질의 구역은 규칙마다 수(볼 수 없으면 —)와 지난 확인을 말하고, 펼치면 위반 객체와
+ * - 데이터 품질의 구역은 규칙마다 수(확인 전이면 —)와 지난 확인을 말하고, 펼치면 위반 객체와
  *   단추를 보인다. 규칙이 없고 만들 수도 없는 사람에게는 자리를 띄우지 않는다.
  * - 객체 상세는 위반 중인 규칙과 근거를 띠로, 없으면 아무것도.
  */
@@ -144,7 +144,7 @@ describe('데이터 품질의 데이터 규칙 구역', () => {
   it('규칙마다 수와 지난 확인을 말하고, 펼치면 위반 객체와 단추', async () => {
     const { DataRulesSection } = await import('@/modules/rules/DataRulesSection')
     ruleApi.list.mockResolvedValue({
-      rules: [rule(), rule({ id: 'r2', name: '못 보는 칸', violations: null, last_run: null })],
+      rules: [rule(), rule({ id: 'r2', name: '확인 전', violations: null, last_run: null })],
       can_create: true,
     })
     ruleApi.get.mockResolvedValue({
@@ -190,6 +190,97 @@ describe('데이터 품질의 데이터 규칙 구역', () => {
         severity: 'info',
       }),
     )
+  })
+
+  it('확인이 대기 중이면 「지금 확인」 을 비활성화하고, 이미 대기 중이었다는 답은 그렇게 말한다', async () => {
+    const { DataRulesSection } = await import('@/modules/rules/DataRulesSection')
+    const detail = { ...rule(), objects: [], runs: [], hidden_note: null }
+    ruleApi.list.mockResolvedValue({ rules: [rule()], can_create: true })
+    ruleApi.get.mockResolvedValueOnce({ ...detail, check_queued: false })
+    ruleApi.get.mockResolvedValue({ ...detail, check_queued: true })
+    // 화면이 보기 전에 다른 사람이(또는 AI 가) 넣었다 — 서버는 더 넣지 않고 그렇게 답한다.
+    ruleApi.check.mockResolvedValue({ status: 'queued', already: true })
+    render(
+      <MemoryRouter>
+        <DataRulesSection />
+      </MemoryRouter>,
+    )
+    await userEvent.click(await screen.findByRole('button', { name: /양산인데 규격서 없음/ }))
+    await userEvent.click(await screen.findByRole('button', { name: '지금 확인' }))
+    expect(await screen.findByText(/이미 대기 중인 확인이 있습니다/)).toBeInTheDocument()
+    // 다시 읽은 상세가 대기 중이다 — 그 확인이 시작될 때의 조건으로 세므로 더 넣지 않는다.
+    expect(await screen.findByRole('button', { name: '확인 대기 중' })).toBeDisabled()
+    expect(ruleApi.check).toHaveBeenCalledTimes(1)
+  })
+
+  it('밤 확인의 차례가 오지 않은 규칙은 「이번 밤 못 돎」 과 까닭을 말한다', async () => {
+    const { DataRulesSection } = await import('@/modules/rules/DataRulesSection')
+    const skipped = {
+      started_at: '2026-12-03T05:50:00Z',
+      finished_at: '2026-12-03T05:50:00Z',
+      reason: 'timer',
+      state: 'skipped' as const,
+      total: null,
+      new: null,
+      gone: null,
+      baseline: false,
+      seconds: null,
+      message:
+        '이번 밤에는 확인하지 못했습니다 — 밤 확인 시간(30분) 안에 차례가 오지 않았습니다. 다음 밤에 먼저 확인합니다.',
+    }
+    ruleApi.list.mockResolvedValue({ rules: [rule({ last_run: skipped })], can_create: true })
+    ruleApi.get.mockResolvedValue({
+      ...rule({ last_run: skipped }),
+      objects: [],
+      runs: [skipped],
+      hidden_note: null,
+    })
+    render(
+      <MemoryRouter>
+        <DataRulesSection />
+      </MemoryRouter>,
+    )
+    // 수는 지난 확인의 것 그대로 — 그것이 오늘 센 수가 아니라고 곁에 적는다.
+    expect(await screen.findByText(/이번 밤 못 돎 — 수는 지난 확인의 것입니다/)).toBeInTheDocument()
+    expect(screen.getByText('3건')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /양산인데 규격서 없음/ }))
+    expect(await screen.findByText(/차례가 오지 않았습니다/)).toBeInTheDocument()
+  })
+
+  it('끝까지 센 확인의 덧말(넘었다가 내려와 기준선으로 다시 셈)도 상세에 보인다', async () => {
+    const { DataRulesSection } = await import('@/modules/rules/DataRulesSection')
+    // 기준선 표시는 규칙 쪽의 것만 — 이 확인은 새로 · 풀림을 비우고 말로 밝힌다(서버는 그 말을
+    // 모든 것을 보는 사람에게만 싣는다).
+    const crossing = {
+      started_at: '2026-12-03T05:20:00Z',
+      finished_at: '2026-12-03T05:20:09Z',
+      reason: 'timer',
+      state: 'ok' as const,
+      total: 4000,
+      new: null,
+      gone: null,
+      baseline: false,
+      seconds: 9,
+      message:
+        '지난 확인의 위반이 5,000건을 넘어 모두 적어 두지 못했습니다 — 이번 확인을 기준선으로 다시 셉니다.',
+    }
+    ruleApi.list.mockResolvedValue({
+      rules: [rule({ violations: 4000, last_run: crossing })],
+      can_create: true,
+    })
+    ruleApi.get.mockResolvedValue({
+      ...rule({ violations: 4000, last_run: crossing }),
+      objects: [],
+      runs: [crossing],
+      hidden_note: null,
+    })
+    render(
+      <MemoryRouter>
+        <DataRulesSection />
+      </MemoryRouter>,
+    )
+    await userEvent.click(await screen.findByRole('button', { name: /양산인데 규격서 없음/ }))
+    expect(await screen.findByText(/기준선으로 다시 셉니다/)).toBeInTheDocument()
   })
 
   it('규칙이 없으면 만드는 길을 한 줄로, 만들 수 없는 사람에게는 아무것도', async () => {

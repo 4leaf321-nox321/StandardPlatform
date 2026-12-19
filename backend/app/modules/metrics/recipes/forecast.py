@@ -182,15 +182,24 @@ class _Calendar:
 
     def _count(self, when: date) -> int:
         count = 0
-        current = self.origin
-        step = 1 if when >= current else -1
-        while current != when and abs(count) < 100_000:
+        current: date | None = self.origin
+        step = 1 if when >= self.origin else -1
+        while current is not None and current != when and abs(count) < 100_000:
             current = query.advance(current, step, self.grain)
             count += step
         return count
 
     def at(self, index: int) -> date:
-        return query.advance(self.origin, index, self.grain)
+        found = query.advance(self.origin, index, self.grain)
+        if found is None:
+            # 날짜로 적을 수 있는 범위(1 ~ 9999년) 밖 — 예전에는 500 이었다(2026-12-19 점검).
+            raise common.refuse(
+                38,
+                "예측할 기간이 날짜로 적을 수 있는 범위(1 ~ 9999년)를 넘어 예측하지 "
+                "않습니다 — 판매일 · 시간 칸의 먼 날짜(「종료 없음」 9999-12-31 · "
+                "0001-01-01 같은 표식)를 거르기로 빼고 봅니다.",
+            )
+        return found
 
     def label(self, index: int) -> str:
         return axes.period_label(self.at(index).isoformat(), self.grain)

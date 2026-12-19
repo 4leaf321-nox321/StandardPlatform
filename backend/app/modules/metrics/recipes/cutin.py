@@ -250,7 +250,8 @@ def run(
     started = 0
     for one in line:
         stop = axes.next_period(one.when, found.grain)
-        if one.when < at < stop:
+        # 9999년의 마지막 기간은 끝이 열렸다(다음이 없다) — 그 뒤의 날은 모두 그 안이다.
+        if one.when < at and (stop is None or at < stop):
             sides.append("boundary")
         elif one.when >= at:
             sides.append("after")
@@ -447,7 +448,7 @@ def _side(
 
 
 def _range_drill(
-    found: series.SeriesSet, built: spec_module.Built, start: date, stop: date
+    found: series.SeriesSet, built: spec_module.Built, start: date, stop: date | None
 ) -> DrillOut:
     ask = found.ask
     if found.axis == "cohort":

@@ -261,6 +261,87 @@ def test_부분_수정은_다른_속성을_안_건드린다(bot: Bot) -> None:
     assert patched["properties"] == {"power": 20, "memo": "점검함"}
 
 
+def _stage_type(bot: Bot) -> str:
+    """칸 하나(`stage` 단계)만 있는 부품 타입."""
+    slug = _uniq("part")
+    stage = {"key": "stage", "label": "단계", "data_type": "text"}
+    bot.call(
+        server.ontology_import,
+        {"types": [{"slug": slug, "label": "부품", "properties": [stage]}]},
+        apply=True,
+    )
+    return slug
+
+
+def test_고치기가_거절되면_별칭도_그대로고_별칭만_거절되면_저장된_칸을_함께_말한다(
+    client: TestClient, admin: Signed, bot: Bot
+) -> None:
+    """2026-12-19 점검 B6 — 진짜 앱에서. 읽은 뒤 남이 고친 객체에 낡은 `base_updated_at` 으로
+    단계와 별칭을 함께 보내면 고치기(PATCH)는 409(OBJECTS-0162)인데 별칭(PUT)은 저장됐고,
+    도구는 그 답(옛 단계가 든 객체)을 오류 없이 돌려줬다. 별칭만 거절되면 저장된 단계가
+    가려졌다."""
+    slug = _stage_type(bot)
+    bolt = bot.call(server.object_create, slug, label="BT-2041", properties={"stage": "양산"})
+    read_at = bolt["updated_at"]
+    person = client.patch(
+        f"/api/objects/{slug}/{bolt['id']}",
+        json={"description": "그 사이 사람이 화면에서 수정"},
+        headers=admin.headers,
+    )
+    assert person.status_code == 200, person.text
+
+    got = asyncio.run(
+        server.object_update(
+            bot.ctx,
+            slug,
+            bolt["id"],
+            properties={"stage": "단종"},
+            aliases=["BT2041"],
+            base_updated_at=read_at,
+        )
+    )
+    assert "OBJECTS-0162" in str(got.get("error")), got
+    now = bot.call(server.object_get, slug, bolt["id"])["object"]
+    assert now["properties"]["stage"] == "양산"
+    assert now["aliases"] == [], "거절된 고치기와 함께 보낸 별칭이 저장됐다"
+
+    # 별칭만 거절 — 같은 타입의 다른 객체가 이미 쓰는 별칭.
+    other = bot.call(server.object_create, slug, label="BT-2042")
+    bot.call(server.object_update, slug, other["id"], aliases=["BT2041"])
+    got = asyncio.run(
+        server.object_update(
+            bot.ctx, slug, bolt["id"], properties={"stage": "단종"}, aliases=["BT2041"]
+        )
+    )
+    assert "OBJECTS-0080" in str(got.get("error")), got
+    assert got["saved"]["properties"]["stage"] == "단종"
+    assert "별칭만 거절" in got["note"]
+    now = bot.call(server.object_get, slug, bolt["id"])["object"]
+    assert now["properties"]["stage"] == "단종" and now["aliases"] == []
+
+
+def test_멱등_키는_서버와_같은_모양으로_보내기_전에_본다(bot: Bot) -> None:
+    """2026-12-19 점검 B11 — 진짜 앱에서. 도구 설명의 예시대로 한글 키를 달면 요청이 나가기도
+    전에 httpx 가 `UnicodeEncodeError` 로 깨져, 서버의 안내(OBJECTS-0170)조차 못 받았다. 이제
+    도구가 서버와 같은 모양으로 미리 보고 읽을 수 있는 오류를 돌려주며, 아무것도 안 만든다."""
+    from app.modules.objects import idempotency
+
+    # 규칙이 두 벌이 아니다 — 모양이 갈리면 도구가 막거나 서버가 막는 키가 생긴다.
+    assert server._IDEMPOTENCY_KEY_SHAPE.pattern == idempotency._KEY_SHAPE.pattern
+    slug = _stage_type(bot)
+    for bad in ("점검기록-2026-12-19-1", "test record 1"):
+        got = asyncio.run(
+            server.object_create(bot.ctx, slug, label="12월 19일 점검", idempotency_key=bad)
+        )
+        assert "idempotency_key" in str(got.get("error")), got
+    assert bot.call(server.objects_list, slug)["total"] == 0
+
+    key = f"test-record-{uuid.uuid4().hex[:8]}"
+    first = bot.call(server.object_create, slug, label="12월 19일 점검", idempotency_key=key)
+    again = bot.call(server.object_create, slug, label="12월 19일 점검", idempotency_key=key)
+    assert again["id"] == first["id"]
+
+
 def test_이을_때_근거를_남긴다(bot: Bot) -> None:
     """**근거 없는 연결은 시간이 지나면 아무도 못 믿는다** — 기계가 이은 것이면
     더 그렇다."""
@@ -400,7 +481,15 @@ def test_읽기가_화면과_대칭이다(bot: Bot) -> None:
 
     bot.call(server.object_update, slug, small["id"], properties={"power": 7})
     history = bot.call(server.object_history, slug, small["id"])
-    assert history[0]["kind"] == "object" and "properties.power" in history[0]["changes"]
+    first = history["items"][0]
+    assert first["kind"] == "object" and "properties.power" in first["changes"]
+    # 쪽으로 온다 — 수가 먼저 오고, 더 오래된 기록은 `next_before` 로 넘긴다.
+    assert history["total"] == 2 and history["counts"] == {"object": 2, "relation": 0}
+    page = bot.call(server.object_history, slug, small["id"], limit=1, kind="object")
+    assert len(page["items"]) == 1 and page["next_before"] == page["items"][0]["id"]
+    older = bot.call(server.object_history, slug, small["id"], before=page["next_before"])
+    assert [one["action"] for one in older["items"]] == ["object.create"]
+    assert older["next_before"] is None
 
     refs = bot.call(server.object_references, slug, small["id"])
     assert refs["property_refs"] == [] and refs["relations"] == []
@@ -1543,7 +1632,7 @@ def test_이력의_그_값으로_되돌리고_상태도_고친다(bot: Bot) -> N
     bolt = bot.call(server.object_create, kind, label="볼트", properties={"w": "3"})
     bot.call(server.object_update, kind, bolt["id"], label="볼트(수정)", properties={"w": "4"})
 
-    first = bot.call(server.object_history, kind, bolt["id"])[-1]
+    first = bot.call(server.object_history, kind, bolt["id"])["items"][-1]
     back = bot.call(server.object_restore, kind, bolt["id"], first["id"])
     assert (back["label"], back["properties"]["w"]) == ("볼트", "3")
 

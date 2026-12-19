@@ -978,7 +978,9 @@ export function MetricDefinitionDialog({ existing, draft = null, onClose, onSave
               <p>
                 거르기를 통과한 기록 {shownNumber(plan.rows)}건 · 어림한 셀{' '}
                 {shownNumber(plan.estimated_cells)}개
-                {plan.period_from && ` · 기간 ${plan.period_from} ~ ${plan.period_to}`}
+                {/* 끝이 없으면(가장 늦은 기간이 9999년의 마지막 기간) 달력 끝까지다. */}
+                {plan.period_from &&
+                  ` · 기간 ${plan.period_from} ~ ${plan.period_to ?? '9999년 끝'}`}
                 {plan.overlap && ' · 겹침'}
               </p>
             )}

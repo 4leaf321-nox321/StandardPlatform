@@ -51,6 +51,13 @@ class UserOut(BaseModel):
     must_change_password: bool
     home_workspace_slug: str | None
     memberships: list[WorkspaceMembershipOut]
+    sees_everything: bool
+    """이 사람이 **모든 부서의 모든 객체 · 칸을** 보나 — 조회가 전원에게 열린 설치(또는 시스템
+    관리자)이면서 열람 제한(ADR 0112)이 하나도 안 걸리는 사람(`permissions.sees_everything`).
+    전부를 보고 미리 센 것(밤 그래프 계산 · Neo4j · SPARQL 사본)은 이 사람에게만 열린다 —
+    화면은 거짓이면 그것을 부르지 않는다(늘 403 이라 객체 상세마다 요청 하나와 콘솔 오류가
+    쌓였다, 2026-12-19 점검). 로그인 · 갱신 · `/me` 때의 값이라, 그 뒤에 바뀐 규칙은 다시 읽을
+    때 따라온다."""
 
 
 class PortalExchangeRequest(BaseModel):

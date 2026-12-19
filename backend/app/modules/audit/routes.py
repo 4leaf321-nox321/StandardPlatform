@@ -14,12 +14,28 @@ from app.database import get_db
 from app.modules.accounts.models import User
 from app.modules.audit.models import AccessLog, AuditEntry
 from app.modules.audit.schemas import AccessLogOut, AuditEntryOut
+from app.shared import extensions
 from app.shared.auth import current_user, require_system_admin
 from app.shared.errors import Forbidden, code
 from app.shared.pagination import MAX_LIMIT, Page, clamp_limit
 from app.shared.permissions import editable_owner_clause, is_any_manager
 
 router = APIRouter(prefix="/audit", tags=["audit"])
+
+
+def _out(row: AuditEntry, view: extensions.AuditView | None) -> AuditEntryOut:
+    """기록 한 줄 — 보는 사람에게 가릴 것이 있으면 그 모양으로(기록 자체는 그대로다)."""
+    out = AuditEntryOut.model_validate(row)
+    if view is None:
+        return out
+    return out.model_copy(
+        update={
+            "target_label": view.target_label,
+            "changes": view.changes,
+            "reason": view.reason,
+            "hidden_properties": list(view.hidden_properties),
+        }
+    )
 
 
 @router.get("/entries", response_model=Page[AuditEntryOut])
@@ -38,6 +54,11 @@ def list_entries(
     본다(`workspace_id`). 예전에는 어느 부서든 관리자이기만 하면 모든 부서의 기록 —
     남의 부서 객체 이름 · 바뀐 값 · 계정 일까지 — 이 다 보였다(2026-10-08). 부서가 없는
     기록(전역 자료 · 계정 · 정의)은 시스템 관리자의 일이라 시스템 관리자만 본다.
+
+    **자기 부서의 기록이라도 그 사람이 못 보는 것은 뺀다**(열람 제한, ADR 0112) — 객체
+    수정 기록은 속성 전체의 전 · 후를 담아, 칸 규칙으로 가린 단가가 재질 하나 고친 기록에서
+    그대로 보였고, 관계 기록은 못 보는 끝의 이름을 박아 두었다(2026-12-19 점검). 무엇을
+    가릴지는 기록을 남긴 도메인이 답한다(`extensions.audit_views` — 객체 이력과 같은 판정).
     """
     if not is_any_manager(db, user):
         raise Forbidden(code("AUDIT", 1), "부서 관리자만 볼 수 있습니다.")
@@ -51,9 +72,12 @@ def list_entries(
         stmt = stmt.where(AuditEntry.target_table == target_table)
 
     total = db.scalar(select(func.count()).select_from(stmt.subquery())) or 0
-    rows = db.scalars(stmt.order_by(AuditEntry.created_at.desc()).limit(limit).offset(offset))
+    rows = list(
+        db.scalars(stmt.order_by(AuditEntry.created_at.desc()).limit(limit).offset(offset))
+    )
+    views = extensions.audit_views(db, user, rows)
     return Page(
-        items=[AuditEntryOut.model_validate(row) for row in rows],
+        items=[_out(row, views.get(row.id)) for row in rows],
         total=total,
         limit=clamp_limit(limit),
         offset=offset,

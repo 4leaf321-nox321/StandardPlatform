@@ -194,6 +194,39 @@ describe('삭제 창', () => {
     expect(onDone).toHaveBeenCalledWith('other')
   })
 
+  it('병합에서 채우지 않은 칸이 있으면 바로 가지 않고 그 칸을 보인 뒤 이긴 쪽을 연다', async () => {
+    // 부서를 넘는 병합 — 이긴 쪽 부서에 같은 유일 값이 있어 그 칸은 채우지 않았다(2026-12-19
+    // 점검). 바로 이긴 쪽으로 가면 그 사실이 어디에도 안 남는다.
+    objectApi.references.mockResolvedValue(SOME)
+    objectApi.list.mockResolvedValue({
+      items: [{ id: 'other', label: 'OTHER', key: 'V-2', status: 'active', properties: {} }],
+      total: 1,
+      limit: 200,
+      offset: 0,
+    })
+    objectApi.merge.mockResolvedValue({
+      into: 'other',
+      property_refs: 1,
+      relations_moved: 1,
+      relations_dropped: 0,
+      unfilled: [
+        { key: 'serial', label: '시리얼', reason: '이긴 쪽의 부서에 같은 값이 이미 있습니다' },
+      ],
+    })
+    const onDone = await mount()
+    await userEvent.click(await screen.findByRole('radio', { name: /다른 공급사에 병합 후 삭제/ }))
+    await userEvent.click(await screen.findByRole('combobox'))
+    await userEvent.click(await screen.findByRole('button', { name: /OTHER/ }))
+    await userEvent.click(screen.getByRole('button', { name: '병합 후 삭제' }))
+    expect(await screen.findByText(/채우지 않은 칸이 있습니다/)).toBeInTheDocument()
+    expect(
+      screen.getByText(/「시리얼」 — 이긴 쪽의 부서에 같은 값이 이미 있습니다/),
+    ).toBeInTheDocument()
+    expect(onDone).not.toHaveBeenCalled()
+    await userEvent.click(screen.getByRole('button', { name: '이긴 쪽 열기' }))
+    expect(onDone).toHaveBeenCalledWith('other')
+  })
+
   it('가리키는 기록이 많으면 서버가 말하는 대로 작업으로 지우고 끝까지 기다린다', async () => {
     objectApi.references.mockResolvedValue(SOME)
     objectApi.remove.mockRejectedValue(

@@ -42,6 +42,12 @@ export interface CurrentUser {
   must_change_password: boolean
   home_workspace_slug: string | null
   memberships: WorkspaceMembership[]
+  /**
+   * 모든 부서의 모든 객체 · 칸을 보나 — 조회가 전원에게 열린 설치(또는 시스템 관리자)이면서 열람
+   * 제한(ADR 0112)이 하나도 안 걸리는 사람. 전부를 보고 미리 센 것(밤 그래프 계산)은 이 사람에게만
+   * 열린다 — 판정은 `roles.seesEverything`.
+   */
+  sees_everything: boolean
 }
 
 export interface LoginResponse {
@@ -79,6 +85,12 @@ export interface WorkspaceReference {
   count: number
   /** 지우려면 먼저 정리해야 하는가. */
   blocks_delete: boolean
+  /**
+   * 이 줄을 정리하는 길 — 자료 이동으로 비지 않는 줄만(하위 부서 · 관계 · 참조 칸 · 확장의
+   * 표). 비었거나 없으면(옛 서버) 자료 이동으로 넘긴다 — 막지 않는 줄이면 넘겨야 삭제와 함께
+   * 사라지지 않는다.
+   */
+  how?: string
 }
 
 export interface Member {

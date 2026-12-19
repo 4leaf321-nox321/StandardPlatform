@@ -59,6 +59,27 @@ def test_주소_꼴_오류는_다시_묻지_않는다(_retry_without_waiting: li
     assert len(asked) == 1
 
 
+def test_흘려_읽기도_같은_규칙으로_처음부터_다시_묻는다(
+    _retry_without_waiting: list[float],
+) -> None:
+    """파일 URL 은 몸통을 흘려 읽는다(`stream`, 2026-12-19 점검 D7) — 다시 묻는 규칙은 `get` 과
+    같고, `use` 는 다시 묻지 않을 답에만 한 번 불린다."""
+    used: list[int] = []
+
+    def use(response: httpx.Response) -> int:
+        used.append(response.status_code)
+        return response.status_code
+
+    client, asked = _client([httpx.ConnectError, 503, 200])
+    assert retry.stream(client, "http://x.local/a", use) == 200
+    assert used == [200] and len(asked) == 3 and _retry_without_waiting == [2.0, 8.0]
+    # 세 번 다 안 되면 마지막 답을 `use` 가 그대로 판정한다.
+    client, _ = _client([502, 504, 503])
+    assert retry.stream(client, "http://x.local/a", use) == 503
+    client, asked = _client([404, 200])
+    assert retry.stream(client, "http://x.local/a", use) == 404 and len(asked) == 1
+
+
 @pytest.mark.parametrize(
     ("after", "waited"),
     [("5", 5.0), ("600", retry.RETRY_AFTER_MAX), ("Wed, 21 Oct 2026 07:28:00 GMT", 2.0)],
@@ -82,6 +103,7 @@ def test_Retry_After_를_따르되_상한까지(
         (12, 500, "source"),
         (12, 404, "source"),
         (10, None, "source"),  # JSON 이 아님
+        (68, None, "source"),  # 파일이 받는 상한보다 큼
         (11, None, "auth"),
         (51, None, "auth"),  # RA 토큰 거절
         (21, None, None),  # 타입이 없음 — 받기 오류가 아니다

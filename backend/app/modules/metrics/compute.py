@@ -54,6 +54,7 @@ from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
+from app.modules.accounts.models import User
 from app.modules.audit.models import AuditEntry
 from app.modules.coreapi import services as coreapi_services
 from app.modules.metrics import incremental, query, timeindex
@@ -61,7 +62,7 @@ from app.modules.metrics import spec as spec_module
 from app.modules.metrics import stay as stay_module
 from app.modules.metrics import visits as visits_module
 from app.modules.metrics.models import MetricDef, MetricRun, MetricValue
-from app.modules.objects import axes, conditions
+from app.modules.objects import axes, conditions, system
 from app.modules.objects.models import ObjectInstance
 from app.modules.ontology.models import ObjectType
 from app.shared.errors import AppError, code
@@ -298,6 +299,16 @@ def _spread(grouped: Any, dims: int, grain: str, stay: stay_module.Stay) -> Any:
     )
 
 
+def computed_on(run: MetricRun | None) -> date:
+    """그 실행의 **계산 시점의 날**(UTC) — 계산이 기록 끝을 자른 선(`run_one` 의 `seen`).
+    셀에서 「지금」 · 「끝」 을 잴 때는 이 날의 기간까지만 본다 — 날짜 칸의 오타(2062-09) 한
+    건이 셀의 최댓값을 미래로 민다(`data_through`, ADR 0059). 워터마크가 없던 실행은 시작
+    시각, 실행이 없으면 오늘."""
+    if run is None:
+        return datetime.now(UTC).date()
+    return (run.watermark or run.started_at).astimezone(UTC).date()
+
+
 def data_through(
     db: Session,
     metric: MetricDef,
@@ -389,8 +400,13 @@ def source_through(db: Session, built: spec_module.Built, *, seen: date) -> date
     return query.floor_period(found, built.time.grain) if isinstance(found, date) else None
 
 
-def built_of(db: Session, metric: MetricDef) -> spec_module.Built:
-    """정의 행 → 지은 것. 정의가 깨졌으면(칸이 지워짐 · 분모가 사라짐) 그 이유를 말한다."""
+def built_of(
+    db: Session, metric: MetricDef, *, viewer: User | None = None
+) -> spec_module.Built:
+    """정의 행 → 지은 것. 정의가 깨졌으면(칸이 지워짐 · 분모가 사라짐) 그 이유를 말한다.
+
+    `viewer` — 셀을 읽어 보여 줄 사람. 주면 기준 값의 이름표가 그 사람이 못 보는 객체의 이름을
+    가린다(`seen_by`). 세는 쪽(계산 · 훑기의 시스템 눈)은 안 준다."""
     source = db.get(ObjectType, metric.source_type_id)
     if source is None:
         raise AppError(
@@ -398,9 +414,49 @@ def built_of(db: Session, metric: MetricDef) -> spec_module.Built:
             f"지표 「{metric.label}」 의 원천 타입이 없습니다.",
             status=422,
         )
-    return spec_module.build(
+    built = spec_module.build(
         db, source, spec_module.MetricSpec.model_validate(metric.spec), self_slug=metric.slug
     )
+    if viewer is not None:
+        seen_by(db, built, viewer)
+    return built
+
+
+def seen_by(db: Session, built: spec_module.Built, viewer: User) -> None:
+    """기준 값의 이름표를 읽는 사람의 눈으로(ADR 0112 §2 「볼 수 없는 객체는 이름을 가린다」).
+
+    셀은 시스템이 전부를 보고 셌으므로(「가시성은 안 건다」) 보이는 기록의 셀이라도 그
+    값(참조 · 관계로 이어진 객체)은 그 사람이 못 보는 것일 수 있다 — 부서로 좁힌 설치에서 내
+    부서 기록이 남의 부서 부품을 가리킬 때. 지표는 보는 사람 없이 지어
+    (`axes.JoinPlan(prefix="mx")`) 이름표가 아무것도 가리지 않아, 객체 화면에서는 404 인 객체의
+    이름이 셀 · 기준 값 목록 · 분석에 그대로 나갔다(2026-12-19 점검). 식(SQL)은 그대로다 —
+    이름표만 가린다."""
+    for dim in built.dims:
+        axis = dim.axis
+        # 참조 칸 · 계층 축 — `axes.labels` 가 `system.ref_labels(viewer=…)` 로 가린다.
+        axis.viewer = viewer
+        if axis.kind == "related" and axis.namer is not None:
+            # 관계로 이어진 것 자체 — 이름은 걸음의 풀이(보는 사람 없음)가 짓는다. 지은 뒤에
+            # 가린다.
+            axis.namer = _hiding(db, viewer, axis.namer)
+
+
+def _hiding(
+    db: Session, viewer: User, named: Callable[[list[str]], dict[str, str]]
+) -> Callable[[list[str]], dict[str, str]]:
+    def namer(keys: list[str]) -> dict[str, str]:
+        out = named(keys)
+        ids: list[uuid.UUID] = []
+        for one in keys:
+            try:
+                ids.append(uuid.UUID(one))
+            except ValueError:
+                continue
+        for hidden in system.hidden_objects(db, viewer, ids):
+            out[str(hidden)] = system.HIDDEN_LABEL
+        return out
+
+    return namer
 
 
 def rules_versions(

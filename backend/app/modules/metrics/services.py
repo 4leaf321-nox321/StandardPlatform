@@ -17,32 +17,35 @@ from __future__ import annotations
 
 import logging
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime, timedelta
 from time import perf_counter
 from typing import Any
 
-from sqlalchemy import func, select
+from sqlalchemy import func, or_, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
+from app.modules.audit.models import AuditEntry
 from app.modules.jobs import services as job_services
 from app.modules.jobs.models import Job
 from app.modules.metrics import access, alerts, compute, query, recipes, schemas
 from app.modules.metrics import spec as spec_module
 from app.modules.metrics.models import (
     HomeMetric,
+    MetricAnalysisResult,
     MetricDef,
     MetricRun,
     MetricSavedAnalysis,
     MetricValue,
 )
 from app.modules.objects import home
+from app.modules.objects.models import ObjectInstance
 from app.modules.objects.summary import METRIC_LABELS
 from app.modules.ontology.models import ObjectType
 from app.modules.ontology.services import require_slug
-from app.modules.workspaces.models import Workspace
+from app.modules.workspaces.models import Workspace, WorkspaceMember
 from app.shared import audit, extensions, viewlimits
 from app.shared.errors import AppError, Conflict, NotFound, code
 from app.shared.permissions import require_owner_edit
@@ -755,12 +758,110 @@ def _move_saved_analyses(db: Session, source: uuid.UUID, target: uuid.UUID) -> i
     return moved
 
 
+#: 통폐합의 종류 이름 — 멤버(부서 모듈 `workspaces/services.own_content`) · 객체
+#: (`objects/services.workspace_content`). 남긴 결과의 열람 범위를 따라 바꿀지를 이 둘이
+#: 정한다.
+_MEMBERS_KIND = "members"
+_OBJECTS_KIND = "objects"
+
+
+def _objects_went_elsewhere(db: Session, source: uuid.UUID, target_slug: str) -> bool:
+    """이 원본의 **앞선** 통폐합 가운데 객체를 다른 부서(`target_slug` 가 아닌 곳)로 옮긴 것이
+    있나 — 통폐합 기록(`workspace.reassigned` 의 changes: 받을 부서 slug · 종류마다 옮긴
+    수)으로 본다. 부서 slug 는 바뀌지 않는다(부서 수정은 이름 · 설명 · 보관만)."""
+    earlier = db.scalars(
+        select(AuditEntry.changes).where(
+            AuditEntry.action == audit.WORKSPACE_REASSIGNED, AuditEntry.target_id == source
+        )
+    )
+    return any(
+        (one.get("moved") or {}).get(_OBJECTS_KIND) and one.get("target") != target_slug
+        for one in earlier
+    )
+
+
+def _follow_kept_scopes(
+    db: Session, source: uuid.UUID, target: uuid.UUID, moved: Mapping[str, int]
+) -> dict[str, int]:
+    """부서 통폐합을 다 옮긴 뒤 — **남긴 결과의 열람 범위**(`scope`)에 적힌 원본 부서 id 를
+    받을 부서 id 로 바꾼다(겹치면 하나로). 바꾼 결과 수를 `kept_results` 로 돌려준다.
+
+    남긴 결과는 남길 때 보이던 부서를 id 글자로 적고, 그 부서를 지금 **모두** 가진 사람에게만
+    연다(`kept.opens` — 남긴 사람도 예외가 없다). 통폐합이 원본의 멤버를 모두 옮기면 그 id 를
+    가진 사람이 아무도 없어, 남긴 사람을 포함해 시스템 관리자 말고는 아무도 못 열었다 — 「남긴
+    결과 보기」 는 가려진 수만 보였다(ADR 0119 는 분석만 옮겼다, 2026-12-19 점검). 그 부서와
+    함께 쓰는 분석에 딸린 것만이 아니라 원본 id 가 든 결과 **전부**다 — 개인 분석 · 다른 부서와
+    함께 쓰는 분석에 남긴 것도 남긴 사람의 소속을 그대로 적었다.
+
+    **원본이 다 비었을 때만 바꾼다** — 이번 통폐합이 멤버나 객체를 받을 부서로 옮겼고, 이제
+    원본에 멤버도 객체(지운 것 포함)도 없다.
+
+    - 객체를 남기고 멤버만 옮겼으면 그 수를 이룬 객체는 아직 원본 부서에 있다 — 받을 부서
+      사람은 그 객체를 못 보므로 계속 가린다(시스템 관리자는 연다, 결과는 그대로 있다).
+    - 멤버를 남겼으면 그 사람들이 계속 연다 — 바꾸면 오히려 그들이 못 연다.
+    - 원본의 객체를 **앞선 통폐합으로 다른 부서에** 넘겼으면 바꾸지 않는다 — 그 수를 이룬
+      객체는 그 부서에 있고, 셀은 다음 계산 때까지 원본 부서 몫으로 남아 그 뒤에 남긴 수에도
+      들어 있다. 같은 받을 부서로 나눠 옮겼으면(객체 먼저, 멤버 나중) 바꾼다.
+
+    객체가 없는 부서(지표만 보는 부서)는 멤버만 옮겨도 바꾼다 — 남길 때 그 부서 몫의 셀이
+    없었다. 일괄 수정으로 객체의 부서를 하나씩 바꿔 내보낸 것은 가려내지 못한다 — 범위는
+    처음부터 부서 이름표라 객체를 따라가지 않았다(객체가 떠난 뒤에도 그 부서의 새 구성원이
+    연다).
+
+    **남긴 사람의 부서(`view_limits.mine`)도 같은 조건에서 함께 바꾼다**(2026-12-20). 객체를
+    가리는 열람 제한이 하나라도 걸린 사람은 소유 부서 예외 때문에 남길 때의 소속을 적고, 그
+    부서를 모두 가진 사람에게만 연다(`kept._sees_as_much`). 범위만 바꾸면 옮겨 간 남긴 사람도
+    원본 id 를 못 가져 자기 결과를 못 열었다. 원본이 비었으면 원본의 객체는 받을 부서로
+    넘어갔거나 처음부터 없었으니, 받을 부서 구성원은 소유 부서 예외로 같은 객체를 본다.
+
+    커밋하지 않는다 — 통폐합의 한 트랜잭션이다(`WorkspaceContent.follow`)."""
+    if not (moved.get(_MEMBERS_KIND) or moved.get(_OBJECTS_KIND)):
+        return {}
+    held = db.scalar(
+        select(WorkspaceMember.id).where(WorkspaceMember.workspace_id == source).limit(1)
+    ) or db.scalar(
+        select(ObjectInstance.id).where(ObjectInstance.owner_workspace_id == source).limit(1)
+    )
+    receiving = db.get(Workspace, target)
+    if held is not None or receiving is None:
+        return {}
+    if _objects_went_elsewhere(db, source, receiving.slug):
+        return {}
+    old, new = str(source), str(target)
+    rows = db.execute(
+        select(
+            MetricAnalysisResult.id,
+            MetricAnalysisResult.scope,
+            MetricAnalysisResult.view_limits,
+        ).where(
+            or_(
+                MetricAnalysisResult.scope.contains([old]),
+                MetricAnalysisResult.view_limits["mine"].contains([old]),
+            )
+        )
+    ).all()
+    for result_id, scope, limits in rows:
+        values: dict[str, Any] = {}
+        if old in (scope or []):
+            values["scope"] = sorted({new if one == old else one for one in scope or []})
+        if isinstance(limits, dict) and old in (limits.get("mine") or []):
+            mine = sorted({new if one == old else one for one in limits["mine"]})
+            values["view_limits"] = {**limits, "mine": mine}
+        db.execute(
+            sql_update(MetricAnalysisResult)
+            .where(MetricAnalysisResult.id == result_id)
+            .values(**values)
+        )
+    return {"kept_results": len(rows)} if rows else {}
+
+
 def workspace_content(
     db: Session, workspace_id: uuid.UUID
 ) -> list[extensions.WorkspaceContent]:
     """부서 통폐합 때 옮길 것 — **홈에 올린 지표**와 **부서와 함께 쓰는 저장한 분석**(ADR
     0119 — 0118 에서 빠졌었다). 빠뜨리면 원본 부서를 지울 때 말없이 사라진다(외래키가 CASCADE
-    다)."""
+    다). 남긴 결과의 열람 범위는 옮길 종류가 아니라 다 옮긴 뒤 따라 바꾼다
+    (`_follow_kept_scopes` — 저장한 분석의 줄에 단다, 고르지 않아도 불린다)."""
     count = (
         db.scalar(
             select(func.count())
@@ -785,6 +886,60 @@ def workspace_content(
                 or 0
             ),
             move=_move_saved_analyses,
+            follow=_follow_kept_scopes,
+        ),
+    ]
+
+
+def workspace_reference(
+    db: Session, workspace_id: uuid.UUID
+) -> list[extensions.WorkspaceReference]:
+    """부서 삭제 확인 — **함께 쓰는 저장한 분석 · 그 분석에 남긴 결과 · 홈의 지표.** 셋 다
+    막는다.
+
+    외래키가 CASCADE 라 DB 는 막지 않고 부서와 함께 지운다. 등록하지 않았을 때는 확인 창이
+    「지워도 잃는 자료가 없습니다」 라고 말했고, 지표만 보는 부서를 지우면 분석과 남긴 결과가
+    말없이 사라졌다 — 만든 사람이 멀쩡히 있어도, 그리고 남긴 결과는 다시 셀 수 없는 그때의
+    답이라 되살릴 길이 백업뿐이다(2026-12-19 점검). 먼저 자료 이동(`workspace_content`)으로
+    다른 부서에 넘기거나 하나씩 정리한 뒤에 지운다. 남긴 결과는 저장한 분석과 함께 옮겨 가므로
+    따로 옮길 종류는 없다 — 무엇이 사라지는지 알리려고 센다."""
+    shared = select(MetricSavedAnalysis.id).where(
+        MetricSavedAnalysis.workspace_id == workspace_id
+    )
+    analyses = db.scalar(select(func.count()).select_from(shared.subquery())) or 0
+    kept = 0
+    if analyses:
+        kept = (
+            db.scalar(
+                select(func.count())
+                .select_from(MetricAnalysisResult)
+                .where(MetricAnalysisResult.saved_id.in_(shared))
+            )
+            or 0
+        )
+    pins = (
+        db.scalar(
+            select(func.count())
+            .select_from(HomeMetric)
+            .where(HomeMetric.workspace_id == workspace_id)
+        )
+        or 0
+    )
+    return [
+        extensions.WorkspaceReference(
+            table="metric_saved_analyses",
+            label="함께 쓰는 저장한 분석",
+            count=int(analyses),
+            blocks_delete=True,
+        ),
+        extensions.WorkspaceReference(
+            table="metric_analysis_results",
+            label="함께 쓰는 저장한 분석의 남긴 결과",
+            count=int(kept),
+            blocks_delete=True,
+        ),
+        extensions.WorkspaceReference(
+            table="home_metrics", label="홈의 지표", count=int(pins), blocks_delete=True
         ),
     ]
 

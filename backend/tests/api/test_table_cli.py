@@ -728,3 +728,93 @@ def test_모으는_칸을_잘못_적으면_말하고_멈춘다(tmp_path: Path) -
     mapping_path, source = _files(tmp_path, mapping)
     with pytest.raises(table.Stop, match="collect 안에 값 뽑기를 적습니다"):
         table.convert(mapping_path, source, tmp_path / "run2")
+
+
+def test_표에서_맺은_선의_근거가_관계_기록에_남는다(
+    client: TestClient, admin: Signed, platform: None, tmp_path: Path
+) -> None:
+    """**표 변환으로 맺은 선은 근거 없이 들어갔다**(0.4.124 점검) — 출처를 객체 줄에만 붙여,
+    관계 기록에는 「어느 표의 몇 행에서」 가 남지 않았다(ADR 0110 §2). 부품은 이미 있고 BOM
+    표가 잇기만 하는 대응(관계만 — `source_links` 의 잇는 표 초안과 같은 모양)으로 넣는다."""
+    tag = uuid.uuid4().hex[:6]
+    part, child = f"bp_{tag}", f"bc_{tag}"
+    made = bundle_import(
+        client,
+        admin,
+        {
+            "ontology": {
+                "groups": [],
+                "types": [{"slug": part, "label": "부품", "key_policy": "required"}],
+                "relation_types": [
+                    {
+                        "slug": child,
+                        "label": "상위 부품",
+                        "src_type_slugs": [part],
+                        "dst_type_slugs": [part],
+                    }
+                ],
+            },
+            "objects": [
+                {
+                    "type_slug": part,
+                    "workspace_slug": admin.workspace,
+                    "rows": [
+                        {"key": key, "label": key} for key in ("A-1", "A-2", "B-1", "B-2")
+                    ],
+                }
+            ],
+            "apply": True,
+        },
+    )
+    assert made["applied"] is True, made
+    source = tmp_path / "BOM.csv"
+    source.write_text("부모,자식\nA-1,B-1\nA-1,B-2\nA-1,B-1\nA-2,B-1\n", encoding="utf-8")
+    mapping_path = tmp_path / "BOM.table.json"
+    mapping_path.write_text(
+        json.dumps(
+            {
+                "format": "sp-table/1",
+                "title": "BOM",
+                "relations": [
+                    {
+                        "relation": child,
+                        "type_slug": part,
+                        "src": {"column": "자식"},
+                        "dst": {"column": "부모"},
+                        "evidence_note": {"value": "BOM 표"},
+                    }
+                ],
+            },
+            ensure_ascii=False,
+        ),
+        encoding="utf-8",
+    )
+    run = tmp_path / "run"
+    ok, report = table.convert(mapping_path, source, run)
+    assert ok is True, report
+    got = client.post(
+        "/api/auth/tokens",
+        json={"name": f"bom-{tag}", "scopes": ["read", "objects:write", "ontology:write"]},
+        headers=admin.headers,
+    )
+    assert got.status_code == 201, got.text
+    token = got.json()["token"]
+    ok, text = table.pipeline.cmd_validate(run)
+    assert ok is True and "출처(_source)" not in text, text
+    ok, text = table.pipeline.cmd_preview(run, server=SERVER, token=token)
+    assert ok is True, text
+    ok, text = table.pipeline.cmd_apply(run, server=SERVER, token=token)
+    assert ok is True, text
+
+    items = client.get(f"/api/objects/{part}", headers=admin.headers).json()["items"]
+    leaf = next(one for one in items if one["key"] == "B-1")
+    history = client.get(f"/api/objects/{part}/{leaf['id']}/history", headers=admin.headers)
+    assert history.status_code == 200, history.text
+    linked = [one for one in history.json() if one["action"] == "object.relation.add"]
+    # B-1 → A-1 은 2 · 4행, B-1 → A-2 는 5행에서 — 원천 파일의 지문과 함께.
+    assert sorted(one["evidence"]["rows"] for one in linked) == [[2, 4], [5]], linked
+    sha = table.pipeline.file_sha(source)
+    assert all(
+        one["evidence"]["file"] == "BOM.csv" and one["evidence"]["sha256"] == sha
+        for one in linked
+    ), linked

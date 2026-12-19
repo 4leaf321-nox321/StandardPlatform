@@ -91,7 +91,8 @@ class BundleUndoEntry(Base):
     table_name: Mapped[str] = mapped_column(String(64))
     target_id: Mapped[uuid.UUID] = mapped_column(PgUUID(as_uuid=True))
     action: Mapped[str] = mapped_column(String(16))
-    """`create` 는 되돌리면 지우고, `update` 는 `before` 로, `delete` 는 되살린다."""
+    """`create` 는 되돌리면 지우고, `update` 는 `before` 로, `delete` 는 되살린다. `merge`
+    (무덤의 병합)는 **되돌리지 않는** 표시 줄이다 — 계획에 까닭만 적는다(`journal.merged`)."""
     before: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     after: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     """우리가 넣은 값. 지금 값이 이것과 다르면 **그 사이 남이 고친 것**이라 안 되돌린다."""

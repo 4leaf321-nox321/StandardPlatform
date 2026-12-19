@@ -3,30 +3,41 @@
 - 정하기는 시스템 관리자만(타입 정의의 일부). 값 하나를 고르는 선택 속성에만 둔다.
 - **경고만**(기본): 흐름 밖 수정도 받고, 답의 `flow_warnings` 와 기록에 남긴다.
 - **막기**: 사람 · AI 의 수정(만들기 · 수정 · 일괄 수정)은 409(FLOWS-0001)로 거절한다. 그
-  객체의 관리자는 **화면에서** 사유를 적고 넘는다 — 토큰(AI · 스크립트)은 사유가 있어도 못
-  넘는다.
+  객체의 관리자는 **화면의 수정에서** 사유를 적고 넘는다 — 토큰(AI · 스크립트)은 사유가
+  있어도 못 넘고, 만들기 · 일괄 수정은 사유로 넘지 않는다.
+- 미리 보기는 정의가 값을 함께 바꾼 기록(값 이름 변경 · 종류 변경 · 코드표 승격)을 사람의
+  수정으로 세지 않는다. 마지막 종류 변경 · 코드표 승격 앞의 기록도 세지 않고 그 수를 말한다.
 - 그 밖의 길(되돌리기 · 파일 가져오기 · 묶음 · 데이터 소스 · 이관 · 병합)은 막지 않고
   적기만 한다 — 원천이 정본이고, 되돌리기를 막으면 잘못 넣은 것을 되돌릴 길이 없다.
-- 흐름 안의 변경도 적는다 — 값마다 머문 날의 근거다.
+- 흐름 안의 변경도 적는다 — 값마다 머문 날의 근거다. 머문 날은 보는 사람이 볼 수 있는 객체로
+  SQL 안에서 세고(객체 id 를 모아 싣지 않는다), 1년 안에 바뀐 객체의 기록만 정렬하며, 센 수를
+  1분 동안 기억한다.
 - 정의가 바뀌면 흐름이 따라간다(값 이름 변경 · 뺀 값) — 선택이 아니게 바꾸는 일(여러 값 ·
-  종류 변경 · 코드표 승격)은 흐름을 먼저 삭제해야 한다.
+  종류 변경 · 코드표 승격)은 흐름을 먼저 삭제해야 한다. 흐름을 삭제하기 전에 함께 삭제되는
+  기록의 수를 본다.
 """
 
 from __future__ import annotations
 
+import json
 import uuid
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import delete, select, update
+from sqlalchemy import delete, event, func, select, update
 from sqlalchemy.orm import Session
 
+from app.modules.audit.models import AuditEntry
+from app.modules.flows import services as flow_services
 from app.modules.flows.models import StateFlow, StateFlowChange
 from app.modules.objects.models import ObjectInstance
-from app.modules.ontology.models import ViewRestriction
+from app.modules.ontology.models import ObjectType, ViewRestriction
+from app.modules.workspaces.models import Workspace
 from app.shared.errors import code
-from tests.api.conftest import Signed
+from tests.api.conftest import Signed, _login, _make_user
 from tests.api.test_ontology import _make_object, _make_property, _make_type
 from tests.api.test_view_scope import _elsewhere
 
@@ -313,6 +324,70 @@ def test_토큰은_사유가_있어도_막기를_못_넘는다(
     assert (last.path, last.by_token, last.on_flow) == ("edit", True, True)
 
 
+def test_만들기는_관리자_사유로도_막기를_넘지_않는다(
+    client: TestClient, admin: Signed, manager: Signed, db: Session
+) -> None:
+    """ADR 0121 §2 — 넘는 자리는 수정 하나뿐이다. 만들기는 처음 값으로 만든 뒤 수정에서
+    사유를 적는다. 사유 칸이 없는 만들기 창에 「화면에서 사유를 적고」 라고 안내하지도
+    않는다(2026-12-19 점검 H6 — 로그인 세션으로 API 를 직접 부르면 사유 한 줄로 처음 값
+    규칙을 건너뛰었다)."""
+    slug = _parts(client, admin)
+    _flow(client, admin, slug, mode="block")
+    body = {
+        "label": "너트",
+        "workspace_slug": manager.workspace,
+        "properties": {"stage": "양산"},
+    }
+    for who in (manager, admin):
+        for extra in ({"flow_override_reason": "고객 긴급 출하"}, {}):
+            made = client.post(
+                f"/api/objects/{slug}", json={**body, **extra}, headers=who.headers
+            )
+            assert made.status_code == 409, made.text
+            error = made.json()["error"]
+            assert error["code"] == code("FLOWS", 1)
+            assert error["details"]["can_override"] is False
+            assert error["details"]["changes"][0]["kind"] == "not_initial"
+            assert "사유" not in error["message"]
+    type_id = db.scalar(select(ObjectType.id).where(ObjectType.slug == slug))
+    made_count = db.scalar(
+        select(func.count())
+        .select_from(ObjectInstance)
+        .where(ObjectInstance.type_id == type_id)
+    )
+    db.rollback()
+    assert made_count == 0
+
+    # 처음 값으로 만든 뒤 수정에서는 관리자가 사유로 넘는다.
+    bolt = _make_object(client, manager, slug, label="볼트", properties={"stage": "개발"})
+    passed = _set(
+        client, manager, slug, bolt["id"], "양산", flow_override_reason="고객 긴급 출하"
+    )
+    assert passed.status_code == 200, passed.text
+
+
+def test_만들기의_멱등_지문은_사유_칸을_보지_않는다(
+    client: TestClient, admin: Signed, manager: Signed
+) -> None:
+    """만들기는 사유를 쓰지 않는다 — 사유만 다른 두 만들기는 같은 만들기다(H6)."""
+    slug = _parts(client, admin)
+    _flow(client, admin, slug)
+    headers = {**manager.headers, "Idempotency-Key": f"flow-{uuid.uuid4().hex}"}
+    body = {
+        "label": "너트",
+        "workspace_slug": manager.workspace,
+        "properties": {"stage": "개발"},
+    }
+    first = client.post(
+        f"/api/objects/{slug}", json={**body, "flow_override_reason": "x"}, headers=headers
+    )
+    assert first.status_code == 201, first.text
+    again = client.post(f"/api/objects/{slug}", json=body, headers=headers)
+    assert again.status_code == 201, again.text
+    assert again.headers.get("Idempotent-Replayed") == "true"
+    assert again.json()["id"] == first.json()["id"]
+
+
 # --- 일괄 수정 · 되돌리기 · 가져오기 ------------------------------------------------------
 
 
@@ -467,6 +542,226 @@ def test_미리_보기는_지난_수정에_흐름을_대어_본다(
     assert got.json()["flow"]["id"] is None
 
 
+def test_미리_보기는_값_이름_변경을_사람의_수정으로_세지_않는다(
+    client: TestClient, admin: Signed, manager: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """값 이름 변경은 객체마다 수정 기록을 남기지만 상태가 바뀐 것이 아니다 — 세면 옛 이름이 빈
+    값처럼 판정되어 「막기였다면 거절됐을 것」 이 부풀고, 최근 기록의 상한을 다 채운다. 그 전
+    기록의 옛 이름은 지금 이름으로 대어 본다(2026-12-19 점검 H7)."""
+    monkeypatch.setattr(flow_services, "IMPACT_ROWS", 3)
+    slug = _parts(client, admin)
+    bolt = _make_object(client, manager, slug, label="볼트", properties={"stage": "개발"})
+    nut = _make_object(client, manager, slug, label="너트", properties={"stage": "시험"})
+    for n in range(4):
+        _make_object(client, manager, slug, label=f"와셔 {n}", properties={"stage": "시험"})
+    # 이름 변경 전의 사람의 수정 — 흐름 안(개발 → 시험)과 흐름 밖(시험 → 단종).
+    assert _set(client, manager, slug, bolt["id"], "시험").status_code == 200
+    assert _set(client, manager, slug, nut["id"], "단종").status_code == 200
+    renamed = client.post(
+        f"/api/ontology/types/{slug}/properties/stage/rename-option",
+        json={"from": "시험", "to": "검증", "apply": True},
+        headers=admin.headers,
+    )
+    assert renamed.status_code == 200, renamed.text
+    # 볼트 + 와셔 넷 — 미리 보기가 읽는 최근 기록의 상한(3)보다 많다.
+    assert renamed.json()["objects_with_value"] == 5
+
+    got = client.post(
+        f"{PATH}/preview",
+        json={
+            "type_slug": slug,
+            "property_key": "stage",
+            "steps": [
+                {"from": "개발", "to": "검증"},
+                {"from": "검증", "to": "양산"},
+                {"from": "양산", "to": "단종"},
+                {"from": "검증", "to": "개발"},
+            ],
+            "initial": ["개발"],
+            "mode": "block",
+        },
+        headers=admin.headers,
+    )
+    assert got.status_code == 200, got.text
+    impact = got.json()["impact"]
+    assert (impact["total"], impact["off"], impact["blocked"]) == (2, 1, 1)
+    assert impact["complete"] is True
+    assert [(one["before"], one["after"], one["kind"]) for one in impact["samples"]] == [
+        ("검증", "단종", "not_in_flow")
+    ]
+    assert "값 이름 변경" in impact["note"]
+    assert "시험 → 검증" in impact["note"]
+
+
+def test_미리_보기는_종류_변경을_사람의_수정으로_세지_않는다(
+    client: TestClient, admin: Signed, manager: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """종류 변경도 객체마다 수정 기록을 남긴다 — 상태가 바뀐 것이 아니라 세지 않는다(H7). 그
+    **앞의** 기록도 세지 않는다 — 그때는 글 칸이라 흐름이 있을 수 없었고 값도 지금과 다른
+    종류다. 옛 값 그대로 대면 글 칸일 때의 「dev → test」(지금 말로 개발 → 시험, 흐름 안)가
+    처음 값이 아니라서 막혔을 것으로 세어졌다. 뺀 수는 말로 알리고, 빼는 것은 최근 기록의
+    상한 앞에서 한다."""
+    monkeypatch.setattr(flow_services, "IMPACT_ROWS", 3)
+    slug = _make_type(client, admin, label="부품", key_policy="optional")
+    _make_property(client, admin, slug, key="stage", label="단계", data_type="text")
+    bolt = _make_object(client, manager, slug, label="볼트", properties={"stage": "dev"})
+    washers = [
+        _make_object(client, manager, slug, label=f"와셔 {n}", properties={"stage": "dev"})
+        for n in range(4)
+    ]
+    # 글 칸일 때의 사람의 수정 셋 — 지금 말로는 개발 → 시험(흐름 안)이다. 종류 변경 뒤의 기록
+    # 하나와 합치면 최근 기록의 상한(3)을 넘는다.
+    for one in (bolt, washers[0], washers[1]):
+        assert _set(client, manager, slug, one["id"], "test").status_code == 200
+    retyped = client.post(
+        f"/api/ontology/types/{slug}/properties/stage/retype",
+        json={
+            "data_type": "enum",
+            "enum_options": STAGES,
+            "mapping": {"dev": "개발", "test": "시험"},
+            "apply": True,
+        },
+        headers=admin.headers,
+    )
+    assert retyped.status_code == 200, retyped.text
+    assert retyped.json()["applied"] is True, retyped.text
+    # 종류 변경 뒤의 사람의 수정 — 흐름 안(시험 → 양산)이고, 이것은 센다.
+    assert _set(client, manager, slug, bolt["id"], "양산").status_code == 200
+
+    got = client.post(
+        f"{PATH}/preview",
+        json={"type_slug": slug, "property_key": "stage", "steps": STEPS, "initial": ["개발"]},
+        headers=admin.headers,
+    )
+    assert got.status_code == 200, got.text
+    impact = got.json()["impact"]
+    assert (impact["total"], impact["off"], impact["blocked"]) == (1, 0, 0), impact
+    assert impact["samples"] == []
+    assert impact["complete"] is True
+    assert "종류 변경으로 바뀐 값은 상태 변경이 아니라 세지 않았고" in impact["note"]
+    assert "그 앞의 기록은 종류가 바뀌기 전의 값이라 세지 않았습니다(3건)" in impact["note"]
+
+
+def test_미리_보기는_승격했다_선택으로_되돌린_속성의_마지막_종류_변경_앞을_세지_않는다(
+    client: TestClient, admin: Signed, manager: Signed
+) -> None:
+    """선택 → 코드표 승격(참조) → 종류 변경(선택)으로 되돌린 속성 — 빼는 것은 **마지막** 종류
+    변경의 앞이다. 참조였던 동안의 값(코드표 객체의 id)을 지금 흐름에 대면 처음 값이 아닌
+    것으로 세어지고, 승격 앞의 값도 되돌리며 이름이 바뀌었을 수 있다(H7 검토). 되돌린 뒤의
+    수정은 센다."""
+    slug = _parts(client, admin)
+    bolt = _make_object(client, manager, slug, label="볼트", properties={"stage": "개발"})
+    nut = _make_object(client, manager, slug, label="너트", properties={"stage": "개발"})
+    # 승격 앞의 사람의 수정 — 지금 흐름이면 흐름 밖(개발 → 단종)이다.
+    assert _set(client, manager, slug, bolt["id"], "단종").status_code == 200
+    promoted = client.post(
+        f"/api/ontology/types/{slug}/properties/stage/promote",
+        json={"new_slug": f"stage_{slug[-6:]}", "new_label": "단계표", "apply": True},
+        headers=admin.headers,
+    )
+    assert promoted.status_code == 200, promoted.text
+    assert promoted.json()["applied"] is True, promoted.text
+    ids = {one["value"]: one["object_id"] for one in promoted.json()["options"]}
+    # 참조였던 동안의 사람의 수정 — 값이 코드표 객체의 id 다.
+    assert _set(client, manager, slug, nut["id"], ids["양산"]).status_code == 200
+    retyped = client.post(
+        f"/api/ontology/types/{slug}/properties/stage/retype",
+        json={"data_type": "enum", "enum_options": STAGES, "apply": True},
+        headers=admin.headers,
+    )
+    assert retyped.status_code == 200, retyped.text
+    assert retyped.json()["applied"] is True, retyped.text
+    # 되돌린 뒤의 사람의 수정 — 흐름 밖(단종 → 개발)이고, 이것은 센다.
+    assert _set(client, manager, slug, bolt["id"], "개발").status_code == 200
+
+    got = client.post(
+        f"{PATH}/preview",
+        json={"type_slug": slug, "property_key": "stage", "steps": STEPS, "initial": ["개발"]},
+        headers=admin.headers,
+    )
+    assert got.status_code == 200, got.text
+    impact = got.json()["impact"]
+    assert (impact["total"], impact["off"], impact["blocked"]) == (1, 1, 1), impact
+    assert [(one["before"], one["after"], one["kind"]) for one in impact["samples"]] == [
+        ("단종", "개발", "not_in_flow")
+    ]
+    assert (
+        "종류 변경 · 코드표 승격으로 바뀐 값은 상태 변경이 아니라 세지 않았고"
+        in impact["note"]
+    )
+    assert (
+        "마지막 종류 변경 앞의 기록은 종류가 바뀌기 전의 값이라 세지 않았습니다(2건)"
+        in impact["note"]
+    )
+
+
+def test_미리_보기는_코드표_승격의_기록도_세지_않는다(
+    client: TestClient, admin: Signed, manager: Signed, db: Session
+) -> None:
+    """코드표 승격도 값을 코드표 객체의 id 로 바꾸는 기록을 객체마다 남긴다 — 선택으로 되돌린
+    속성에 흐름을 정하면 그 기록이 흐름 밖 수정으로 세어졌다(H7). 승격한 칸에는 흐름을 둘 수
+    없어 승격 기록은 직접 남긴다(`codebook.promote` 의 사유 그대로)."""
+    slug = _parts(client, admin)
+    bolt = _make_object(client, manager, slug, label="볼트", properties={"stage": "시험"})
+    db.add(
+        AuditEntry(
+            action="object.update",
+            actor_label="admin",
+            target_table="objects",
+            target_id=uuid.UUID(bolt["id"]),
+            target_label=f"{slug}:볼트",
+            changes={
+                "properties": {
+                    "before": {"stage": "시험"},
+                    "after": {"stage": str(uuid.uuid4())},
+                }
+            },
+            reason="「단계」 을 코드표 단계표(으)로 승격",
+            request_id="flows-promote",
+        )
+    )
+    db.commit()
+
+    got = client.post(
+        f"{PATH}/preview",
+        json={"type_slug": slug, "property_key": "stage", "steps": STEPS, "initial": ["개발"]},
+        headers=admin.headers,
+    )
+    assert got.status_code == 200, got.text
+    impact = got.json()["impact"]
+    assert (impact["total"], impact["off"], impact["blocked"]) == (0, 0, 0)
+
+
+def test_막기로_바꾸기_전_미리_보기도_상한을_넘으면_말한다(
+    client: TestClient,
+    admin: Signed,
+    manager: Signed,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """경고만으로 둔 뒤의 변경이 상한을 넘으면 — 최근 것만 센 수가 온전한 수처럼 보이지 않게
+    새 흐름의 미리 보기처럼 말한다(H7)."""
+    monkeypatch.setattr(flow_services, "IMPACT_ROWS", 2)
+    slug = _parts(client, admin)
+    flow = _flow(client, admin, slug)
+    db.execute(
+        update(StateFlow)
+        .where(StateFlow.id == uuid.UUID(flow["id"]))
+        .values(mode_since=datetime.now(UTC) - timedelta(days=1))
+    )
+    db.commit()
+    bolt = _make_object(client, manager, slug, label="볼트", properties={"stage": "개발"})
+    for value in ("시험", "단종", "양산"):
+        assert _set(client, manager, slug, bolt["id"], value).status_code == 200
+
+    got = client.get(f"{PATH}/{flow['id']}/impact", headers=admin.headers)
+    assert got.status_code == 200, got.text
+    impact = got.json()
+    assert impact["total"] == 2
+    assert impact["complete"] is False
+    assert "최근 2건" in impact["note"]
+
+
 def test_데이터_품질과_머문_날(
     client: TestClient, admin: Signed, manager: Signed, db: Session
 ) -> None:
@@ -519,6 +814,346 @@ def test_데이터_품질과_머문_날(
     assert (stays["시험"]["finished"], stays["시험"]["median_days"]) == (1, 5.0)
     assert stays["단종"]["staying"] == 1
     assert stays["양산"]["median_days"] is None
+
+
+# --- 머문 날 — 볼 수 있는 객체로 · 1년 안의 기록으로 · 짧게 기억 -----------------------------
+
+
+def _record(
+    db: Session, flow_id: str, object_id: str, before: str | None, after: str, at: datetime
+) -> None:
+    """흐름의 기록 한 줄을 그때의 것으로 — 머문 날은 기록의 때로 센다."""
+    db.add(
+        StateFlowChange(
+            flow_id=uuid.UUID(flow_id),
+            object_id=uuid.UUID(object_id),
+            from_value=before,
+            to_value=after,
+            on_flow=True,
+            path="edit",
+            at=at,
+        )
+    )
+
+
+def _aged(db: Session, flow_id: str, days: int, objects: Mapping[str, int]) -> None:
+    """흐름을 `days` 일 전에, 객체마다 그 날수 전에 만든 것으로."""
+    now = datetime.now(UTC)
+    db.execute(
+        update(StateFlow)
+        .where(StateFlow.id == uuid.UUID(flow_id))
+        .values(created_at=now - timedelta(days))
+    )
+    for object_id, ago in objects.items():
+        db.execute(
+            update(ObjectInstance)
+            .where(ObjectInstance.id == uuid.UUID(object_id))
+            .values(created_at=now - timedelta(ago))
+        )
+
+
+def _stays(client: TestClient, who: Signed, flow_id: str) -> dict[str, dict[str, Any]]:
+    got = client.get(f"{PATH}/{flow_id}/stays", headers=who.headers)
+    assert got.status_code == 200, got.text
+    return {one["value"]: one for one in got.json()}
+
+
+def _restrict(client: TestClient, admin: Signed, **body: Any) -> str:
+    made = client.post("/api/ontology/view-restrictions", json=body, headers=admin.headers)
+    assert made.status_code == 201, made.text
+    return str(made.json()["id"])
+
+
+def _unrestrict(db: Session, rule_ids: Iterable[str]) -> None:
+    db.execute(
+        delete(ViewRestriction).where(
+            ViewRestriction.id.in_([uuid.UUID(one) for one in rule_ids])
+        )
+    )
+    db.commit()
+
+
+class _Sent:
+    """그동안 DB 로 보낸 문장과 값 — 앱과 시험이 같은 엔진을 쓴다."""
+
+    def __init__(self, db: Session) -> None:
+        self.engine = db.get_bind()
+        self.seen: list[tuple[str, Any]] = []
+
+    def __enter__(self) -> _Sent:
+        event.listen(self.engine, "before_cursor_execute", self._heard)
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        event.remove(self.engine, "before_cursor_execute", self._heard)
+
+    def _heard(
+        self, _c: Any, _cur: Any, statement: str, params: Any, _ctx: Any, _many: bool
+    ) -> None:
+        self.seen.append((statement, params))
+
+    def id_lists(self) -> list[Any]:
+        """객체 id 를 목록으로 실은 값 — 볼 수 있는 객체를 파이썬으로 모아 보낸 자리."""
+        out: list[Any] = []
+        for _, params in self.seen:
+            values = params.values() if isinstance(params, Mapping) else params or ()
+            out.extend(
+                one
+                for one in values
+                if isinstance(one, list | tuple) and any(isinstance(x, uuid.UUID) for x in one)
+            )
+        return out
+
+    def stays_queries(self) -> list[str]:
+        """머문 날을 센 질의 — 끝난 머묾(`percentile_cont`)과 지금 머무는 수(값으로 묶기)."""
+        return [
+            statement
+            for statement, _ in self.seen
+            if "percentile_cont" in statement
+            or ("->>" in statement and "GROUP BY" in statement)
+        ]
+
+
+def test_머문_날은_부서_범위에서_그_사람이_볼_수_있는_객체로_센다(
+    client: TestClient,
+    admin: Signed,
+    member: Signed,
+    manager: Signed,
+    db: Session,
+    department_scope: None,
+) -> None:
+    """`VIEW_SCOPE=department` 의 사람은 전역 + 내 부서 객체로 센다 — 먼저 센 모두 보는
+    사람의 수를 받지 않는다. 볼 수 있는 객체 id 를 파이썬으로 모아 질의에 싣지도 않는다 —
+    전에는 그 타입에서 볼 수 있는 id 를 상한 없이 목록으로 읽어 두 질의에 실었고, 200만 건
+    사본에서 관리자 1.0초 · 이 사람 29.9초였다(2026-12-19 점검 L1)."""
+    slug = _parts(client, admin)
+    flow = _flow(client, admin, slug, initial=[])
+    far = _elsewhere(client, admin)
+    made = [
+        _make_object(client, manager, slug, label="볼트", properties={"stage": "시험"}),
+        _make_object(
+            client,
+            admin,
+            slug,
+            label="너트",
+            properties={"stage": "시험"},
+            workspace_slug=None,
+        ),
+        _make_object(
+            client, admin, slug, label="와셔", properties={"stage": "시험"}, workspace_slug=far
+        ),
+    ]
+    _aged(db, flow["id"], 30, {one["id"]: 10 for one in made})
+    now = datetime.now(UTC)
+    for one in made:
+        _record(db, flow["id"], one["id"], "개발", "시험", now - timedelta(7))
+    db.commit()
+
+    everyone = _stays(client, admin, flow["id"])
+    assert (everyone["개발"]["finished"], everyone["개발"]["median_days"]) == (3, 3.0)
+    assert everyone["시험"]["staying"] == 3
+    with _Sent(db) as sent:
+        mine = _stays(client, member, flow["id"])
+    assert (mine["개발"]["finished"], mine["개발"]["median_days"]) == (2, 3.0)
+    assert mine["시험"]["staying"] == 2
+    assert sent.stays_queries(), "머문 날을 그 사람의 눈으로 새로 센다"
+    assert sent.id_lists() == []
+
+
+def test_머문_날은_열람_제한으로_가린_객체를_세지_않는다(
+    client: TestClient,
+    admin: Signed,
+    member: Signed,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """값 규칙에 걸린 객체는 그 사람의 수에서 빠진다. 다른 타입의 칸 규칙만 걸린 사람은 이
+    타입의 객체를 모두 센다 — 그 사람도 객체 id 를 모아 싣지 않는다(전에는 다른 타입의 칸 규칙
+    하나로 이 타입의 id 를 하나도 거르지 않고 모두 읽었다, 2026-12-19 점검 L1)."""
+    # 규칙을 더한 뒤 곧바로 다시 센다 — 1분 기억을 끈다(기억은 아래 시험이 본다).
+    monkeypatch.setattr(flow_services, "STAY_CACHE_SECONDS", 0.0)
+    far = _elsewhere(client, admin)
+    slug = _parts(client, admin)
+    _make_property(
+        client,
+        admin,
+        slug,
+        key="grade",
+        label="등급",
+        data_type="enum",
+        enum_options=["일반", "비밀"],
+    )
+    flow = _flow(client, admin, slug, initial=[])
+    made = [
+        _make_object(
+            client,
+            admin,
+            slug,
+            label=label,
+            properties={"stage": "시험", "grade": grade},
+            workspace_slug=None,
+        )
+        for label, grade in (("볼트", "일반"), ("너트", "비밀"))
+    ]
+    _aged(db, flow["id"], 30, {one["id"]: 10 for one in made})
+    now = datetime.now(UTC)
+    for one in made:
+        _record(db, flow["id"], one["id"], "개발", "시험", now - timedelta(7))
+    db.commit()
+    other = _make_type(client, admin, label="구매")
+    _make_property(client, admin, other, key="price", label="단가", data_type="number")
+    rules = [
+        _restrict(client, admin, type_slug=other, kind="field", key="price", workspaces=[far])
+    ]
+    try:
+        with _Sent(db) as sent:
+            plain = _stays(client, member, flow["id"])
+        assert (plain["개발"]["finished"], plain["시험"]["staying"]) == (2, 2)
+        assert sent.id_lists() == []
+
+        rules.append(
+            _restrict(
+                client,
+                admin,
+                type_slug=slug,
+                kind="row",
+                key="grade",
+                values=["비밀"],
+                workspaces=[far],
+            )
+        )
+        with _Sent(db) as sent:
+            hidden = _stays(client, member, flow["id"])
+        assert (hidden["개발"]["finished"], hidden["시험"]["staying"]) == (1, 1)
+        assert sent.id_lists() == []
+        # 시스템 관리자는 모두 본다.
+        assert _stays(client, admin, flow["id"])["개발"]["finished"] == 2
+    finally:
+        _unrestrict(db, rules)
+
+
+def _window_rows(db: Session, sent: _Sent) -> int:
+    """머문 날 질의의 창 함수가 정렬한 줄 수 — 보낸 그 문장 · 그 값 그대로 EXPLAIN ANALYZE 한다
+    (손으로 다시 쓴 질의를 재면 코드가 바뀌어도 시험이 모른다)."""
+    found = [(one, params) for one, params in sent.seen if "row_number() OVER" in one]
+    assert len(found) == 1, found
+    statement, params = found[0]
+    plan = (
+        db.connection()
+        .exec_driver_sql("EXPLAIN (ANALYZE, FORMAT JSON) " + statement, params)
+        .scalar()
+    )
+    if isinstance(plan, str):
+        plan = json.loads(plan)
+    assert isinstance(plan, list), plan
+    rows: list[int] = []
+
+    def walk(node: dict[str, Any]) -> None:
+        if node.get("Node Type") == "WindowAgg":
+            rows.append(int(node["Actual Rows"]))
+        for one in node.get("Plans", []):
+            walk(one)
+
+    walk(plan[0]["Plan"])
+    db.rollback()
+    assert rows, plan
+    return sum(rows)
+
+
+def test_머문_날은_1년_안에_바뀐_객체의_기록만_정렬한다(
+    client: TestClient, admin: Signed, manager: Signed, db: Session
+) -> None:
+    """1년 안에 끝난 머묾은 1년 안에 바뀐 객체에만 있다 — 전에는 흐름의 기록 전부를 창 함수로
+    정렬한 뒤에야 1년으로 걸러, 기록이 쌓일수록 누구에게나 느려졌다(2026-12-19 점검 L1). 1년
+    전에 들어가 1년 안에 나온 머묾과, 흐름을 정한 뒤 만든 객체의 첫 값은 그대로 센다."""
+    slug = _parts(client, admin)
+    flow = _flow(client, admin, slug, initial=[])
+    old = _make_object(client, manager, slug, label="볼트", properties={"stage": "양산"})
+    young = _make_object(client, manager, slug, label="너트", properties={"stage": "시험"})
+    idle = _make_object(client, manager, slug, label="와셔", properties={"stage": "시험"})
+    _aged(db, flow["id"], 730, {old["id"]: 700, young["id"]: 50, idle["id"]: 700})
+    now = datetime.now(UTC)
+    # 볼트 — 1년 전에 세 번 바뀌고 1년 안에 한 번: 1년 전에 들어간 「시험」 이 300일 머물렀다.
+    _record(db, flow["id"], old["id"], "개발", "시험", now - timedelta(600))
+    _record(db, flow["id"], old["id"], "시험", "개발", now - timedelta(500))
+    _record(db, flow["id"], old["id"], "개발", "시험", now - timedelta(400))
+    _record(db, flow["id"], old["id"], "시험", "양산", now - timedelta(100))
+    # 너트 — 50일 전에 만들어 20일 전에 처음 바뀌었다: 첫 값 「개발」 이 30일 머물렀다.
+    _record(db, flow["id"], young["id"], "개발", "시험", now - timedelta(20))
+    # 와셔 — 1년 전에만 바뀌었다.
+    _record(db, flow["id"], idle["id"], "개발", "시험", now - timedelta(650))
+    _record(db, flow["id"], idle["id"], "시험", "개발", now - timedelta(450))
+    _record(db, flow["id"], idle["id"], "개발", "시험", now - timedelta(420))
+    db.commit()
+
+    with _Sent(db) as sent:
+        stays = _stays(client, manager, flow["id"])
+    assert (stays["시험"]["finished"], stays["시험"]["median_days"]) == (1, 300.0)
+    assert (stays["개발"]["finished"], stays["개발"]["median_days"]) == (1, 30.0)
+    assert (stays["양산"]["finished"], stays["양산"]["staying"]) == (0, 1)
+    assert stays["시험"]["staying"] == 2
+    # 1년 안에 바뀐 볼트(4줄) · 너트(1줄)의 기록만 — 1년 안에 바뀌지 않은 와셔의 기록은
+    # 정렬하지 않는다(전에는 8줄 전부).
+    assert _window_rows(db, sent) == 5
+
+
+def test_머문_날은_1분_동안_기억하고_모두_보는_사람끼리_함께_쓴다(
+    client: TestClient,
+    admin: Signed,
+    manager: Signed,
+    workspace: Workspace,
+    db: Session,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """「지금 머무는 수」 는 그 타입의 객체 전부를 훑는다 — 여러 사람이 같은 흐름을 펼치거나 한
+    사람이 접었다 펼 때마다 되풀이하지 않게, 센 수를 1분 동안 기억한다(2026-12-19 점검 L1).
+    모두 보는 사람(`sees_everything` — 여기서는 시스템 관리자 둘)끼리는 같은 수를 쓴다."""
+    second = _make_user(db, workspace, label="admin", is_system_admin=True, role="member")
+    other = Signed(email=second.email, token=_login(client, second.email), workspace="")
+    slug = _parts(client, admin)
+    flow = _flow(client, admin, slug, initial=[])
+    bolt = _make_object(client, manager, slug, label="볼트", properties={"stage": "시험"})
+    _aged(db, flow["id"], 30, {bolt["id"]: 10})
+    now = datetime.now(UTC)
+    _record(db, flow["id"], bolt["id"], "개발", "시험", now - timedelta(7))
+    db.commit()
+    assert _stays(client, admin, flow["id"])["개발"]["finished"] == 1
+
+    nut = _make_object(client, manager, slug, label="너트", properties={"stage": "시험"})
+    _aged(db, flow["id"], 30, {nut["id"]: 10})
+    _record(db, flow["id"], nut["id"], "개발", "시험", now - timedelta(5))
+    db.commit()
+    with _Sent(db) as sent:
+        again = _stays(client, other, flow["id"])
+    assert (again["개발"]["finished"], again["시험"]["staying"]) == (1, 1)
+    assert sent.stays_queries() == []
+
+    # 1분이 지나면 다시 센다.
+    monkeypatch.setattr(flow_services, "STAY_CACHE_SECONDS", 0.0)
+    later = _stays(client, other, flow["id"])
+    assert (later["개발"]["finished"], later["시험"]["staying"]) == (2, 2)
+
+
+def test_머문_날은_값_이름을_바꾸면_기억한_수를_쓰지_않는다(
+    client: TestClient, admin: Signed, manager: Signed
+) -> None:
+    """기억한 수는 흐름의 속성 키 · 선택할 값과 함께 기억한다 — 값 이름을 바꾸면 1분을 기다리지
+    않고 새 이름으로 센다. 옛 이름으로 센 수를 그대로 쓰면 새 이름의 줄이 0으로 보인다."""
+    slug = _parts(client, admin)
+    flow = _flow(client, admin, slug)
+    bolt = _make_object(client, manager, slug, label="볼트", properties={"stage": "개발"})
+    assert _set(client, manager, slug, bolt["id"], "시험").status_code == 200
+    assert _stays(client, admin, flow["id"])["시험"]["staying"] == 1
+
+    renamed = client.post(
+        f"/api/ontology/types/{slug}/properties/stage/rename-option",
+        json={"from": "시험", "to": "검증", "apply": True},
+        headers=admin.headers,
+    )
+    assert renamed.status_code == 200, renamed.text
+    stays = _stays(client, admin, flow["id"])
+    assert "시험" not in stays
+    assert stays["검증"]["staying"] == 1
 
 
 def test_못_보는_칸의_흐름은_그_사람에게_없다(
@@ -664,3 +1299,36 @@ def test_흐름을_지우면_기록도_함께_간다(
     # 값은 그대로다.
     got = client.get(f"/api/objects/{slug}/{bolt['id']}", headers=manager.headers).json()
     assert got["object"]["properties"]["stage"] == "양산"
+
+
+def test_흐름을_삭제하기_전에_함께_삭제되는_기록_수를_본다(
+    client: TestClient, admin: Signed, manager: Signed, db: Session
+) -> None:
+    """ADR 0121 §3 「흐름을 삭제하면 그 기록도 함께 지운다(삭제 확인에 그 수)」 — 전에는 그
+    수를 감사 기록에만 적어, 확인 창은 몇 건이 사라지는지 말하지 못했다(2026-12-19 점검 H8).
+    수는 가리지 않고 센다 — 삭제는 시스템 관리자의 일이고, 삭제가 지우는 것도 전부다."""
+    slug = _parts(client, admin)
+    flow = _flow(client, admin, slug)
+    bolt = _make_object(client, manager, slug, label="볼트", properties={"stage": "개발"})
+    assert _set(client, manager, slug, bolt["id"], "시험").status_code == 200
+    assert _set(client, manager, slug, bolt["id"], "단종").status_code == 200
+    url = f"{PATH}/{flow['id']}/delete-plan"
+
+    assert client.get(url, headers=manager.headers).status_code == 403
+    plan = client.get(url, headers=admin.headers)
+    assert plan.status_code == 200, plan.text
+    assert plan.json() == {"changes": 2, "off": 1}
+    # 미리 보기는 아무것도 안 바꾼다 — 삭제의 감사 기록이 같은 수를 적는다.
+    assert len(_changes(db, bolt["id"])) == 2
+    assert client.delete(f"{PATH}/{flow['id']}", headers=admin.headers).status_code == 204
+    logged = db.scalar(
+        select(AuditEntry)
+        .where(
+            AuditEntry.action == "ontology.flow.delete",
+            AuditEntry.target_id == uuid.UUID(flow["id"]),
+        )
+        .order_by(AuditEntry.seq.desc())
+        .limit(1)
+    )
+    assert logged is not None and logged.changes["records"] == 2
+    assert client.get(url, headers=admin.headers).status_code == 404

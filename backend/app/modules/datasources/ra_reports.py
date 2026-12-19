@@ -31,7 +31,8 @@ from functools import partial
 from typing import Any
 
 import httpx
-from sqlalchemy import select
+from sqlalchemy import String, any_, literal, select
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
@@ -205,13 +206,16 @@ BAD_TOKEN = (
 )
 
 
-def _client(auth: Auth, transport: httpx.BaseTransport | None) -> httpx.Client:
+def _client(auth: Auth, transport: httpx.BaseTransport | None, url: str) -> httpx.Client:
+    """`url` 의 origin 밖으로는 넘겨도 따라가지 않는다(`odata.stay_within`) — 토큰이 다른
+    호스트로 가지 않게."""
     return httpx.Client(
         timeout=odata.TIMEOUT_SECONDS,
         transport=transport,
         headers={"Accept": "application/json", **auth.headers()},
         auth=auth.basic(),
         follow_redirects=True,
+        event_hooks={"request": [odata.stay_within(url)]},
     )
 
 
@@ -364,7 +368,7 @@ def _read(
     last: dict[str, Any] | None = None
     url = _url(source.base_url, FEED_PATH)
     try:
-        with _client(auth, transport) as client:
+        with _client(auth, transport, url) as client:
             while out.pages < MAX_PAGES:
                 data = _data(retry.get(client, url, params=params))
                 items = data.get("items") if isinstance(data, dict) else None
@@ -626,6 +630,10 @@ def owners(db: Session, slugs: set[str]) -> dict[str, uuid.UUID]:
 
 # --- 원본 상태 --------------------------------------------------------------------
 
+#: 원본 상태를 고칠 기록을 한 번에 싣는 수 — 본문(건당 최대 1MB)째 싣는 것이라 나눠 싣고
+#: 그때마다 내보낸다(`flush` — 고친 객체가 세션에 쌓이지 않게).
+RECONCILE_BATCH = 500
+
 
 def reconcile(
     db: Session,
@@ -645,71 +653,98 @@ def reconcile(
       안 바뀐 것이다.
 
     사유(삭제 · 게시취소 · 발행취소 · 범위 밖 이동 · 계정 권한)는 피드로 가를 수 없어 하나로
-    말한다. 타입에 `origin_state` 칸이 없으면(손으로 만든 타입) 아무것도 안 한다."""
+    말한다. 타입에 `origin_state` 칸이 없으면(손으로 만든 타입) 아무것도 안 한다.
+
+    **본문째 다 싣지 않는다**(2026-12-19 점검 D8) — 먼저 객체마다 외부 식별자 · 원본 상태 ·
+    「내려간 날」 이 있나만 읽고(전량이 아니면 이번에 온 것만), 고칠 줄만 객체로 싣는다.
+    예전에는 바뀐 것이 0 ~ 몇 건인 증분 차례에도 이 소스의 보고서 전부를 본문째 객체로
+    읽었다 — 게시분 7천여 건에 본문이 건당 수십 KB 면 간격마다 수백 MB 였다."""
     keys = {one.key for one in properties_of(db, object_type.id)}
     if "origin_state" not in keys:
         return {"gone": 0, "back": 0}
     today = today or datetime.now(UTC).date()
     kind = aliases.source_kind(source.slug)
     gone = back = 0
-    rows = db.execute(
-        select(ObjectInstance, ObjectAlias.norm)
+    query = (
+        select(
+            ObjectInstance.id,
+            ObjectAlias.norm,
+            ObjectInstance.properties["origin_state"].astext,
+            ObjectInstance.properties.has_key("removed_on"),
+        )
         .join(ObjectAlias, ObjectAlias.object_id == ObjectInstance.id)
         .where(
+            ObjectAlias.type_id == object_type.id,
             ObjectAlias.kind == kind,
             ObjectInstance.type_id == object_type.id,
             ObjectInstance.deleted_at.is_(None),
         )
     )
+    if not full:
+        # 증분 — 안 온 것은 그냥 안 바뀐 것이라 볼 것이 없다. 이번에 온 것만 묻는다.
+        query = query.where(ObjectAlias.norm == any_(literal(sorted(seen), ARRAY(String))))
     # **객체로 센다** — 사람이 합친 객체는 이 소스의 외부 식별자를 둘 갖는다. 하나만 와도 온
     # 것이고, 두 줄로 세면 한 객체에 「다시 올라옴」 과 「내려감」 이 함께 적힌다.
-    pairs = list(rows)
-    came = {row.id for row, norm in pairs if norm in seen}
-    held = list({row.id: row for row, _norm in pairs}.values())
+    came: set[uuid.UUID] = set()
+    # 객체마다 (원본 상태, 「내려간 날」 이 있나).
+    held: dict[uuid.UUID, tuple[str | None, bool]] = {}
+    for object_id, norm, state, removed in db.execute(query):
+        if norm in seen:
+            came.add(object_id)
+        held[object_id] = (state, bool(removed))
     if full:
         # **아직 게시 중인 것과 견준다** — 이미 「내려감」 인 것까지 가진 것으로 세면, 8건 중
         # 1건이 내려간 뒤 바깥이 한 번 빈 응답을 주었을 때 「7 / 8」 이라 「전부 안 옴」 이
         # 아니게 되어 남은 7건이 다 「내려감」 이 됐다(멈춤 규칙을 비껴 감, 2026-11-27).
-        live = [
-            row for row in held if (row.properties or {}).get("origin_state") != ORIGIN_GONE
-        ]
-        candidates = sum(1 for row in live if row.id not in came)
+        live = [object_id for object_id, (state, _) in held.items() if state != ORIGIN_GONE]
+        candidates = sum(1 for object_id in live if object_id not in came)
         if too_many_gone(candidates, len(live)):
             # **표시하지 않고 멈춘다** — 부르는 쪽이 실패로 적고 사람에게 알린다.
             full = False
             gone = -candidates
+    # 고칠 줄 — 다시 올라온 것(「내려간 날」 이 남음)과, 전량이면 안 온 게시 중인 것. 객체를
+    # 실은 뒤에도 같은 판정을 한 번 더 한다(예전과 같은 판정).
+    fix = [
+        object_id
+        for object_id, (state, removed) in held.items()
+        if (object_id in came and removed)
+        or (object_id not in came and full and state != ORIGIN_GONE)
+    ]
     # 상태 흐름(ADR 0121) — 원천이 정본이라 막지 않고 적기만 한다.
     flows = flow_services.Recorder(db, object_type.id, path="datasource", user=actor)
-    for row in held:
-        properties = dict(row.properties or {})
-        if row.id in came:
-            if "removed_on" not in properties:
+    for start in range(0, len(fix), RECONCILE_BATCH):
+        batch = fix[start : start + RECONCILE_BATCH]
+        for row in db.scalars(select(ObjectInstance).where(ObjectInstance.id.in_(batch))):
+            properties = dict(row.properties or {})
+            if row.id in came:
+                if "removed_on" not in properties:
+                    continue
+                properties.pop("removed_on", None)
+                reason = f"{source.name} 에 다시 올라옴"
+                back += 1
+            elif full and properties.get("origin_state") != ORIGIN_GONE:
+                properties["origin_state"] = ORIGIN_GONE
+                if "removed_on" in keys:
+                    properties["removed_on"] = today.isoformat()
+                reason = f"{source.name} 에서 볼 수 없게 됨 — 기록은 남긴다"
+                gone += 1
+            else:
                 continue
-            properties.pop("removed_on", None)
-            reason = f"{source.name} 에 다시 올라옴"
-            back += 1
-        elif full and properties.get("origin_state") != ORIGIN_GONE:
-            properties["origin_state"] = ORIGIN_GONE
-            if "removed_on" in keys:
-                properties["removed_on"] = today.isoformat()
-            reason = f"{source.name} 에서 볼 수 없게 됨 — 기록은 남긴다"
-            gone += 1
-        else:
-            continue
-        before = audit_state(row)
-        row.properties = properties
-        audit.record(
-            db,
-            action="object.update",
-            actor=actor,
-            target_table="objects",
-            target_id=row.id,
-            target_label=f"{object_type.slug}:{row.label}",
-            workspace_id=row.owner_workspace_id,
-            changes=audit.diff(before, audit_state(row)),
-            reason=reason,
-        )
-        flows.add(row.id, before["properties"], properties)
+            before = audit_state(row)
+            row.properties = properties
+            audit.record(
+                db,
+                action="object.update",
+                actor=actor,
+                target_table="objects",
+                target_id=row.id,
+                target_label=f"{object_type.slug}:{row.label}",
+                workspace_id=row.owner_workspace_id,
+                changes=audit.diff(before, audit_state(row)),
+                reason=reason,
+            )
+            flows.add(row.id, before["properties"], properties)
+        db.flush()
     flows.flush()
     if gone < 0:
         return {"gone": 0, "back": back, "gone_held_back": -gone}
@@ -724,9 +759,10 @@ def boards(
 ) -> list[dict[str, Any]]:
     """RA 의 조직 트리 — 고르개가 그린다. 조직(`kind=org`)만, 가상 공간은 빼고, 위에서 아래로
     (깊이 · 경로를 붙여)."""
+    url = _url(source.base_url, BOARDS_PATH)
     try:
-        with _client(auth, transport) as client:
-            data = _data(client.get(_url(source.base_url, BOARDS_PATH)))
+        with _client(auth, transport, url) as client:
+            data = _data(client.get(url))
     except httpx.HTTPError as caught:
         raise _refuse(
             56, f"RA 에 연결하지 못했습니다: {str(caught)[:300]}", status=502

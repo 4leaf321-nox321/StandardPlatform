@@ -38,9 +38,15 @@ from app.modules.accounts.models import User
 from app.modules.flows import services as flow_services
 from app.modules.objects import bulk, rewrite, typecounts
 from app.modules.objects.models import ObjectInstance
-from app.modules.ontology import conversion, interfaces, views
-from app.modules.ontology.models import ObjectInterface, ObjectType, PropertyDef, RelationType
-from app.shared import audit, system_sources
+from app.modules.ontology import conversion, interfaces, restrictions, views
+from app.modules.ontology.models import (
+    ObjectInterface,
+    ObjectType,
+    PropertyDef,
+    RelationType,
+    ViewRestriction,
+)
+from app.shared import audit, system_sources, viewlimits
 from app.shared.batches import chunks
 
 #: 화면과 같은 이름 — 문구가 화면의 종류 이름과 같아야 사람이 같은 것으로 읽는다.
@@ -68,6 +74,11 @@ FAILURE_CAP = 300
 FAILURE_TRACK = 10_000
 #: 값마다 견본 객체 수.
 SAMPLES = 3
+#: 값을 가린 계획(`plan(redact=True)`)이 값 · 이름 대신 싣는 말. 계획은 그 타입의 저장값을
+#: 가시성 없이 훑는다 — 모든 객체 · 칸을 보지 못하는 사람의 정의 제안에 실린 변환할 수 없는
+#: 값 · 겹치는 값과 객체 이름 · 남은 값의 견본이 열람 제한 · 부서 범위로 가린 값을 보였다
+#: (2026-12-19 점검). 건수는 그대로 싣는다.
+HIDDEN_VALUES = "값은 싣지 않습니다(볼 수 없는 객체 · 칸의 값이 섞일 수 있습니다)"
 #: 계획이 한 번에 읽는 행 수 — 칸 하나만 읽으니 넉넉히. 200만 건을 한 목록으로 싣지 않는다.
 READ_CHUNK = 5_000
 #: 값이 있는 객체가 이보다 많으면 요청 안에서 하지 않고 **작업**으로 돈다 — 기록 200만 건의
@@ -536,8 +547,13 @@ def plan(
     *,
     linker: RefLinker | None = None,
     on_progress: Progress | None = None,
+    redact: bool = False,
 ) -> RetypePlan:
-    """무엇이 변환되고 무엇이 안 되는지 — **아무것도 안 바꾼다.**"""
+    """무엇이 변환되고 무엇이 안 되는지 — **아무것도 안 바꾼다.**
+
+    `redact` — 오류 · 경고의 말에 저장값과 객체 이름을 싣지 않고 건수만 싣는다
+    (`HIDDEN_VALUES`, 정의 제안의 계획 — 모든 객체 · 칸을 보지 못하는 제안자). 견본
+    (`failures`)은 그대로 세지만 그 사람에게 나가는 말에는 넣지 않는다."""
     out = RetypePlan()
     failures: dict[str, ValueRow] = {}
     mapped: dict[str, ValueRow] = {}
@@ -560,18 +576,16 @@ def plan(
             out.errors.append(f"{name}: 객체 참조로 바꾸려면 가리킬 타입을 정해야 합니다.")
             out.counts.append(counts)
             continue
-        refused = (
-            flow_services.shape_refusal(
-                target.label,
-                data_type=target.after.data_type,
-                multi=bool(target.after.multi),
-            )
-            if flow_services.of_key(db, target.type_id, target.key) is not None
-            else ""
-        )
+        refused = _flow_refusal(db, target)
         if refused:
             # 상태 흐름(ADR 0121)은 선택 속성에만 둔다 — 흐름을 먼저 삭제해야 바꾼다.
             out.errors.append(f"{name}: {refused}")
+            out.counts.append(counts)
+            continue
+        ruled = restrictions.rules_on(db, target.type_id, target.key)
+        voided = _restriction_refusal(target, ruled)
+        if voided:
+            out.errors.append(f"{name}: {voided}")
             out.counts.append(counts)
             continue
         for row_chunk in _rows(db, target):
@@ -629,9 +643,13 @@ def plan(
                 )
 
         if mine:
-            listed = ", ".join(
-                f"「{row.value}」({row.count})"
-                for row in sorted(mine.values(), key=lambda one: -one.count)[:5]
+            listed = (
+                HIDDEN_VALUES
+                if redact
+                else ", ".join(
+                    f"「{row.value}」({row.count})"
+                    for row in sorted(mine.values(), key=lambda one: -one.count)[:5]
+                )
             )
             total = sum(row.count for row in mine.values()) + untracked
             kinds = f"{len(mine):,}종 넘게" if untracked else f"{len(mine)}종"
@@ -671,10 +689,18 @@ def plan(
                     len(old) > 1 and set(labels) <= set(old) for old in before_groups.values()
                 )
             ]
-            for value, labels in fresh[:5]:
+            if not redact:
+                for value, labels in fresh[:5]:
+                    out.errors.append(
+                        f"{name}: 변환하면 유일해야 하는 값 {value} 이(가) 겹칩니다 — "
+                        f"{', '.join(labels[:5])}. 대체 값으로 갈라 주세요."
+                    )
+            elif fresh:
+                # 값도 객체 이름도 싣지 않는다 — 겹치는 값 수와 객체 수만.
                 out.errors.append(
-                    f"{name}: 변환하면 유일해야 하는 값 {value} 이(가) 겹칩니다 — "
-                    f"{', '.join(labels[:5])}. 대체 값으로 갈라 주세요."
+                    f"{name}: 변환하면 유일해야 하는 값 {len(fresh)}개가 겹칩니다(객체 "
+                    f"{sum(len(labels) for _, labels in fresh)}개) — {HIDDEN_VALUES}. 대체 "
+                    "값으로 갈라 주세요."
                 )
             if any(len(labels) > 1 for labels in before_groups.values()):
                 out.warnings.append(f"{name}: 이미 겹쳐 있던 유일 값은 그대로 둡니다.")
@@ -689,6 +715,14 @@ def plan(
                     f"{name}: 목록의 롤업이 이 속성을 모읍니다 — 숫자가 아니게 되므로 "
                     "걷어냅니다."
                 )
+        moves = _restriction_moves(target, ruled, mapping)
+        if moves:
+            pairs = sorted({pair for _, _, changed in moves for pair in changed})
+            listed = ", ".join(f"「{old}」 → 「{new}」" for old, new in pairs[:5])
+            out.warnings.append(
+                f"{name}: 열람 제한 값 규칙 {len(moves)}개의 값도 저장값과 같이 바꿉니다 — "
+                f"{listed}."
+            )
         out.counts.append(counts)
 
     ordered = sorted(failures.values(), key=lambda one: (-one.count, one.value))
@@ -699,6 +733,93 @@ def plan(
     if unused:
         shown = ", ".join(f"「{one}」" for one in unused[:10])
         out.warnings.append(f"쓰이지 않은 대체 값 {len(unused)}개 — {shown}.")
+    return out
+
+
+def _restriction_refusal(target: Target, rules: list[ViewRestriction]) -> str:
+    """열람 제한(ADR 0112)이 뜻을 잃는 종류 변경이면 그 까닭 — 칸 규칙은 값이 `properties` 에만
+    있는 종류에만 두고(참조 · 파일 · 문서는 다른 표에도 있다), 값 규칙은 값의 글자로 견주는데
+    참조는 객체 id 를 담는다. 그대로 바꾸면 가려 두었던 값 · 객체가 말없이 열린다."""
+    after = target.after.data_type
+    if any(one.kind == "field" for one in rules) and after not in restrictions.MASKABLE:
+        return (
+            f"열람 제한의 칸 규칙이 있는 칸이라 {kind_label(after)}(으)로 바꾸지 않습니다 — "
+            "그 종류의 값은 다른 표에도 있어 칸 규칙으로 가리지 못합니다. 정의 › 열람 "
+            "제한에서 규칙을 먼저 삭제하세요."
+        )
+    if any(one.kind == "row" for one in rules) and "object_ref" in (target.before, after):
+        return (
+            "열람 제한의 값 규칙이 있는 칸이라 객체 참조와 오가지 않습니다 — 값 규칙은 값의 "
+            "글자로 견주는데 참조는 객체 id 를 담습니다. 정의 › 열람 제한에서 규칙을 먼저 "
+            "삭제하세요."
+        )
+    return ""
+
+
+def _flow_refusal(db: Session, target: Target) -> str:
+    """상태 흐름(ADR 0121)이 있는 칸을 선택(값 하나)이 아니게 바꾸는 종류 변경이면 그 말 —
+    흐름은 선택 속성에만 둔다. 말없이 바꾸면 흐름이 판정에서 빠지고 쌓인 기록도 뜻을 잃는다."""
+    refused = flow_services.shape_refusal(
+        target.label, data_type=target.after.data_type, multi=bool(target.after.multi)
+    )
+    if not refused or flow_services.of_key(db, target.type_id, target.key) is None:
+        return ""
+    return refused
+
+
+def flow_refusals(db: Session, targets: Iterable[Target]) -> list[str]:
+    """상태 흐름이 있는 칸의 종류 변경(`_flow_refusal`) — 값을 훑지 않고 본다. 값이 많아 계획이
+    요청 안에서 저장값을 검사하지 않는 정의 가져오기도 이것은 미리 말한다(작업에서야 막히지
+    않게)."""
+    return [
+        f"속성 {target.name}: {refused}"
+        for target in targets
+        if (refused := _flow_refusal(db, target))
+    ]
+
+
+def restriction_refusals(db: Session, targets: Iterable[Target]) -> list[str]:
+    """열람 제한이 뜻을 잃는 종류 변경(`_restriction_refusal`) — 값을 훑지 않고 본다. 값이 많아
+    계획이 요청 안에서 저장값을 검사하지 않는 정의 가져오기도 이것은 미리 말한다."""
+    out: list[str] = []
+    for target in targets:
+        ruled = restrictions.rules_on(db, target.type_id, target.key)
+        voided = _restriction_refusal(target, ruled)
+        if voided:
+            out.append(f"속성 {target.name}: {voided}")
+    return out
+
+
+def _rule_value(target: Target, value: str, mapping: Mapping[str, str | None] | None) -> str:
+    """값 규칙의 값 하나를 새 종류의 글자로 — 저장값과 **같은 변환**(대체 값 포함)을 거쳐,
+    규칙이 바뀐 저장값을 계속 맞춘다(참/거짓은 `true` · `false` 로 견주므로 그 값으로 읽는다).
+    변환이 안 되거나 대체 값으로 삭제하는 값은 그대로 둔다 — 그 값을 지닌 객체는 남지 않고,
+    나중에 그 값이 다시 들어오면 그때도 가린다."""
+    stored: Any = value
+    if target.before == "bool" and value in ("true", "false"):
+        stored = value == "true"
+    try:
+        converted, drop, _ = conversion.convert_element(target.after, stored, mapping)
+    except conversion.Unconvertible:
+        return value
+    texts = sorted(viewlimits.texts_of(converted)) if not drop else []
+    return texts[0] if len(texts) == 1 else value
+
+
+def _restriction_moves(
+    target: Target,
+    rules: list[ViewRestriction],
+    mapping: Mapping[str, str | None] | None,
+) -> list[tuple[ViewRestriction, list[str], list[tuple[str, str]]]]:
+    """종류 변경으로 값이 바뀌는 값 규칙 — (규칙, 새 값들, 바뀐 값의 짝)."""
+    out: list[tuple[ViewRestriction, list[str], list[tuple[str, str]]]] = []
+    for rule in rules:
+        if rule.kind != "row":
+            continue
+        pairs = [(one, _rule_value(target, one, mapping)) for one in rule.values or []]
+        changed = [(old, new) for old, new in pairs if old != new]
+        if changed:
+            out.append((rule, list(dict.fromkeys(new for _, new in pairs)), changed))
     return out
 
 
@@ -801,6 +922,10 @@ def apply(
             setattr(definition, name, value)
         # 선택할 값이 바뀌었으면 상태 흐름의 걸음도 따라간다(ADR 0121).
         flow_services.follow_options(db, definition)
+        # 열람 제한의 값 규칙도 저장값과 같은 변환으로(ADR 0112) — 규칙은 값을 글자로 견준다.
+        ruled = restrictions.rules_on(db, target.type_id, target.key)
+        for rule, values, _ in _restriction_moves(target, ruled, mapping):
+            rule.values = values
         definition.unique = bool(target.after.unique)
         definition.inverse_label = target.after.inverse_label or ""
         definition.default_value = planned.defaults.get((target.type_id, target.key))

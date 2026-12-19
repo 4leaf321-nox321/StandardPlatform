@@ -345,6 +345,91 @@ describe('지표 상세', () => {
     )
   })
 
+  it('코호트 × 경과가 상한에서 잘렸으면 표시한 것과 전체 칸 수를 따로 경고한다', async () => {
+    await mount()
+    metricsApi.cohort.mockResolvedValue({
+      ...COHORT,
+      truncated: true,
+      trimmed: {
+        max_cells: 20000,
+        cohorts_total: 1524,
+        ages_total: 1516,
+        dropped_cells: 1,
+        dropped_count: 1,
+      },
+    })
+    await waitFor(() => expect(screen.getByText('월별 인입')).toBeInTheDocument())
+    await userEvent.click(screen.getByRole('tab', { name: '코호트' }))
+    await waitFor(() =>
+      expect(screen.getByRole('note')).toHaveTextContent(
+        '코호트 × 경과가 상한 20,000칸을 넘어 최근 코호트 1개 · 경과 2칸만 표시합니다(전체 코호트 1,524개 × 경과 1,516칸). 표시하지 않은 칸에 기록 1건이 있습니다',
+      ),
+    )
+    // 실은 칸은 그대로 그린다.
+    expect(screen.getByText('2026-01')).toBeInTheDocument()
+    expect(screen.getByText('히트맵')).toBeInTheDocument()
+  })
+
+  it('추이의 기간이 상한을 넘었으면 어디부터 표시했는지와 그 앞의 기록 수를 따로 경고한다', async () => {
+    const point = (period: string, count: number) => ({
+      period,
+      label: period.slice(0, 7),
+      count,
+      value: count,
+      ratio: null,
+      prev: null,
+      yoy: null,
+      closed: true,
+      drill: { type_slug: 'svc_case', params: { 'f.received.gte': period }, partial: [] },
+    })
+    metricsApi.series.mockResolvedValue({
+      ...HEADER,
+      truncated: true,
+      split: null,
+      lines_truncated: false,
+      lines: [
+        {
+          key: null,
+          label: '전체',
+          points: [point('2026-01-01', 4), point('2026-02-01', 5)],
+        },
+      ],
+      trimmed: {
+        max_periods: 10000,
+        periods_total: 24312,
+        shown_from: '2026-01-01',
+        earliest: '0001-01-01',
+        dropped_cells: 1,
+        dropped_count: 1,
+      },
+    })
+    await mount()
+    await waitFor(() => expect(screen.getByText('월별 인입')).toBeInTheDocument())
+    await userEvent.click(screen.getByRole('tab', { name: '추이' }))
+    await waitFor(() =>
+      expect(screen.getByRole('note')).toHaveTextContent(
+        '기간이 상한 10,000기간을 넘어 2026-01부터 표시합니다(전체 24,312기간). 그 앞의 기록 1건(가장 이른 기간 0001-01)은 표시하지 않았습니다',
+      ),
+    )
+    // 그린 기간은 그대로 표에 선다.
+    expect(screen.getByText('2026-02')).toBeInTheDocument()
+  })
+
+  it('그 뒤(2100년부터) 기간의 기록은 표시하지 않았다고 머리가 말한다 — 9999-12-31 하나', async () => {
+    await mount()
+    metricsApi.cohort.mockResolvedValue({ ...COHORT, later_count: 3, later_from: '2100-01-01' })
+    await waitFor(() => expect(screen.getByText('월별 인입')).toBeInTheDocument())
+    await userEvent.click(screen.getByRole('tab', { name: '코호트' }))
+    // 같은 화면의 다른 잘림 안내와 같은 말(용어집의 「표시」).
+    await waitFor(() =>
+      expect(
+        screen.getByText(/그 뒤\(2100년부터\) 기록 3건은 표시하지 않았습니다/),
+      ).toBeInTheDocument(),
+    )
+    // 행렬은 그대로 그린다.
+    expect(screen.getByText('2026-01')).toBeInTheDocument()
+  })
+
   it('계산 기록은 실패한 계산의 이유를 보여 준다 — 옛 값이 왜 그대로인지', async () => {
     metricsApi.runs.mockResolvedValue([
       {

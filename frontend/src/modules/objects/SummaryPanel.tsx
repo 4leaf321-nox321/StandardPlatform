@@ -122,11 +122,12 @@ interface Props {
   settings: SummarySettings
   onSettings: (next: SummarySettings) => void
   /** 막대를 눌렀을 때 — 걸 수 있는 축이면 부른다. 날짜 축이면 그 칸의 범위(`gte` · `lt`)를
-   *  함께 준다 — 키 하나를 `eq` 로 걸면 0건이다. */
+   *  함께 준다 — 키 하나를 `eq` 로 걸면 0건이다. `lt` 가 없으면 끝이 열렸다(9999년의 마지막
+   *  기간). */
   onPick: (
     field: string,
     key: string | null,
-    range?: { gte: string; lt: string } | null,
+    range?: Bucket['range'],
     drill?: Bucket['drill'],
   ) => void
   onClose: () => void
@@ -221,10 +222,14 @@ export function SummaryPanel({
   const raw = RAW_KINDS.has(settings.chart)
   /**
    * 그림 모양과 차례 — 고르지 않았으면 **서버의 규칙**(ADR 0113): 날짜 축은 꺾은선 · 시간순(최근
-   * 기간부터), 세부 기준 값이 많으면 히트맵. 수 하나(`count`)는 이 패널에 없는 모양이라 막대로.
+   * 기간부터), 세부 기준 값이 여덟(돌려 쓰는 색의 수)을 넘고 막대가 둘 이상이면 히트맵. 수
+   * 하나(`count`)는 이 패널에 없는 모양이라 막대로. 히트맵도 막대로 바꾸던 때는 세부 기준이 증상
+   * 12종이면 쌓은 막대 12색을 여덟 색으로 돌려 그려, 같은 색 증상을 범례로 구별할 수 없었다
+   * (2026-12-19 점검 M2).
    */
+  const hint = data?.chart_hint
   const hinted: Exclude<SummarySettings['chart'], ''> =
-    data?.chart_hint === 'line' ? 'line' : 'bar'
+    hint === 'line' || hint === 'heatmap' ? hint : 'bar'
   const kind = settings.chart || hinted
   const order = settings.order || data?.order || 'desc'
   useEffect(() => {
@@ -779,6 +784,17 @@ export function SummaryPanel({
                   <strong>그 밖에</strong> {data.other_groups}종류 {data.other_count}건은 접혔습니다
                 </>
               ))}
+            {(data.later_groups ?? 0) > 0 && (
+              // 그럴듯한 해 뒤의 기간(「종료 없음」 9999-12-31 · 먼 미래 오타)은 창의 끝을 정하지
+              // 않는다 — 그 값 하나가 창을 9999년에 붙이지 않게 따로 센다.
+              <>
+                {' · '}
+                <strong>그 뒤({(data.later_from ?? '2100').slice(0, 4)}년부터)</strong>{' '}
+                {data.later_groups}개 {(data.later_count ?? 0).toLocaleString()}건은 따로
+                셉니다 — {data.later_from ?? '2100-01-01'} 이후만 남기는 기간 조건을 추가하면
+                막대로 표시됩니다
+              </>
+            )}
             {/* **합이 안 맞는 이유를 적는다.** 여러 값 칸은 한 행이 여러 막대에 들어가
                 막대의 합이 전체보다 크다 — 안 적으면 사람은 그것을 오류로 읽는다. */}
             {!raw && data.overlap && (

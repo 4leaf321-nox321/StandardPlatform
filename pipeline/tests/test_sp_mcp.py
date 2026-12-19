@@ -57,6 +57,17 @@ def test_도구가_등록되고_인자를_잃지_않는다() -> None:
     assert set(tools) == TOOLS
     assert list(tools["work_write"].inputSchema["properties"]) == ["work", "path", "content"]
     assert tools["source_profile"].inputSchema["required"] == ["work", "source"]
+    # 버린 열은 열 이름을 구조로 남긴다 — 새 인자는 끝에(옛 위치 인자 차례 그대로).
+    assert list(tools["decision_record"].inputSchema["properties"]) == [
+        "work",
+        "topic",
+        "decision",
+        "reason",
+        "decided_by",
+        "confirms_ontology",
+        "columns",
+        "source",
+    ]
     assert "먼저 부른다" in (tools["pipeline_guide"].description or "")
 
 

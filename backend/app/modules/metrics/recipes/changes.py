@@ -407,10 +407,14 @@ def described(
     counts = [one.count for one in closed]
     for k, (start, end) in enumerate(zip(fit.starts, fit.ends, strict=True)):
         first, last = closed[start].when, closed[end - 1].when
+        stop = axes.next_period(last, grain)
+        # 닫힌 부분군만 맞춘다 — 닫혔으면 다음 기간이 있다(9999년의 마지막 기간은 닫히지
+        # 않는다, `query.is_closed`).
+        assert stop is not None
         segments.append(
             SegmentOut(
                 start=first.isoformat(),
-                stop=axes.next_period(last, grain).isoformat(),
+                stop=stop.isoformat(),
                 label=f"{axes.period_label(first.isoformat(), grain)} ~ "
                 f"{axes.period_label(last.isoformat(), grain)}",
                 level=fit.levels[k] * per,

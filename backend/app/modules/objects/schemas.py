@@ -113,9 +113,9 @@ class ObjectCreateRequest(BaseModel):
     valid_from_year: int | None = None
     valid_to_year: int | None = None
     flow_override_reason: str | None = Field(default=None, max_length=500)
-    """**막기를 넘는 사유**(상태 흐름, ADR 0121) — 그 객체의 관리자(소유 부서 관리자 · 시스템
-    관리자)가 **화면에서** 흐름 밖으로 수정할 때 적는다. 사유는 기록에 남는다. 토큰(AI ·
-    스크립트)으로는 넘지 못한다(FLOWS-0001). 흐름 밖이 아니면 쓰지 않는다."""
+    """**만들기에서는 쓰지 않는다**(보내도 무시한다) — 만들기는 관리자 사유로도 상태 흐름의
+    막기를 넘지 않는다(ADR 0121 §2). 처음 값으로 만든 뒤 수정 요청(`PATCH`)의
+    `flow_override_reason` 으로 넘는다. 예전에 받던 칸이라 보내도 오류 없이 받기만 한다."""
 
 
 class ObjectPatchRequest(BaseModel):
@@ -132,7 +132,10 @@ class ObjectPatchRequest(BaseModel):
     properties: dict[str, Any] | None = None
     status: str | None = None
     valid_from_year: int | None = None
+    """유효 시작 연도 — 안 보내면 그대로, `null` 을 보내면 비운다(「처음부터」 유효)."""
     valid_to_year: int | None = None
+    """유효 끝 연도(그해까지 유효) — 안 보내면 그대로, `null` 을 보내면 비운다(「지금도
+    유효」). 고친 뒤 시작이 끝보다 늦으면 422(OBJECTS-0175)."""
     base_updated_at: datetime | None = None
     """**읽은 뒤 그 사이 누가 수정했으면 덮지 않는다** — 마지막으로 읽은 객체의 `updated_at` 을
     그대로 돌려보낸다. 지금 값과 다르면 409(OBJECTS-0162, `details.updated_at` 이 지금 값). 안
@@ -271,6 +274,11 @@ class ObjectPageOut(Page[ObjectOut]):
     """커서로 넘길 때(ADR 0079) **다음 쪽의 커서** — 그대로 `cursor` 로 넘긴다. 마지막 쪽이면
     null. `offset` 으로 넘긴 응답에는 늘 null. 커서 쪽의 `total` 은 첫 쪽에서 센 수 · `offset`
     은 앞 쪽들에서 받은 줄 수다."""
+    restricted_types: list[str] = Field(default_factory=list)
+    """**열람 제한의 타입 규칙**(ADR 0112)으로 묻는 사람에게 가려진 타입의 slug — 이 목록의
+    타입(인터페이스면 구현 타입 전부) 가운데. 비면 가려진 타입이 없다. 가려진 타입에서 보이는
+    것은 내 부서가 가진 객체뿐이라 0건이면 「없다」 가 아니라 「볼 수 없다」 이고, 그 타입에는
+    추가할 수 없다(OBJECTS-0171). 목록 화면은 빈 안내 · 「생성」 대신 이것을 표시한다."""
 
 
 class RelatedObjectOut(BaseModel):
@@ -781,6 +789,16 @@ class MergeRequest(BaseModel):
     """이긴 쪽. 같은 타입이어야 한다."""
 
 
+class MergeUnfilledOut(BaseModel):
+    """병합이 채우지 않은 이긴 쪽의 빈 칸 하나 — 값은 싣지 않는다(읽는 사람이 열람 제한으로 그
+    칸을 못 볼 수 있다). 진 쪽의 값은 지운 진 쪽에 남는다."""
+
+    key: str
+    label: str
+    reason: str
+    """「이긴 쪽의 부서에 같은 값이 이미 있습니다」 등."""
+
+
 class MergeResultOut(BaseModel):
     into: uuid.UUID
     property_refs: int
@@ -797,6 +815,9 @@ class MergeResultOut(BaseModel):
     watches_moved: int = 0
     elsewhere_moved: int = 0
     """다른 모듈(장표의 주제 · 고른 기록)이 이긴 쪽으로 옮긴 행 수."""
+    unfilled: list[MergeUnfilledOut] = []
+    """채우지 않은 칸 — 범위가 부서인 타입을 부서를 넘어 병합할 때, 진 쪽의 유일 값으로 이긴 쪽
+    빈 칸을 채우면 이긴 쪽 부서에 같은 값이 둘이 되는 칸. 병합은 막지 않는다."""
 
 
 # --- 이력 -------------------------------------------------------------------
@@ -861,6 +882,21 @@ class HistoryEntryOut(BaseModel):
     document: dict[str, Any] | None = None
     """문서를 고친 기록(ADR 0053)이면 `{key, revision, chars, via, note}` — 되돌리기는 문서의
     판 이력에서."""
+
+
+class HistoryPageOut(BaseModel):
+    """이력의 한 쪽 — 최근 것이 앞(`GET .../history/page`)."""
+
+    items: list[HistoryEntryOut]
+    total: int
+    """이 갈래(`kind`)의 전체 기록 수 — 쪽과 상관없이."""
+    counts: dict[str, int]
+    """갈래마다 기록 수 — `object`(값 기록 — 이 객체의 값 · 문서 · 첨부 · 문서 속 이름) ·
+    `relation`(관계 기록 — 이 객체가 한쪽 끝인 관계 · 링크 · 관계 제안)."""
+    limit: int
+    next_before: uuid.UUID | None = None
+    """더 오래된 기록이 있으면 다음 쪽의 `before`(이 쪽의 맨 끝 기록), 없으면 null — 이것이
+    없어야 이력의 끝이다."""
 
 
 class FieldEvidenceOut(BaseModel):
@@ -931,7 +967,9 @@ class SavedViewSummary(BaseModel):
     chart: str = "bar"
     """bar · line · area · pie · heatmap. 그림 모양까지 담는다 — 「원으로 보던 것」 이
     막대로 뜨면 같은 뷰로 안 읽힌다. `heatmap` 은 두 축일 때만 뜻이 있다. **저장할 때 안 주면**
-    기준이 날짜 칸이면 `line`, 아니면 `bar` 로 담는다(ADR 0113)."""
+    통계의 `chart_hint` 와 같은 규칙으로 담는다(ADR 0113) — 기준이 날짜 칸이면 `line`, 세부
+    기준 값이 여덟을 넘고 막대가 둘 이상이면(그 뷰의 조건으로 센다) `heatmap`, 아니면(셀 수
+    없을 때도) `bar`."""
 
     stacked: bool = False
     """막대를 쌓을지. 여럿을 나란히 두면 「전체가 얼마인지」 를 못 읽는 물음이 있다."""
@@ -1136,6 +1174,13 @@ class QualityAiUsageOut(BaseModel):
     window: str
     """고친 몫을 센 객체를 만든 기간."""
     notes: list[str]
+    counted_at: datetime
+    """달마다 만든 수 · 고친 몫을 감사 기록에서 센 때 — 한 시간 동안 그 수를 그대로 쓴다(감사
+    기록 반년치를 열 때마다 다시 세지 않게). 계획 · 검토함은 늘 지금 것이다."""
+    uncounted: list[str] = Field(default_factory=list)
+    """읽기 상한에 걸려 세지 못한 부분 — `made`(달마다 만든 수) · `corrected`(사람이 수정한
+    비율 · 확신도 구간). 그 부분의 빈 목록은 「없다」 가 아니라 「못 셌다」 이고, 까닭은
+    `notes` 에 있다."""
 
 
 # --- 통계 ----------------------------------------------------------------
@@ -1193,7 +1238,9 @@ class RangeOut(BaseModel):
     """날짜 칸의 범위 조건 — `f.<칸>.gte` · `f.<칸>.lt` 로 그대로 쓴다."""
 
     gte: str
-    lt: str
+    lt: str | None = None
+    """「앞까지」 의 끝. **null 이면 끝이 열렸다** — 9999년의 마지막 기간(「종료 없음」
+    9999-12-31 의 막대)은 다음 기간이 없어 `gte` 하나가 그 기간 전부다."""
 
 
 class BucketOut(BaseModel):
@@ -1243,7 +1290,16 @@ class SummaryOut(BaseModel):
     buckets: list[BucketOut]
     other_groups: int
     other_count: int
-    """이 쪽에 없는 막대의 수와 그 건수(앞 쪽 · 뒤 쪽) — 문턱에 못 미친 것은 `below_*`."""
+    """이 쪽에 없는 막대의 수와 그 건수(앞 쪽 · 뒤 쪽) — 문턱에 못 미친 것은 `below_*`, 그 뒤
+    기간은 `later_*`."""
+    later_groups: int = 0
+    later_count: int = 0
+    """**그 뒤** — 날짜 축 시간순 창(`recent`)에서 그럴듯한 해 뒤(`later_from` 부터 — 「종료
+    없음」 9999-12-31 · 먼 미래 오타)의 기간 수와 그 건수. 창의 끝을 정하지 않고 막대로도
+    세우지 않는다(그 값 하나가 창을 9999년에 붙이지 않게). 보려면 기간 조건(`gte` =
+    `later_from`)을 건다 — 그러면 막대로 선다. 그 밖의 차례 · 문턱이 있으면 0."""
+    later_from: str | None = None
+    """그 뒤의 시작일(2100-01-01) — 그 뒤가 있을 때만."""
     recent: bool = False
     """날짜 축을 시간순(`order=key`)으로 세웠다 — **최근 기간부터** 잘랐다(ADR 0113). 첫 쪽이면
     접힌 것(`other_*`)은 모두 그보다 앞 기간이고, 문턱이 없으면 남긴 기간 안의 빈 기간이 건수 0
@@ -1252,8 +1308,9 @@ class SummaryOut(BaseModel):
     """다음 쪽을 받을 `offset` — null 이면 이 쪽이 끝이다. 날짜 축 시간순은 빈 기간까지 칸으로
     세므로 `offset + len(buckets)` 로 셈하지 않는다."""
     chart_hint: str = "bar"
-    """규칙으로 정한 그림 모양 — 날짜 축은 `line`, 세부 기준 값이 여덟을 넘으면 `heatmap`, 막대
-    하나뿐이면 `count`, 나머지는 `bar`. 그림 모양을 고르지 않은 화면 · 뷰가 쓴다."""
+    """규칙으로 정한 그림 모양 — 날짜 축은 `line`, 세부 기준 값이 여덟을 넘고 막대가 둘
+    이상이면 `heatmap`, 막대 하나뿐이면 `count`, 나머지는 `bar`. 그림 모양을 고르지 않은
+    화면 · 뷰가 쓴다."""
     offset: int = 0
     """이 쪽이 몇 번째 막대부터인가(0 부터). 날짜 축 시간순이면 최근에서 몇 기간 앞부터인가."""
     groups: int = 0
@@ -1567,8 +1624,12 @@ class DiagnosisOut(BaseModel):
     """조건을 다 뺐을 때 내게 보이는 수. 가벼운 진단에서 부서로 좁힌 사람이면 null(세지 않았다
     — 0 이 아니라 모른다)."""
     hidden: int | None
-    """있지만 내 부서 밖이라 안 보이는 수. 가벼운 진단에서 보이는 것이 있으면 null(세지
-    않았다)."""
+    """있지만 안 보이는 수(내 부서 밖 · 열람 제한 — 까닭은 `hidden_by`). 가벼운 진단에서 보이는
+    것이 있으면 null(세지 않았다)."""
+    hidden_by: list[str] = Field(default_factory=list)
+    """안 보이는 것의 까닭 — `department`(조회가 부서로 좁혀진 설치의 남의 부서 — 그 부서의
+    관리자에게 요청) · `view_restriction`(시스템 관리자가 정한 열람 제한 — 시스템 관리자에게
+    요청). 안 보이는 것이 없으면 빈다. 가벼운 진단처럼 세지 않았으면 걸릴 수 있는 까닭이다."""
     filters: list[FilterEffectOut] = Field(default_factory=list)
     """조건마다 「그것만 빼면 몇 건」 — **가벼운 진단(`mode=light`)에는 없다**(다시 세지
     않았다)."""

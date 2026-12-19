@@ -39,7 +39,7 @@ from app.modules.objects.models import ObjectInstance
 from app.modules.ontology import bounded
 from app.modules.ontology.conversion import key_of
 from app.modules.ontology.models import ObjectType, PropertyDef
-from app.modules.ontology.retype import READ_CHUNK, kind_label
+from app.modules.ontology.retype import HIDDEN_VALUES, READ_CHUNK, kind_label
 from app.modules.ontology.services import InvalidValue, check_value
 
 #: 막을 때 싣는 견본 수.
@@ -267,9 +267,17 @@ def _source(found: Leftover) -> str:
     )
 
 
-def refusal(name: str, definition: PropertyDef, found: Leftover) -> str:
-    """새 정의의 종류에 안 맞는 남은 값이 있어 막는 말."""
-    shown = " · ".join(f"「{value}」({why})" for value, why in found.samples)
+def refusal(
+    name: str, definition: PropertyDef, found: Leftover, *, redact: bool = False
+) -> str:
+    """새 정의의 종류에 안 맞는 남은 값이 있어 막는 말. `redact` 면 견본 대신
+    `retype.HIDDEN_VALUES` — 견본은 지운 객체까지 가시성 없이 읽은 값이다(정의 제안 — 모든
+    객체 · 칸을 보지 못하는 제안자)."""
+    shown = (
+        HIDDEN_VALUES
+        if redact
+        else " · ".join(f"「{value}」({why})" for value, why in found.samples)
+    )
     return (
         f"속성 {name}: {_source(found)} 값 {bounded.shown(found.count)} 중 "
         f"{found.misfits:,}건이 새 정의의 종류({kind_label(definition.data_type)}"

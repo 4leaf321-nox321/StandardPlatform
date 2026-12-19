@@ -3,23 +3,44 @@
     document_names   문서 하나의 「본문에서 찾은 이름」
     object_mentions  객체 하나의 「이 객체를 언급한 문서」(링크 + 연결한 이름)와 확인 전
     decide_row       연결 · 아님 · 되돌리기 — 문서나 가리킨 객체를 수정할 수 있는 사람
-    scan_now         문서 하나를 지금 찾는다(그 문서를 수정할 수 있는 사람)
+    scan_now         문서 하나를 지금 찾는 작업을 넣는다(그 문서를 수정할 수 있는 사람)
     target_states    서버 화면 — 축 타입마다 켬 · 이름 · 수
     set_targets      켬 · 이름을 바꾼다(시스템 관리자)
-    move_on_merge    병합 — 진 객체를 가리킨 줄을 이긴 객체로(ADR 0106)
+    move_on_merge    병합 — 진 객체를 가리킨 줄과 진 객체 문서의 판단을 이긴 객체로(ADR 0106)
 
 **보이는 것** — 문서를 가진 객체와 가리킨 객체를 **둘 다** 볼 수 있을 때만. 문서 칸에는 칸
-규칙(열람 제한)을 걸 수 없으므로(ONTOLOGY-0120) 문서를 가진 객체가 보이면 본문도 보인다.
+규칙(열람 제한)을 걸 수 없으므로(ONTOLOGY-0120) 문서를 가진 객체가 보이면 본문도 보인다. 그리고
+**문서 속성이 아직 있을 때만**(`scan.document_defined`) — 속성을 지우면 본문 · 줄은 남지만(다시
+만들면 돌아온다) 그 문서는 열 수 없다(OBJECTS-0148).
 """
 
 from __future__ import annotations
 
+import re
 import uuid
+from collections import Counter
 from collections.abc import Iterable
 from typing import Any
 
-from sqlalchemy import case, func, select, tuple_
+from sqlalchemy import (
+    Integer,
+    Select,
+    String,
+    Subquery,
+    and_,
+    case,
+    cast,
+    exists,
+    func,
+    literal,
+    null,
+    select,
+    tuple_,
+    union_all,
+)
+from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Session, aliased
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.modules.accounts.models import User
 from app.modules.mentions import finder, scan
@@ -60,17 +81,26 @@ MATCH_LABELS = {
 #: 「추천대로 모두」 가 다른 종류와 같은 문턱(0.9)으로 고르게 — 식별자로 맞은 것만 넘는다.
 #: 이름 · 별칭은 「후면 커버」 처럼 문장 속 보통 말과 겹칠 수 있다.
 CONFIDENCE = {"key": 0.95, "key_loose": 0.9, "label": 0.85, "alias": 0.85}
-#: 「이 객체를 언급한 문서」 의 확인 전 — 이만큼만 싣고 나머지는 수로.
+#: 「이 객체를 언급한 문서」 의 확인 전 — 최근 것부터 이만큼만 싣고 나머지는 수로.
 UNCONFIRMED_SHOWN = 50
-#: 링크 언급의 문장을 본문에서 찾는 문서 수 — 그 뒤는 문장 없이.
-LINK_SNIPPETS = 100
+#: 「이 객체를 언급한 문서」 한 쪽의 수(링크 + 연결한 이름, 최근에 고친 문서부터) — 넘으면 쪽을
+#: 넘긴다(`offset`). 링크마다 그 문장을 본문에서 잘라 받는 수이기도 하다(전에는 문장만 100편
+#: 까지였고 줄은 상한이 없었다).
+MENTIONS_PAGE = 100
+#: 링크 언급의 문장을 뽑을 때 DB 에서 받는 링크 앞뒤의 글자 수 — 문장(`finder.SNIPPET_MAX`)보다
+#: 넉넉히. 본문은 통째로 받지 않는다(I4).
+LINK_WINDOW = 1000
 
 _STATUS_ORDER = {"open": 0, "linked": 1, "dismissed": 2}
 
 
-def recommend(row: DocumentNameLink) -> tuple[str | None, float | None]:
-    """추천과 확신도 — 같은 말에 맞은 다른 객체가 없을 때만 「연결」."""
-    if row.rivals:
+def recommend(row: DocumentNameLink, rivals: int) -> tuple[str | None, float | None]:
+    """추천과 확신도 — 같은 말에 맞은 다른 객체가 없을 때만 「연결」.
+
+    `rivals` 는 **보는 사람이 볼 수 있는** 다른 객체의 수다(`rival_objects`). 못 보는 객체로
+    추천이 빠지면 그 빠짐이 「같은 말에 맞은 숨은 객체가 있다」 를 알린다 — 있다는 것 자체가
+    샌다(ADR 0122 §5). 문서 칸의 「모두 연결」 도 보이는 다른 객체가 없는 줄을 고른다."""
+    if rivals:
         return None, None
     return "linked", CONFIDENCE.get(row.matched, 0.85)
 
@@ -146,10 +176,12 @@ def _ref(
     )
 
 
-def _rival_objects(
+def rival_objects(
     db: Session, user: User, rows: Iterable[DocumentNameLink]
 ) -> dict[uuid.UUID, ObjectInstance]:
-    """줄들의 「같은 말에 맞은 다른 객체」 가운데 **보이는 것**(지우지 않은)."""
+    """줄들의 「같은 말에 맞은 다른 객체」 가운데 **보이는 것**(지우지 않은). 못 보는 것은
+    「볼 수 없는 객체」 로도 세지 않는다 — 문서 칸 · 검토함 · 추천이 이것만 쓴다
+    (ADR 0122 §5)."""
     wanted: set[uuid.UUID] = set()
     for row in rows:
         for raw in row.rivals or []:
@@ -179,27 +211,34 @@ def document_names(
     db: Session, user: User, object_id: uuid.UUID, key: str, *, session: bool = True
 ) -> DocumentNamesOut:
     """문서 하나의 「본문에서 찾은 이름」 — 본문에 있는 것만(사라진 판단은 숨긴다), 가리킨
-    객체를 볼 수 있는 것만. 확인 전 → 연결 → 아님 차례."""
+    객체를 볼 수 있는 것만. 확인 전 → 연결 → 아님 차례. 문서 속성을 지웠으면 줄이 없다(그
+    문서는 열 수 없다). 보이는 확인 전이 한 무리(가리킨 객체의 소유 부서 · 타입)의 상한
+    (`scan.OPEN_PER_DOCUMENT`)에 닿았으면 `notes` 에 그 말."""
     owner, owner_type = _visible_object(db, user, object_id)
     document = db.get(ObjectDocument, (owner.id, key))
     scanned = db.get(DocumentNameScan, (owner.id, key))
+    defined = _defined(db, owner, key)
     target = aliased(ObjectInstance)
-    found = list(
-        db.execute(
-            select(DocumentNameLink, target)
-            .join(target, target.id == DocumentNameLink.target_id)
-            .where(
-                DocumentNameLink.object_id == owner.id,
-                DocumentNameLink.key == key,
-                DocumentNameLink.present.is_(True),
-                target.deleted_at.is_(None),
-                visible_owner_clause(user, target.owner_workspace_id),
-            )
-        ).tuples()
+    found = (
+        list(
+            db.execute(
+                select(DocumentNameLink, target)
+                .join(target, target.id == DocumentNameLink.target_id)
+                .where(
+                    DocumentNameLink.object_id == owner.id,
+                    DocumentNameLink.key == key,
+                    DocumentNameLink.present.is_(True),
+                    target.deleted_at.is_(None),
+                    visible_owner_clause(user, target.owner_workspace_id),
+                )
+            ).tuples()
+        )
+        if defined
+        else []
     )
     editor = access.Editor(db, user)
     mine = editor(owner_type, owner)
-    rivals = _rival_objects(db, user, (row for row, _t in found))
+    rivals = rival_objects(db, user, (row for row, _t in found))
     types = _types(
         db, [*(t.type_id for _r, t in found), *(one.type_id for one in rivals.values())]
     )
@@ -234,6 +273,21 @@ def document_names(
             out.target.label,
         )
     )
+    notes: list[str] = []
+    # 확인 전이 한 편의 상한에 닿았으면 그렇다고 — 목록이 전부라고 읽지 않게. 상한은 가리킨
+    # 객체의 (소유 부서, 타입)마다라(`scan._beyond_cap`) 이 사람에게 보이는 줄을 그 무리마다
+    # 센다. 조회 범위 · 타입 규칙은 무리를 통째로 보이거나 가리므로 보이는 무리의 자리는 보이는
+    # 객체만 채운다 — 못 보는 객체의 이름이 몇 개 적혔는지는 줄 수로도 이 말로도 새지 않는다
+    # (ADR 0122 §5). 값 규칙으로만 가려지는 객체는 같은 무리에 들어 남는 틈이다.
+    opened = Counter(
+        (one.owner_workspace_id, one.type_id) for row, one in found if row.status == "open"
+    )
+    if any(count >= scan.OPEN_PER_DOCUMENT for count in opened.values()):
+        notes.append(
+            "「확인 전」 은 한 문서에서 소유 부서 · 타입이 같은 객체마다 처음 나온 이름부터 "
+            f"{scan.OPEN_PER_DOCUMENT}개까지입니다 — 정한 뒤 다시 찾으면(「지금 찾기」 · "
+            "문서 저장 · 하루 한 번) 다음 이름이 「확인 전」 으로 섭니다."
+        )
     return DocumentNamesOut(
         object_id=owner.id,
         key=key,
@@ -241,9 +295,15 @@ def document_names(
         scanned_revision=scanned.revision if scanned is not None else None,
         scanned_at=scanned.scanned_at if scanned is not None else None,
         enabled=bool(scan.targets(db)),
-        can_scan=mine and session,
+        can_scan=mine and session and defined,
         rows=rows,
+        notes=notes,
     )
+
+
+def _defined(db: Session, owner: ObjectInstance, key: str) -> bool:
+    """그 객체의 타입에 문서 속성 `key` 가 아직 있나(`scan.document_defined`)."""
+    return bool(db.scalar(select(scan.document_defined(owner.type_id, key))))
 
 
 def _uuid_or_none(raw: Any) -> uuid.UUID | None:
@@ -253,8 +313,15 @@ def _uuid_or_none(raw: Any) -> uuid.UUID | None:
         return None
 
 
-def scan_now(db: Session, user: User, object_id: uuid.UUID, key: str) -> None:
-    """문서 하나를 지금 찾는다 — 그 문서를 수정할 수 있는 사람. **부르는 쪽이 커밋한다.**"""
+def scan_now(db: Session, user: User, object_id: uuid.UUID, key: str) -> Any:
+    """문서 하나를 지금 찾는 **작업**을 넣는다(`scan.enqueue_document`) — 그 문서를 수정할
+    수 있는 사람. 넣은 작업(아직 쓴 적 없는 문서 · 문서 속성을 지운 문서면 찾을 것이 없어
+    None). **부르는 쪽이 커밋한다.**
+
+    요청 안에서 찾지 않는다 — 찾기는 본문 길이에 비례하지만 100만 자 문서 하나가 몇 초를
+    쓰고, 그동안 요청을 받은 웹 프로세스가 묶인다(C2, 2026-12-19 — 그때의 이차 시간
+    정규식으로는 한 번의 클릭이 uvicorn 프로세스 하나를 감독자의 5초 확인에 걸려 죽게
+    했다)."""
     owner, owner_type = _visible_object(db, user, object_id)
     if not access.can_edit(db, user, owner_type, owner):
         raise Forbidden(
@@ -262,23 +329,15 @@ def scan_now(db: Session, user: User, object_id: uuid.UUID, key: str) -> None:
             "이 문서를 수정할 수 있는 사람만 「지금 찾기」 를 합니다 — 다른 사람은 1분 안에 "
             "워커가 찾은 것을 봅니다.",
         )
-    chosen = scan.targets(db)
-    if not chosen:
+    if not scan.targets(db):
         raise Conflict(
             code("MENTIONS", 3),
             "이름을 찾을 타입이 없습니다 — 시스템 관리자가 서버 화면의 「문서 속 이름 찾기」 "
             "에서 타입을 선택합니다.",
         )
-    if db.get(ObjectDocument, (owner.id, key)) is None:
-        return
-    scan.lock_document(db, owner.id, key)
-    document = db.scalar(
-        select(ObjectDocument)
-        .where(ObjectDocument.object_id == owner.id, ObjectDocument.key == key)
-        .execution_options(populate_existing=True)
-    )
-    if document is not None:
-        scan.scan_document(db, document, scan.dictionary(db, chosen))
+    if db.get(ObjectDocument, (owner.id, key)) is None or not _defined(db, owner, key):
+        return None
+    return scan.enqueue_document(db, user, owner.id, key)
 
 
 # --- 객체 하나
@@ -286,12 +345,13 @@ def scan_now(db: Session, user: User, object_id: uuid.UUID, key: str) -> None:
 
 
 def _link_span(body: str, target_id: uuid.UUID) -> tuple[int, int] | None:
-    """본문에서 그 객체를 가리킨 첫 링크의 자리 — `[글](/o/타입/id)` 통째로(없으면 주소만)."""
-    at = body.lower().find(str(target_id))
-    if at < 0:
+    """본문(또는 그 둘레)에서 그 객체를 가리킨 첫 링크의 자리 — `[글](/o/타입/id)` 통째로
+    (없으면 주소만). id 는 대소문자를 가리지 않고 찾되 본문을 소문자로 베끼지 않는다."""
+    found = re.search(re.escape(str(target_id)), body, re.IGNORECASE)
+    if found is None:
         return None
+    at, end = found.start(), found.end()
     line_start = body.rfind("\n", 0, at) + 1
-    end = at + len(str(target_id))
     opener = body.rfind("](", line_start, at)
     bracket = body.rfind("[", line_start, opener) if opener >= 0 else -1
     closer = body.find(")", end)
@@ -300,60 +360,203 @@ def _link_span(body: str, target_id: uuid.UUID) -> tuple[int, int] | None:
     return max(body.rfind("/o/", line_start, at), line_start), end
 
 
-def object_mentions(db: Session, user: User, object_id: uuid.UUID) -> ObjectMentionsOut:
-    """이 객체를 언급한 문서 — 본문의 링크와 사람이 연결한 이름(둘 다 문서를 볼 수 있는 것만),
-    그리고 이 객체의 이름이 적혔는데 아직 확인 전인 문서."""
-    row, row_type = _visible_object(db, user, object_id)
-    editor = access.Editor(db, user)
-    mine = editor(row_type, row)
+def _link_excerpts(
+    db: Session, target_id: uuid.UUID, documents: set[tuple[uuid.UUID, str]]
+) -> dict[tuple[uuid.UUID, str], str]:
+    """문서마다 그 객체를 가리킨 첫 링크의 둘레(앞뒤 `LINK_WINDOW` 자) — **DB 에서 잘라
+    받는다.**
+
+    전에는 문장 하나를 뽑으려고 본문을 100편까지 통째로 받아 편마다 소문자 사본을 만들었다 —
+    20만 자 백서 100편이 한 객체를 링크하면 상세를 열 때마다 2,000만 자(I4, 2026-12-19). 둘레가
+    문장(`finder.SNIPPET_MAX`)보다 넉넉해 문장은 본문 전체로 뽑은 것과 같다 — 줄이 둘레 밖으로
+    이어지면 둘레 안의 그 줄이 문장보다 길어 「…」 가 그대로 붙는다."""
+    if not documents:
+        return {}
+    needle = str(target_id)
+    body = ObjectDocument.body
+    # 링크의 id 는 보통 소문자다 — 그대로 못 찾았을 때만 소문자로 베껴 찾는다.
+    at = func.coalesce(
+        func.nullif(func.strpos(body, needle, type_=Integer), 0),
+        func.strpos(func.lower(body), needle, type_=Integer),
+        type_=Integer,
+    )
+    excerpt = func.substr(
+        body, func.greatest(at - LINK_WINDOW, 1), 2 * LINK_WINDOW + len(needle)
+    )
+    return {
+        (object_id, key): text or ""
+        for object_id, key, text in db.execute(
+            select(ObjectDocument.object_id, ObjectDocument.key, excerpt).where(
+                tuple_(ObjectDocument.object_id, ObjectDocument.key).in_(sorted(documents))
+            )
+        ).tuples()
+    }
+
+
+def _has_link(target_id: uuid.UUID) -> ColumnElement[bool]:
+    """그 줄의 문서가 본문에서 이 객체를 링크로도 가리켰나 — 그러면 이름은 빼고 링크 하나로
+    (저장으로 링크가 막 생겼고 아직 다시 찾기 전)."""
+    return exists().where(
+        ObjectDocumentMention.object_id == DocumentNameLink.object_id,
+        ObjectDocumentMention.key == DocumentNameLink.key,
+        ObjectDocumentMention.target_id == target_id,
+    )
+
+
+def _named(user: User, target_id: uuid.UUID, status: str, *columns: Any) -> Select[Any]:
+    """이 객체를 가리킨 이름 줄(상태 하나) — 본문에 있고, 문서를 볼 수 있고, 문서 속성이 아직
+    있고, 같은 문서에 링크가 없는 것. `columns` 를 주면 그 칸만(안 주면 줄과 문서를 가진
+    객체)."""
     source = aliased(ObjectInstance)
-    seen = visible_owner_clause(user, source.owner_workspace_id)
-    links = list(
-        db.execute(
-            select(ObjectDocumentMention.key, source)
-            .join(source, source.id == ObjectDocumentMention.object_id)
-            .where(
-                ObjectDocumentMention.target_id == row.id,
-                source.deleted_at.is_(None),
-                seen,
-            )
-        ).tuples()
+    return (
+        (select(*columns) if columns else select(DocumentNameLink, source))
+        .select_from(DocumentNameLink)
+        .join(source, source.id == DocumentNameLink.object_id)
+        .where(
+            DocumentNameLink.target_id == target_id,
+            DocumentNameLink.present.is_(True),
+            DocumentNameLink.status == status,
+            source.deleted_at.is_(None),
+            visible_owner_clause(user, source.owner_workspace_id),
+            scan.document_defined(source.type_id, DocumentNameLink.key),
+            ~_has_link(target_id),
+        )
     )
-    named = list(
-        db.execute(
-            select(DocumentNameLink, source)
-            .join(source, source.id == DocumentNameLink.object_id)
-            .where(
-                DocumentNameLink.target_id == row.id,
-                DocumentNameLink.present.is_(True),
-                DocumentNameLink.status.in_(("linked", "open")),
-                source.deleted_at.is_(None),
-                seen,
-            )
-        ).tuples()
+
+
+def _listed(user: User, target_id: uuid.UUID) -> Subquery:
+    """「이 객체를 언급한 문서」 의 줄 — 링크(`link`)와 연결한 이름(`name`)을 한 표로: (문서를
+    가진 객체, 키, via, 이름 줄 id)."""
+    source = aliased(ObjectInstance)
+    links = (
+        select(
+            ObjectDocumentMention.object_id.label("object_id"),
+            ObjectDocumentMention.key.label("key"),
+            literal("link", String).label("via"),
+            cast(null(), PgUUID(as_uuid=True)).label("link_id"),
+        )
+        .join(source, source.id == ObjectDocumentMention.object_id)
+        .where(
+            ObjectDocumentMention.target_id == target_id,
+            source.deleted_at.is_(None),
+            visible_owner_clause(user, source.owner_workspace_id),
+            scan.document_defined(source.type_id, ObjectDocumentMention.key),
+        )
     )
-    sources = [*(s for _k, s in links), *(s for _r, s in named)]
-    types = _types(db, (s.type_id for s in sources))
-    shown = display.labels(db, user, sources)
-    labels = _property_labels(db, ((s.type_id, key) for key, s in links))
-    labels.update(_property_labels(db, ((s.type_id, r.key) for r, s in named)))
-    by_link = {(s.id, key) for key, s in links}
-    bodies = (
-        {
-            (object_id_, key): body
-            for object_id_, key, body in db.execute(
-                select(
-                    ObjectDocument.object_id, ObjectDocument.key, ObjectDocument.body
-                ).where(
-                    tuple_(ObjectDocument.object_id, ObjectDocument.key).in_(
-                        sorted(by_link)[:LINK_SNIPPETS]
-                    )
+    names = _named(
+        user,
+        target_id,
+        "linked",
+        DocumentNameLink.object_id,
+        DocumentNameLink.key,
+        literal("name", String),
+        DocumentNameLink.id,
+    )
+    return union_all(links, names).subquery()
+
+
+def _recent(object_id: Any, key: Any) -> tuple[Any, ...]:
+    """최근에 고친 문서부터 — 같으면 문서를 가진 객체 · 키 차례(쪽이 흔들리지 않게)."""
+    return (ObjectDocument.updated_at.desc().nulls_last(), object_id, key)
+
+
+def object_mentions(
+    db: Session,
+    user: User,
+    object_id: uuid.UUID,
+    *,
+    offset: int = 0,
+    limit: int | None = None,
+) -> ObjectMentionsOut:
+    """이 객체를 언급한 문서 — 본문의 링크와 사람이 연결한 이름(둘 다 문서를 볼 수 있는
+    것만)을 **최근에 고친 문서부터 한 쪽씩**(`MENTIONS_PAGE` 까지, 전체 수는 `mentions_total`),
+    그리고 이 객체의 이름이 적혔는데 아직 확인 전인 문서(최근 것부터 `UNCONFIRMED_SHOWN` 건,
+    전체 수는 `unconfirmed_total`). 문서 속성을 지운 문서는 어느 쪽에도 없다 — 따라가도 열 수
+    없다(OBJECTS-0148).
+
+    수는 세기만 하고 줄은 보일 만큼만 읽는다 — 전에는 연결 · 확인 전 · 링크를 문서를 가진
+    객체와 함께 모두 읽은 뒤 잘랐다(I5, 2026-12-19: 3년치 회의록 수천 편에 적힌 부품은 상세를
+    열 때마다 수천 줄). 링크의 문장은 그 둘레만 DB 에서 받는다(`_link_excerpts`, I4)."""
+    row, row_type = _visible_object(db, user, object_id)
+    size = MENTIONS_PAGE if limit is None else max(1, min(limit, MENTIONS_PAGE))
+    start = max(0, offset)
+    listed = _listed(user, row.id)
+    mentions_total = int(db.scalar(select(func.count()).select_from(listed)) or 0)
+    page: list[tuple[uuid.UUID, str, str, uuid.UUID | None]] = []
+    if mentions_total > start:
+        page = [
+            (source_id, key, via, link_id)
+            for source_id, key, via, link_id in db.execute(
+                select(listed.c.object_id, listed.c.key, listed.c.via, listed.c.link_id)
+                .outerjoin(
+                    ObjectDocument,
+                    and_(
+                        ObjectDocument.object_id == listed.c.object_id,
+                        ObjectDocument.key == listed.c.key,
+                    ),
                 )
+                .order_by(*_recent(listed.c.object_id, listed.c.key), listed.c.via)
+                .offset(start)
+                .limit(size)
             ).tuples()
+        ]
+    unconfirmed_total = int(
+        db.scalar(
+            select(func.count()).select_from(
+                _named(user, row.id, "open", DocumentNameLink.id).subquery()
+            )
+        )
+        or 0
+    )
+    opened: list[tuple[DocumentNameLink, ObjectInstance]] = []
+    if unconfirmed_total:
+        opened = list(
+            db.execute(
+                _named(user, row.id, "open")
+                .outerjoin(
+                    ObjectDocument,
+                    and_(
+                        ObjectDocument.object_id == DocumentNameLink.object_id,
+                        ObjectDocument.key == DocumentNameLink.key,
+                    ),
+                )
+                .order_by(*_recent(DocumentNameLink.object_id, DocumentNameLink.key))
+                .limit(UNCONFIRMED_SHOWN)
+            ).tuples()
+        )
+
+    named_ids = [link_id for *_rest, link_id in page if link_id is not None]
+    links_by_id = (
+        {
+            one.id: one
+            for one in db.scalars(
+                select(DocumentNameLink).where(DocumentNameLink.id.in_(named_ids))
+            )
         }
-        if by_link
+        if named_ids
         else {}
     )
+    wanted = {source_id for source_id, *_rest in page} - {s.id for _l, s in opened}
+    sources = {s.id: s for _l, s in opened}
+    if wanted:
+        sources.update(
+            (one.id, one)
+            for one in db.scalars(select(ObjectInstance).where(ObjectInstance.id.in_(wanted)))
+        )
+    types = _types(db, (s.type_id for s in sources.values()))
+    shown = display.labels(db, user, list(sources.values()))
+    labels = _property_labels(
+        db,
+        [
+            *((sources[s].type_id, key) for s, key, *_r in page if s in sources),
+            *((s.type_id, link.key) for link, s in opened),
+        ],
+    )
+    excerpts = _link_excerpts(
+        db, row.id, {(s, key) for s, key, via, _l in page if via == "link"}
+    )
+    editor = access.Editor(db, user)
+    mine = editor(row_type, row)
 
     def base(source_row: ObjectInstance, key: str) -> dict[str, Any]:
         source_type = types.get(source_row.type_id)
@@ -366,24 +569,9 @@ def object_mentions(db: Session, user: User, object_id: uuid.UUID) -> ObjectMent
             "property_label": labels.get((source_row.type_id, key), key),
         }
 
-    mentions: list[MentionOut] = []
-    for key, source_row in links:
-        body = bodies.get((source_row.id, key), "")
-        span = _link_span(body, row.id) if body else None
-        mentions.append(
-            MentionOut(
-                **base(source_row, key),
-                via="link",
-                snippet=finder.snippet(body, *span) if span else "",
-            )
-        )
-    unconfirmed: list[MentionOut] = []
-    for link, source_row in named:
-        if (source_row.id, link.key) in by_link:
-            # 저장으로 링크가 막 생겼고 아직 다시 찾기 전 — 링크 하나로 충분하다.
-            continue
+    def by_name(link: DocumentNameLink, source_row: ObjectInstance) -> MentionOut:
         source_type = types.get(source_row.type_id)
-        out = MentionOut(
+        return MentionOut(
             **base(source_row, link.key),
             via="name",
             surfaces=[str(s) for s in link.surfaces or []],
@@ -392,19 +580,39 @@ def object_mentions(db: Session, user: User, object_id: uuid.UUID) -> ObjectMent
             status=link.status,  # type: ignore[arg-type]
             can_decide=mine or (source_type is not None and editor(source_type, source_row)),
         )
-        (mentions if link.status == "linked" else unconfirmed).append(out)
-    mentions.sort(key=lambda one: (one.label, one.key, one.via))
-    unconfirmed.sort(key=lambda one: (one.label, one.key))
+
+    mentions: list[MentionOut] = []
+    for source_id, key, via, link_id in page:
+        source_row = sources.get(source_id)
+        if source_row is None:
+            continue
+        if via == "link":
+            excerpt = excerpts.get((source_id, key), "")
+            span = _link_span(excerpt, row.id) if excerpt else None
+            mentions.append(
+                MentionOut(
+                    **base(source_row, key),
+                    via="link",
+                    snippet=finder.snippet(excerpt, *span) if span else "",
+                )
+            )
+            continue
+        link = links_by_id.get(link_id) if link_id is not None else None
+        if link is not None:
+            mentions.append(by_name(link, source_row))
     notes: list[str] = []
-    if len(unconfirmed) > UNCONFIRMED_SHOWN:
+    if unconfirmed_total > UNCONFIRMED_SHOWN:
         notes.append(
-            f"확인 전이 {len(unconfirmed):,}건이라 {UNCONFIRMED_SHOWN}건만 보입니다 — "
-            "검토함의 「문서 속 이름」 에서 모두 볼 수 있습니다."
+            f"확인 전이 {unconfirmed_total:,}건이라 최근 문서의 {UNCONFIRMED_SHOWN}건만 "
+            "보입니다 — 검토함의 「문서 속 이름」 에서 모두 볼 수 있습니다."
         )
     return ObjectMentionsOut(
         mentions=mentions,
-        unconfirmed=unconfirmed[:UNCONFIRMED_SHOWN],
-        unconfirmed_total=len(unconfirmed),
+        mentions_total=mentions_total,
+        offset=start,
+        limit=size,
+        unconfirmed=[by_name(link, source_row) for link, source_row in opened],
+        unconfirmed_total=unconfirmed_total,
         notes=notes,
     )
 
@@ -495,7 +703,8 @@ def decide_row(db: Session, user: User, link_id: uuid.UUID, status: str, *, via:
         },
     )
     if via == "screen" and status != "open":
-        recommended, confidence = recommend(row)
+        # 이 사람에게 보였을 추천 — 검토함과 같게 보이는 다른 객체로만 정한다.
+        recommended, confidence = recommend(row, len(rival_objects(db, user, [row])))
         elsewhere.record(
             db,
             user,
@@ -542,7 +751,8 @@ def scan_job(job: Any) -> ScanJobOut | None:
 
 
 def target_states(db: Session) -> TargetsOut:
-    """축 타입마다 — 찾나 · 어느 이름으로 · 객체 수 · 찾은 줄 수(본문에 있는 것)."""
+    """축 타입마다 — 찾나 · 어느 이름으로 · 객체 수 · 찾은 줄 수(본문에 있고, 문서를 가진
+    객체와 문서 속성이 남은 것)."""
     types = [
         one
         for one in db.scalars(
@@ -565,12 +775,22 @@ def target_states(db: Session) -> TargetsOut:
             else []
         )
     }
+    # 줄 수 · 문서 수는 다른 곳(문서 칸 · 언급 · 검토함)에 서는 문서의 것만 센다 — 문서를 가진
+    # 객체를 지웠거나 그 문서 속성을 지운 문서는 찾지도 보이지도 않는데(I2), 여기서만 세던 때는
+    # 서버 화면의 수가 어디에도 없는 줄 · 문서를 말했다(2026-12-19).
+    source = aliased(ObjectInstance)
     counts: dict[tuple[uuid.UUID, str], int] = {
         (type_id, status): int(total)
         for type_id, status, total in db.execute(
             select(ObjectInstance.type_id, DocumentNameLink.status, func.count())
             .join(ObjectInstance, ObjectInstance.id == DocumentNameLink.target_id)
-            .where(DocumentNameLink.present.is_(True), ObjectInstance.deleted_at.is_(None))
+            .join(source, source.id == DocumentNameLink.object_id)
+            .where(
+                DocumentNameLink.present.is_(True),
+                ObjectInstance.deleted_at.is_(None),
+                source.deleted_at.is_(None),
+                scan.document_defined(source.type_id, DocumentNameLink.key),
+            )
             .group_by(ObjectInstance.type_id, DocumentNameLink.status)
         ).tuples()
     }
@@ -579,7 +799,10 @@ def target_states(db: Session) -> TargetsOut:
             select(func.count())
             .select_from(ObjectDocument)
             .join(ObjectInstance, ObjectInstance.id == ObjectDocument.object_id)
-            .where(ObjectInstance.deleted_at.is_(None))
+            .where(
+                ObjectInstance.deleted_at.is_(None),
+                scan.document_defined(ObjectInstance.type_id, ObjectDocument.key),
+            )
         )
         or 0
     )
@@ -678,11 +901,20 @@ def set_targets(db: Session, user: User, items: list[TargetIn]) -> int:
 
 
 def move_on_merge(db: Session, loser_id: uuid.UUID, winner_id: uuid.UUID) -> int:
-    """객체 병합(ADR 0106) — 진 쪽을 가리킨 줄을 이긴 쪽으로. 옮긴 줄 수. **커밋하지 않는다**
-    (병합과 같은 트랜잭션).
+    """객체 병합(ADR 0106) — 진 쪽을 가리킨 줄을 이긴 쪽으로, 진 쪽 문서에서 사람이 정한 것
+    (연결 · 아님)을 이긴 쪽의 같은 문서로. 옮긴 줄 수. **커밋하지 않는다**(병합과 같은
+    트랜잭션).
 
-    같은 문서에 이긴 쪽의 줄이 이미 있으면 그 줄을 두고(확인 전이면 진 쪽의 판단을 받는다) 진
-    쪽의 줄을 지운다. 이긴 쪽 자신의 문서가 진 쪽을 적은 줄은 자기 언급이 되므로 지운다."""
+    - 같은 자리(문서 · 키 · 가리킨 객체)에 이긴 쪽의 줄이 이미 있으면 그 줄을 두고(확인 전이면
+      진 쪽의 판단을 받는다) 진 쪽의 줄을 지운다.
+    - 병합 뒤 자기 언급이 되는 줄(이긴 쪽 문서가 진 쪽을, 진 쪽 문서가 이긴 쪽을 적은 것)은
+      지운다.
+    - 진 쪽 문서의 **판단**도 옮긴다. 병합은 진 쪽 본문을 이긴 쪽의 같은 칸으로 옮기거나 뒤에
+      붙이므로(`lifecycle._carry_rest`) 이긴 쪽 문서를 다시 찾으면 같은 이름이 다시 나온다 —
+      판단을 진 쪽(되살릴 수 없다, OBJECTS-0164)에 두면 그 이름을 처음부터 다시 물었다(I3,
+      2026-12-19). 확인 전은 옮기지 않는다 — 다시 찾으면 본문에 있는 것만 다시 선다. 진 쪽
+      본문이 이긴 쪽 문서에 실리지 않은 칸(붙이면 상한을 넘어 진 쪽에 남긴 칸)의 판단은 숨겨
+      옮긴다(`present` 거짓) — 그 이름이 이긴 쪽 문서에 적히면 그대로 돌아온다."""
     moved = 0
     for row in list(
         db.scalars(select(DocumentNameLink).where(DocumentNameLink.target_id == loser_id))
@@ -690,24 +922,76 @@ def move_on_merge(db: Session, loser_id: uuid.UUID, winner_id: uuid.UUID) -> int
         if row.object_id == winner_id:
             db.delete(row)
             continue
-        kept = db.scalar(
-            select(DocumentNameLink).where(
-                DocumentNameLink.object_id == row.object_id,
-                DocumentNameLink.key == row.key,
-                DocumentNameLink.target_id == winner_id,
-            )
-        )
-        if kept is not None:
-            if kept.status == "open" and row.status != "open":
-                kept.status = row.status
-                kept.decided_by_id = row.decided_by_id
-                kept.decided_at = row.decided_at
-            db.delete(row)
+        if _folded(db, row, row.object_id, winner_id):
             continue
         row.target_id = winner_id
         moved += 1
+    judged = list(
+        db.scalars(
+            select(DocumentNameLink).where(
+                DocumentNameLink.object_id == loser_id, DocumentNameLink.status != "open"
+            )
+        )
+    )
+    carried = _carried(db, loser_id, winner_id, {row.key for row in judged})
+    for row in judged:
+        if row.target_id in (winner_id, loser_id):
+            db.delete(row)
+            continue
+        if _folded(db, row, winner_id, row.target_id):
+            continue
+        row.object_id = winner_id
+        row.present = bool(row.present) and row.key in carried
+        moved += 1
     db.flush()
     return moved
+
+
+def _folded(
+    db: Session, row: DocumentNameLink, object_id: uuid.UUID, target_id: uuid.UUID
+) -> bool:
+    """병합으로 `row` 가 갈 자리(`object_id` 의 같은 키 · `target_id`)에 줄이 이미 있으면 그
+    줄을 두고 `row` 를 지운다 — 그 줄이 확인 전이면 `row` 의 판단을 넘긴다. 있었으면 참."""
+    kept = db.scalar(
+        select(DocumentNameLink).where(
+            DocumentNameLink.object_id == object_id,
+            DocumentNameLink.key == row.key,
+            DocumentNameLink.target_id == target_id,
+        )
+    )
+    if kept is None:
+        return False
+    if kept.status == "open" and row.status != "open":
+        kept.status = row.status
+        kept.decided_by_id = row.decided_by_id
+        kept.decided_at = row.decided_at
+    db.delete(row)
+    return True
+
+
+def _carried(
+    db: Session, loser_id: uuid.UUID, winner_id: uuid.UUID, keys: set[str]
+) -> set[str]:
+    """진 쪽 본문이 이긴 쪽의 같은 문서에 실린 칸 — 병합이 빈 칸에 옮겼거나 뒤에 붙였거나
+    처음부터 같았다(`lifecycle._carry_rest` 가 이 갈고리보다 먼저 쓴다). 붙이면 상한을 넘어 진
+    쪽에 남긴 칸은 아니다."""
+    if not keys:
+        return set()
+    bodies = {
+        (one.object_id, one.key): one.body or ""
+        for one in db.scalars(
+            select(ObjectDocument).where(
+                ObjectDocument.object_id.in_((loser_id, winner_id)),
+                ObjectDocument.key.in_(sorted(keys)),
+            )
+        )
+    }
+    out: set[str] = set()
+    for key in keys:
+        body = bodies.get((loser_id, key), "").replace("\r\n", "\n")
+        if body.strip() and body in bodies.get((winner_id, key), ""):
+            out.add(key)
+    return out
 
 
 def review_order() -> Any:

@@ -19,6 +19,7 @@ import importlib.util
 import json
 import os
 import re
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -330,6 +331,50 @@ def test_만들기의_멱등_키는_머리로_간다() -> None:
     assert seen[0].headers["Authorization"] == "Bearer t"
 
 
+#: 백엔드가 받는 멱등 키의 모양(`objects/idempotency.py` 의 `_KEY_SHAPE`) — 공백 없는 보이는
+#: ASCII 1~200자.
+_SERVER_KEY_SHAPE = re.compile(r"[\x21-\x7e]{1,200}")
+
+
+def test_만들기의_멱등_키는_보내기_전에_모양을_보고_설명의_예시는_그대로_쓸_수_있다() -> None:
+    """2026-12-19 점검 B11 — 도구 설명의 예시(`시험기록-2026-12-05-3`)대로 한글 키를 달면
+    httpx 가 머리를 만들다 `UnicodeEncodeError` 로 깨졌다. AI 는 서버의 안내(OBJECTS-0170)조차
+    못 받고 키 없이 다시 보내기 쉬웠다 — 그러면 시간이 다 된 뒤 다시 보낼 때의 보호(ADR
+    0107)가 사라진다. 이제 요청을 만들기 전에 서버와 같은 모양으로 보고, 까닭을 적은 보통
+    오류로 돌려준다."""
+    seen = _serve(lambda _r: httpx.Response(201, json={"id": "o1"}))
+    ctx = _ctx("Bearer t")
+    for bad, why in (
+        ("점검기록-2026-12-19-1", "영문 밖 글자"),
+        ("record 2026-12-19", "공백 · 제어 글자가"),
+        ("record-\t1", "공백 · 제어 글자가"),
+        ("r" * 201, "201자입니다"),
+    ):
+        got = asyncio.run(
+            server.object_create(ctx, "test_log", label="12월 19일 점검", idempotency_key=bad)
+        )
+        assert isinstance(got, dict) and "idempotency_key" in got["error"], (bad, got)
+        assert why in got["error"], (bad, got)
+        assert "키 없이" in got["error"], got  # 키를 빼고 다시 부르지 않게
+    assert seen == [], "모양이 틀린 키로는 요청을 보내지 않는다"
+
+    # 빈 글자는 예전처럼 「키 없음」 이다.
+    asyncio.run(server.object_create(ctx, "test_log", label="점검", idempotency_key=""))
+    assert "Idempotency-Key" not in seen[-1].headers
+
+    doc = server.object_create.__doc__ or ""
+    paragraph = doc.split("`idempotency_key` —", 1)[1].split("\n\n", 1)[0]
+    examples = re.findall(r"`([^`]+)`", paragraph)
+    assert examples, paragraph
+    for example in examples:
+        assert _SERVER_KEY_SHAPE.fullmatch(example), f"서버가 안 받는 예시: {example}"
+        asyncio.run(
+            server.object_create(ctx, "test_log", label="점검", idempotency_key=example)
+        )
+        assert seen[-1].headers["Idempotency-Key"] == example
+    assert "한글" in paragraph  # 무엇이 안 되는지도 적는다
+
+
 def test_빈_성공은_확인_신호가_된다() -> None:
     """돌려줄 게 없는 성공을 그대로 흘리면 도구 결과가 빈 문자열이라 **조용한
     무동작과 구분이 안 된다.**"""
@@ -445,6 +490,56 @@ def test_타입_옮기기는_계획이_기본이고_많으면_작업이_된다()
     job = next(one for one in seen if one.url.path.endswith("/move/job"))
     assert json.loads(job.content)["apply"] is False
     assert got["job_id"] == "j2"
+
+
+def test_고를_값_이름_변경과_승격은_값이_많으면_작업이_된다() -> None:
+    """2026-12-19 점검 — 값이 많은 타입의 고를 값 이름 변경 · 승격은 서버가 ONTOLOGY-0125 로
+    작업을 가리킨다. 도구는 계획 작업을 만들어 기다리고, 적용은 사람 확인 뒤 `job_apply`."""
+    ctx = _ctx("Bearer t")
+    seen = _serve(lambda _r: httpx.Response(200, json={"applied": False, "errors": []}))
+    asyncio.run(server.ontology_rename_option(ctx, "part", "grade", "A", "AA"))
+    assert seen[-1].url.path == "/api/ontology/types/part/properties/grade/rename-option"
+    assert json.loads(seen[-1].content) == {"from": "A", "to": "AA", "apply": False}
+
+    def big(request: httpx.Request) -> httpx.Response:
+        if request.url.path.endswith(("/rename-option", "/promote")):
+            return httpx.Response(
+                409,
+                json={"error": {"code": "APP-ONTOLOGY-0125", "message": "작업으로"}},
+            )
+        if request.url.path.endswith("/job"):
+            return httpx.Response(202, json={"id": "j3", "status": "queued"})
+        return httpx.Response(
+            200,
+            json={
+                "id": "j3",
+                "kind": "ontology_codebook",
+                "status": "done",
+                "result": {"applied": False, "errors": [], "ok": True},
+            },
+        )
+
+    seen = _serve(big)
+    got = asyncio.run(
+        server.ontology_rename_option(
+            ctx, "site", "grade", "A", "AA", owner="interface", apply=True
+        )
+    )
+    job = next(one for one in seen if one.url.path.endswith("/job"))
+    assert job.url.path == "/api/ontology/interfaces/site/properties/grade/rename-option/job"
+    assert json.loads(job.content) == {"from": "A", "to": "AA", "apply": False}, (
+        "작업은 늘 계획부터다"
+    )
+    assert got["job_id"] == "j3"
+    assert "job_apply" in got["next"], "적용은 사람 확인 뒤 job_apply"
+
+    seen = _serve(big)
+    got = asyncio.run(server.ontology_promote(ctx, "part", "grade", new_slug="g", apply=True))
+    job = next(one for one in seen if one.url.path.endswith("/job"))
+    assert job.url.path == "/api/ontology/types/part/properties/grade/promote/job"
+    assert json.loads(job.content)["apply"] is False
+    assert json.loads(job.content)["new_slug"] == "g"
+    assert got["job_id"] == "j3"
 
 
 def test_적용은_미리_본_지문을_넘긴다() -> None:
@@ -845,6 +940,18 @@ def test_묶음은_미리_보기가_기본이다() -> None:
     asyncio.run(server.bundle_import(_ctx("Bearer t"), {"objects": []}))
     assert seen[0].url.path == "/api/bundles/import"
     assert json.loads(seen[0].content)["apply"] is False
+
+
+def test_되돌릴_수_없는_판의_까닭에_병합만_한_판도_든다() -> None:
+    """삭제 표식의 병합만 한 판(코어 구독 · 허브 묶음)도 `undoable` 이 거짓이다 — 병합은
+    되돌리지 않아 되돌릴 줄이 없다. 도구 설명 · 가이드가 「이미 되돌렸거나 보관 기간이
+    지났다」 만 말해 AI 가 그 판을 「이미 되돌린 판」 · 「기록이 지워진 판」 으로
+    옮겼다(2026-12-19 재점검)."""
+    described = server.bundle_runs.__doc__ or ""
+    bulk = asyncio.run(server.get_guide(_ctx(None), topic="bulk"))["content"]
+    for said in (described, bulk):
+        assert "병합만 한 판" in said, said
+        assert "undone_at" in said and "보관 기간" in said, said
 
 
 def test_답하기_주제는_점검_차례_증거_상태_마감_되묻기를_한곳에_둔다() -> None:
@@ -1898,19 +2005,31 @@ def test_안내문_첫머리는_사람의_소개_지금_담긴_것_낡음을_함
 
 def test_접속하는_사람의_토큰으로_지금_담긴_것을_세어_안내문에_싣는다() -> None:
     """진짜 MCP 앱에 초기화를 보낸다 — 접속 요청의 토큰이 백엔드 `live` 에 실려야 한다.
-    토큰이 없으면 로그인 없는 소개(사람의 문장)만."""
+    토큰이 없으면 로그인 없는 소개(사람의 문장)만.
+
+    **백엔드는 스레드에서 기다린다.** 안내문을 만드는 자리(`create_initialization_options`)는
+    라이브러리가 이벤트 루프 위에서 부르는 동기 함수라, 거기서 읽던 때는 백엔드를 기다리는
+    동안(최대 2초) 같은 서버의 다른 접속 · 도구 호출이 모두 멈췄다(2026-12-19 점검 L2). 이제
+    접속 요청을 받는 껍데기가 먼저 읽고, 세션이 선 뒤의 요청은 묻지 않는다."""
     from starlette.testclient import TestClient
 
     seen: list[httpx.Request] = []
+    on_loop: list[bool] = []
 
     def respond(request: httpx.Request) -> httpx.Response:
         seen.append(request)
+        try:
+            asyncio.get_running_loop()
+            on_loop.append(True)
+        except RuntimeError:
+            on_loop.append(False)
         if request.url.path == "/api/server/profile/live":
             return httpx.Response(200, json=LIVE)
         return httpx.Response(200, json=PROFILE)
 
     server._SYNC_TRANSPORT = httpx.MockTransport(respond)
     server._profile_cache.clear()
+    server._profile_failed.clear()
     hello = {
         "jsonrpc": "2.0",
         "id": 1,
@@ -1940,13 +2059,29 @@ def test_접속하는_사람의_토큰으로_지금_담긴_것을_세어_안내�
             assert "  - 담긴 것: 기록 — 보고서 1.2만" in text and "⚠" in text
             live = next(one for one in seen if one.url.path == "/api/server/profile/live")
             assert live.headers["authorization"] == "Bearer t1"
+            assert on_loop == [False], "이벤트 루프가 아니라 스레드에서 백엔드를 기다린다"
+            # 세션이 선 뒤의 요청 — 안내문을 다시 만들지 않으니 백엔드에 묻지도 않는다.
+            server._profile_cache.clear()
+            done = client.post(
+                "/mcp",
+                json={"jsonrpc": "2.0", "method": "notifications/initialized"},
+                headers={
+                    **accept,
+                    "Authorization": "Bearer t1",
+                    "mcp-session-id": signed.headers["mcp-session-id"],
+                },
+            )
+            assert done.status_code == 202, done.text
+            assert len(seen) == 1
             seen.clear()
             anonymous = instructions(client.post("/mcp", json=hello, headers=accept))
             assert "담는 것(사람이 쓴 소개" in anonymous and "지금 담긴 것" not in anonymous
             assert [one.url.path for one in seen] == ["/api/server/profile"]
+            assert not any(on_loop)
     finally:
         server._SYNC_TRANSPORT = None
         server._profile_cache.clear()
+        server._profile_failed.clear()
 
 
 def test_토큰마다_짧게_붙들고_백엔드가_안_닿으면_붙들던_것으로() -> None:
@@ -1976,6 +2111,40 @@ def test_토큰마다_짧게_붙들고_백엔드가_안_닿으면_붙들던_것�
     finally:
         server._SYNC_TRANSPORT = None
         server._profile_cache.clear()
+
+
+def test_못_읽은_자기소개도_30초_붙들고_그_뒤에는_다시_묻는다() -> None:
+    """성공만 붙들던 때는 백엔드가 느리면(값 규칙 타입을 그 자리에서 세느라) 접속마다 같은 셈을
+    다시 시키고 그때마다 2초를 기다렸다(2026-12-19 점검 L2)."""
+    seen: list[httpx.Request] = []
+
+    def down(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        raise httpx.ReadTimeout("느린 셈", request=request)
+
+    def up(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        return httpx.Response(200, json=LIVE)
+
+    server._SYNC_TRANSPORT = httpx.MockTransport(down)
+    server._profile_cache.clear()
+    server._profile_failed.clear()
+    try:
+        assert server.profile_now("Bearer a") is None
+        assert server.profile_now("Bearer a") is None
+        assert len(seen) == 1, "못 읽은 것도 붙들어 다시 묻지 않는다"
+        server.profile_now("Bearer b")
+        assert len(seen) == 2, "사람마다 따로"
+        # 붙들 시간이 지나면 다시 묻고, 읽으면 못 읽은 표시를 지운다.
+        key = server._profile_key("Bearer a")
+        server._profile_failed[key] = time.monotonic() - server.PROFILE_FAIL_TTL - 1
+        server._SYNC_TRANSPORT = httpx.MockTransport(up)
+        assert server.profile_now("Bearer a")["facts"] == LIVE["facts"]
+        assert len(seen) == 3 and key not in server._profile_failed
+    finally:
+        server._SYNC_TRANSPORT = None
+        server._profile_cache.clear()
+        server._profile_failed.clear()
 
 
 def test_whoami_와_안내서는_지금의_플랫폼을_싣는다() -> None:
@@ -2638,6 +2807,10 @@ def test_객체를_언급한_문서와_확인_전을_읽는다() -> None:
     got = asyncio.run(server.object_mentions(ctx, "o1"))
     assert got["mentions"][0]["via"] == "name" and got["unconfirmed_total"] == 1
     assert seen[-1].url.path == "/api/mentions/objects/o1"
+    assert "offset" not in seen[-1].url.params
+    # 언급한 문서는 한 쪽씩 온다(I5) — 다음 쪽은 offset 으로.
+    asyncio.run(server.object_mentions(ctx, "o1", offset=100))
+    assert seen[-1].url.params["offset"] == "100"
     described = server.object_mentions.__doc__ or ""
     assert 'review_list(kind="document_name")' in described
     assert "document_name" in (server.review_list.__doc__ or "")
@@ -2738,6 +2911,104 @@ def test_고치기의_흐름_밖_변경도_별칭과_함께_남고_막기는_토
         assert "flow_warnings" in doc and "FLOWS-0001" in doc and "토큰으로는 넘지 못" in doc
     assert "사이 값을 거쳐" in update_doc
     assert "flows" in (server.ontology_schema.__doc__ or "")
+
+
+def _answers(table: dict[tuple[str, str], tuple[int, Any]]) -> list[httpx.Request]:
+    """경로마다 (상태, JSON) — `_route` 와 같되 거절(4xx)도 흉내 낸다."""
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        status, body = table[(request.method, request.url.path)]
+        return httpx.Response(status, json=body)
+
+    return _serve(respond)
+
+
+def _refusal(code: str, message: str, **details: Any) -> dict[str, Any]:
+    """백엔드의 오류 봉투."""
+    error: dict[str, Any] = {"code": code, "message": message}
+    if details:
+        error["details"] = details
+    return {"error": error}
+
+
+def test_고치기가_거절되면_별칭도_안_보내고_그_거절을_그대로_돌려준다() -> None:
+    """2026-12-19 점검 B6 — 고치기(PATCH)가 거절돼도(읽은 뒤 남이 고침 OBJECTS-0162 · 상태
+    흐름 막기 FLOWS-0001) 별칭(PUT)을 보내고 그 답(옛 값이 든 객체)을 돌려줬다. 별칭만
+    저장됐고, AI 는 오류 없는 답을 받아 「단종으로 바꿨다」 고 사람에게 말했다."""
+    ctx = _ctx("Bearer t")
+    stale = _refusal(
+        "APP-OBJECTS-0162",
+        "그 사이 다른 사람이 이 객체를 수정했습니다 — 다시 불러온 뒤 수정하세요.",
+        updated_at="2026-12-19T02:00:00.000001+00:00",
+    )
+    blocked = _refusal("APP-FLOWS-0001", "단계: 양산 → 단종 은 상태 흐름에 없는 걸음입니다")
+    aliased = {"id": "o1", "properties": {"stage": "양산"}, "aliases": ["BT2041"]}
+    for refused in (stale, blocked):
+        seen = _answers(
+            {
+                ("PATCH", "/api/objects/part/o1"): (409, refused),
+                ("PUT", "/api/objects/part/o1/aliases"): (200, aliased),
+            }
+        )
+        got = asyncio.run(
+            server.object_update(
+                ctx,
+                "part",
+                "o1",
+                properties={"stage": "단종"},
+                aliases=["BT2041"],
+                base_updated_at="2026-12-19T01:00:00.000001+00:00",
+            )
+        )
+        error = refused["error"]
+        assert got.get("error") == f"[{error['code']}] {error['message']}", got
+        assert got.get("details") == error.get("details")
+        assert [one.method for one in seen] == ["PATCH"], "거절된 고치기 뒤에 별칭을 보냈다"
+
+
+def test_별칭만_거절되면_이미_저장된_칸을_함께_알린다() -> None:
+    """2026-12-19 점검 B6 — 고치기는 저장됐는데 별칭(PUT)이 거절되면 그 오류만 돌아와, 이미
+    저장된 칸이 가려졌다. 이제 거절과 함께 `saved`(저장된 객체)와 그 경고를 싣는다."""
+    ctx = _ctx("Bearer t")
+    warned = [
+        {"rule_id": "r1", "name": "단종인데 대체품 없음", "basis": "", "severity": "warning"}
+    ]
+    saved = {
+        "id": "o1",
+        "properties": {"stage": "단종"},
+        "aliases": [],
+        "rule_warnings": warned,
+        "rule_warnings_note": "",
+    }
+    taken = _refusal(
+        "APP-OBJECTS-0080",
+        "「BT2041」 은 이미 BT-2042의 별칭입니다. "
+        "같은 별칭이 둘이면 어느 쪽인지 아무도 모릅니다.",
+    )
+    said = f"[APP-OBJECTS-0080] {taken['error']['message']}"
+    seen = _answers(
+        {
+            ("PATCH", "/api/objects/part/o1"): (200, saved),
+            ("PUT", "/api/objects/part/o1/aliases"): (422, taken),
+        }
+    )
+    got = asyncio.run(
+        server.object_update(
+            ctx, "part", "o1", properties={"stage": "단종"}, aliases=["BT2041"]
+        )
+    )
+    assert [one.method for one in seen] == ["PATCH", "PUT"]
+    assert got["error"] == said
+    assert got["saved"] == saved
+    assert got["rule_warnings"] == warned  # 저장된 것이 받은 경고도 그대로 전한다
+    assert "저장됐" in got["note"] and "별칭만 거절" in got["note"], got["note"]
+
+    # 별칭만 보냈으면 저장된 것이 없다 — 거절 그대로.
+    only = asyncio.run(server.object_update(ctx, "part", "o1", aliases=["BT2041"]))
+    assert only == {"error": said}
+
+    doc = server.object_update.__doc__ or ""
+    assert "`saved`" in doc and "별칭도 보내지 않" in doc
 
 
 def test_장표와_틀은_id_로_지운다() -> None:
@@ -3932,6 +4203,27 @@ def test_객체_고치기는_읽은_때를_글자_그대로_실어_보낸다() -
     before = len(seen)
     nothing = asyncio.run(server.object_update(ctx, "mach", "id", base_updated_at=stamp))
     assert len(seen) == before and nothing["ok"] is True
+
+
+def test_객체_고치기는_비울_연도를_이름으로_받아_null_로_싣는다() -> None:
+    """연도 인자의 `None` 은 「안 보냄」 이라 AI 가 연도를 비울 길이 없었다(2026-12-19 점검) —
+    `clear` 에 적은 연도만 `null` 로 싣는다. 모르는 이름 · 값과 함께 비우기는 보내기 전에
+    거절한다."""
+    seen = _serve(lambda _r: httpx.Response(200, json={"id": "id"}))
+    ctx = _ctx("Bearer t")
+    asyncio.run(server.object_update(ctx, "mach", "id", clear=["valid_to_year"]))
+    assert json.loads(seen[-1].content) == {"valid_to_year": None}
+    asyncio.run(
+        server.object_update(ctx, "mach", "id", valid_from_year=2020, clear=["valid_to_year"])
+    )
+    assert json.loads(seen[-1].content) == {"valid_from_year": 2020, "valid_to_year": None}
+    before = len(seen)
+    unknown = asyncio.run(server.object_update(ctx, "mach", "id", clear=["label"]))
+    both = asyncio.run(
+        server.object_update(ctx, "mach", "id", valid_to_year=2025, clear=["valid_to_year"])
+    )
+    assert "error" in unknown and "error" in both and len(seen) == before
+    assert "clear=" in (server.object_update.__doc__ or "")
 
 
 def test_객체의_칸마다_근거는_고를_때만_함께_읽는다() -> None:

@@ -145,13 +145,14 @@ function ResultLines({ result }: { result: ActionResult }) {
           {one.label}: {shownValue(one.before)} → {shownValue(one.after)}
         </li>
       ))}
-      {result.linked.map((one) => (
-        <li key={`link-${one.relation}-${one.other_id}`}>
+      {/* 못 보는 상대는 id 가 비어 여럿일 수 있다 — 열쇠는 차례로 가른다. */}
+      {result.linked.map((one, index) => (
+        <li key={`link-${one.relation}-${one.other_id ?? index}`}>
           관계 추가: {one.label} — {one.other_label}
         </li>
       ))}
-      {result.unlinked.map((one) => (
-        <li key={`unlink-${one.relation}-${one.other_id}`}>
+      {result.unlinked.map((one, index) => (
+        <li key={`unlink-${one.relation}-${one.other_id ?? index}`}>
           관계 해제: {one.label} — {one.other_label}
         </li>
       ))}

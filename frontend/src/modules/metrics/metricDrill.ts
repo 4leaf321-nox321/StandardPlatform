@@ -9,7 +9,13 @@
  * 타입이면 올해가 기본이다 — 안 달면 지난해 셀의 「N건 보기」 가 올해 것만(대개 0건) 연다.
  */
 
-import type { Drill, ReadHeader, SourceFreshness } from '@/modules/metrics/api'
+import type {
+  Drill,
+  MetricCohort,
+  MetricSeries,
+  ReadHeader,
+  SourceFreshness,
+} from '@/modules/metrics/api'
 import { shownDateTime } from '@/shared/lib/datetime'
 
 export function drillHref(drill: Drill): string {
@@ -170,6 +176,41 @@ export function sourceIssueNotice(header: ReadHeader): string | null {
   }
   if (parts.length === 0) return null
   return `${parts.join(' · ')} — 해당 원천의 새 기록이 집계에 빠졌을 수 있습니다.`
+}
+
+/**
+ * 코호트 × 경과의 잘림 — 칸이 상한을 넘어 최근 코호트 · 앞쪽 경과만 실었으면 표시한 것과 전체
+ * 칸 수, 표시하지 않은 칸의 기록 수를 함께 말한다. 몇 건만 빠졌으면 대개 판매일 같은 코호트
+ * 날짜를 잘못 입력한 기록이다(판매일을 모르는 기록의 1900-01-01) — 코호트 탭에는 범위 입력이
+ * 없으므로, 그 기록은 표 탭의 「코호트별」(코호트마다 「N건 보기」)로 찾게 한다. 잘리지 않았으면
+ * null.
+ */
+export function cohortTrimNotice(data: MetricCohort): string | null {
+  const trim = data.trimmed
+  if (!trim) return null
+  const shown = `최근 코호트 ${shownNumber(data.rows.length)}개 · 경과 ${shownNumber(data.ages.length)}칸`
+  const whole = `전체 코호트 ${shownNumber(trim.cohorts_total)}개 × 경과 ${shownNumber(trim.ages_total)}칸`
+  const left =
+    trim.dropped_count > 0
+      ? `표시하지 않은 칸에 기록 ${shownNumber(trim.dropped_count)}건이 있습니다 — 아주 오래된 코호트나 아주 긴 경과의 기록은 날짜가 잘못 입력된 것일 수 있습니다. 코호트마다의 기록은 표 탭의 「코호트별」 에서 확인할 수 있습니다.`
+      : '표시하지 않은 칸에는 기록이 없습니다.'
+  return `코호트 × 경과가 상한 ${shownNumber(trim.max_cells)}칸을 넘어 ${shown}만 표시합니다(${whole}). ${left}`
+}
+
+/**
+ * 추이의 기간 잘림 — 기간이 상한을 넘어 최근 쪽만 그렸으면 어디부터 표시했는지와 표시하지 않은 기록
+ * 수를 말한다. 몇 건만 빠졌고 가장 이른 기간이 1970-01-01 · 1900-01-01 · 0001-01-01 같은 날이면
+ * 대개 날짜를 모를 때 입력한 값이다 — 그 기록은 표 탭의 기간별 표(기간마다 「N건 보기」)로 찾고,
+ * 앞 기간은 「기간 시작」 · 「기간 끝(앞까지)」 으로 범위를 좁혀 본다. 잘리지 않았으면 null.
+ */
+export function seriesTrimNotice(data: MetricSeries): string | null {
+  const trim = data.trimmed
+  if (!trim) return null
+  const head = `기간이 상한 ${shownNumber(trim.max_periods)}기간을 넘어 ${periodLabel(trim.shown_from, data.grain)}부터 표시합니다(전체 ${shownNumber(trim.periods_total)}기간).`
+  if (trim.dropped_count === 0) return `${head} 그 앞 기간에는 기록이 없습니다.`
+  const since = trim.earliest ? `(가장 이른 기간 ${periodLabel(trim.earliest, data.grain)})` : ''
+  const grouped = `${(data.grain && GRAIN_LABELS[data.grain]) || '기간'}별`
+  return `${head} 그 앞의 기록 ${shownNumber(trim.dropped_count)}건${since}은 표시하지 않았습니다 — 날짜를 모를 때 입력하는 1970-01-01 같은 값일 수 있습니다. 그 기록은 표 탭에서 「기간으로 묶기」 를 「${grouped}」 로 선택해 확인할 수 있고, 앞 기간은 「기간 시작」 · 「기간 끝(앞까지)」 으로 범위를 좁혀 볼 수 있습니다.`
 }
 
 export const MEASURE_LABELS: Record<string, string> = {

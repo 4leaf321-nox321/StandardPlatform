@@ -28,6 +28,7 @@ from app.modules.flows.schemas import (
     FlowStep,
     ObjectFlowOut,
     PathCountOut,
+    StateFlowDeletePlanOut,
     StateFlowIn,
     StateFlowOut,
     StateFlowPatch,
@@ -378,6 +379,21 @@ def delete_flow(
     db.delete(row)
     db.commit()
     return Response(status_code=204)
+
+
+@router.get("/{flow_id}/delete-plan", response_model=StateFlowDeletePlanOut)
+def flow_delete_plan(
+    flow_id: uuid.UUID,
+    _: User = Depends(require_system_admin),
+    db: Session = Depends(get_db),
+) -> StateFlowDeletePlanOut:
+    """**삭제하기 전에** — 함께 삭제되는 기록(흐름 밖 변경 · 머문 날의 근거)의 수. 아무것도 안
+    바꾼다. 전에는 그 수를 감사 기록에만 적어, 확인 창이 몇 건이 사라지는지 말하지 못했다
+    (2026-12-19 점검 H8)."""
+    querycap.cap(db)
+    row = services.get(db, flow_id)
+    changes, off = services.record_counts(db, row.id)
+    return StateFlowDeletePlanOut(changes=changes, off=off)
 
 
 @router.get("/{flow_id}/impact", response_model=FlowImpactOut)

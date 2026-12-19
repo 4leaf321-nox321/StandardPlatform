@@ -700,11 +700,9 @@ def _apply(
         assert target is not None and row.object_id is not None and entry is not None
         body, _problem = _body(archive, entry, row.path)
         assert body is not None  # 계획에서 읽혔다 — 같은 zip 이다
-        found = db.scalar(
-            select(ObjectDocument)
-            .where(ObjectDocument.object_id == target.id, ObjectDocument.key == row.property)
-            .with_for_update()
-        )
+        # 빈 문서에 함께 처음 저장하는 사람이 있어도 기본 키 충돌이 아니라 「먼저 수정함」 으로
+        # 끝나게 — 없는 문서는 객체 행을 잠근 뒤 다시 읽는다(`lock_document`).
+        found = object_documents.lock_document(db, target.id, row.property)
         now_revision = found.revision if found is not None else 0
         if now_revision != row.base_revision:
             raise Conflict(

@@ -15,6 +15,15 @@ export function isSystemAdmin(user: CurrentUser | null | undefined): boolean {
   return Boolean(user?.is_system_admin)
 }
 
+/**
+ * 모든 부서의 모든 객체 · 칸을 보나 — 서버가 로그인 정보에 싣는다(`sees_everything`). 시스템 관리자는
+ * 언제나 참이다. 전부를 보고 미리 센 것(밤 그래프 계산)을 부르는 화면이 이것으로 선다 — 아니면 서버가
+ * 늘 403 이라, 객체 상세를 열 때마다 요청 하나와 콘솔 오류가 쌓였다(2026-12-19 점검).
+ */
+export function seesEverything(user: CurrentUser | null | undefined): boolean {
+  return isSystemAdmin(user) || Boolean(user?.sees_everything)
+}
+
 /** 어느 부서에서든 관리자인가. 시스템 관리자는 언제나 참이다. */
 export function isAnyManager(user: CurrentUser | null | undefined): boolean {
   return isSystemAdmin(user) || (user?.memberships ?? []).some((one) => one.role === 'manager')

@@ -51,6 +51,7 @@ from app.modules.objects import edges as edge_rule
 from app.modules.objects import graph, paths, system
 from app.modules.objects.models import ObjectInstance, ObjectRef
 from app.modules.objects.scope import Scope, as_scope
+from app.modules.ontology import conversion
 from app.modules.ontology.models import ObjectType, PropertyDef
 from app.modules.workspaces.models import Workspace
 from app.shared.errors import AppError, code
@@ -267,33 +268,49 @@ def parse_period(key: str) -> date:
     return _parse_day(key)
 
 
-def next_period(start: date, grain: str) -> date:
-    """다음 기간의 시작일."""
+#: **그럴듯한 해의 끝**(ADR 0114 의 `PLAUSIBLE_YEARS` — 2099년까지) — 이 날부터의 기간은
+#: 목록 통계의 시간순 창 · 지표의 추이 · 분석 줄의 **끝을 정하지 않는다**. 「종료 없음」 ·
+#: 「무기한」 을 9999-12-31 로 적는 일이 흔하고, 그 값 하나가 끝을 정하면 창이 9999년에 붙어
+#: 앞의 기간이 모두 0 칸이 되고 실제 자료는 「그 밖에(이전 기간)」 로 접혔다(2026-12-19
+#: 점검). 그 뒤 기간은 「그 뒤」 로 따로 센다. 모두 그 뒤면(그 뒤만 거른 목록) 그것이 창이다.
+PLAUSIBLE_END = date(conversion.PLAUSIBLE_YEARS.stop, 1, 1)
+
+
+def next_period(start: date, grain: str) -> date | None:
+    """다음 기간의 시작일 — **달력 끝(9999년의 마지막 기간)이면 None**(끝이 열렸다)."""
     return shift_period(start, grain, 1)
 
 
-def shift_period(start: date, grain: str, steps: int) -> date:
+def shift_period(start: date, grain: str, steps: int) -> date | None:
     """`steps` 기간 뒤(음수면 앞)의 시작일 — 「최근 30달」 의 첫 달은 `shift_period(끝,
-    "month", -29)`."""
-    if grain == "day":
-        return start + timedelta(days=steps)
-    if grain == "week":
-        return start + timedelta(days=7 * steps)
-    months = {"month": 1, "quarter": 3, "year": 12}[grain] * steps
-    total = start.year * 12 + (start.month - 1) + months
-    year, month = divmod(total, 12)
-    day = min(start.day, calendar.monthrange(year, month + 1)[1])
-    return date(year, month + 1, day)
+    "month", -29)`. **날짜로 적을 수 있는 범위(1 ~ 9999년) 밖이면 None** — 지표 계산의
+    `incremental.next_period` 와 같은 규칙. 예전에는 예외를 내어 9999-12-31(「종료 없음」)
+    하나 · 큰 `offset` 하나로 통계 · 지표 · 분석이 500 이었다(2026-12-19 점검). 부르는 쪽이
+    None 을 「끝 열림」(범위의 끝) · 「그 앞은 없다」(범위의 시작)로 다룬다."""
+    try:
+        if grain == "day":
+            return start + timedelta(days=steps)
+        if grain == "week":
+            return start + timedelta(days=7 * steps)
+        months = {"month": 1, "quarter": 3, "year": 12}[grain] * steps
+        total = start.year * 12 + (start.month - 1) + months
+        year, month = divmod(total, 12)
+        day = min(start.day, calendar.monthrange(year, month + 1)[1])
+        return date(year, month + 1, day)
+    except (OverflowError, ValueError):
+        return None
 
 
-def period_range(key: str, grain: str) -> tuple[str, str] | None:
+def period_range(key: str, grain: str) -> tuple[str, str | None] | None:
     """버킷 키 → 조건의 (`gte`, `lt`). 날짜 · 시각 글자는 ISO 라 사전순 비교가 곧 시간순이다 —
-    `2026-09-30T23:59` 도 `< 2026-10-01` 에 든다."""
+    `2026-09-30T23:59` 도 `< 2026-10-01` 에 든다. **9999년의 마지막 기간은 `lt` 가 None** —
+    다음 기간이 없으니 `gte` 하나가 그 기간 전부다(「종료 없음」 9999-12-31 의 막대)."""
     try:
         start = _parse_day(key)
     except ValueError:
         return None
-    return start.isoformat(), next_period(start, grain).isoformat()
+    after = next_period(start, grain)
+    return start.isoformat(), after.isoformat() if after is not None else None
 
 
 # --- 축 빌더 -----------------------------------------------------------------------

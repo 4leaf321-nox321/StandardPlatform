@@ -76,7 +76,7 @@ export function TypeActions({
                 </Badge>
                 {!one.is_active && (
                   <Badge variant="outline" className="ml-1">
-                    비활성화
+                    비활성
                   </Badge>
                 )}
                 {one.broken && (

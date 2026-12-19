@@ -30,7 +30,7 @@ import threading
 import time
 import uuid
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from functools import partial
@@ -47,9 +47,9 @@ from app.modules.review import registry
 from app.modules.review.models import REVIEW_MODES, ReviewAutoRule, ReviewDecision
 from app.modules.review.registry import IGNORE, Filters, Item, Provider
 from app.modules.workspaces.models import Workspace, WorkspaceMember
-from app.shared import querycap, readguard
+from app.shared import querycap, readguard, viewlimits
 from app.shared.errors import AppError, Conflict, Forbidden, NotFound, code
-from app.shared.permissions import is_any_manager, workspace_by_slug
+from app.shared.permissions import is_any_manager, sees_every_department, workspace_by_slug
 
 log = logging.getLogger(__name__)
 
@@ -1568,6 +1568,52 @@ def decisions_page(
         )
     )
     return rows, total
+
+
+#: 가리는 법을 말하지 않은 종류(`Provider.shown_decisions` 가 없다)의 물음 — 가릴 것이 있을 수
+#: 있는 사람에게. 무엇을 박았는지 모르니 이름 없이 낸다(고른 값 이름 · 말은 비운다).
+UNSHOWN_QUESTION = (
+    "{label}의 판단 — 볼 수 없는 객체의 이름이 들어 있을 수 있어 표시하지 않습니다"
+)
+
+
+def shown_decisions(
+    db: Session, user: User, rows: Sequence[ReviewDecision]
+) -> dict[uuid.UUID, registry.Shown]:
+    """결정 기록의 물음 · 고른 값 이름 · 말을 **보는 사람의 눈으로**(ADR 0112) — 결정 id → 그
+    사람에게 보일 모양. 손댈 것이 있는 결정만 싣는다(나머지는 기록 그대로 낸다).
+
+    셋 다 정한 때의 이름을 박아 둔다(원래 자리가 처리되어 사라져도 읽히게) — 말은 정한 사람의
+    눈으로 지은 경고 · 거절 까닭이다. 결정 기록은 정한 사람 말고도 그 항목의 부서 관리자가
+    보는데, 그 이름의 객체가 그 관리자에게는 가려졌을 수 있다 — 문서 속 이름은 문서 쪽 부서에
+    적혀, 타입 규칙으로 상세가 404 인 객체의 이름이 결정 기록과 묶음 복원의 미리 보기에 섰다.
+    관계 제안의 도착 · 병합에서 남긴 객체 · 지워진 대상과 대신 넣은 객체 · 별칭을 붙인 객체,
+    시스템 관리자가 별칭을 붙일 때 경고에 든 다른 부서 객체도 같았다(2026-12-19 점검). 무엇을
+    가릴지는 그 종류의 제공자가 안다(`Provider.shown_decisions`) — 말하지 않은 종류는 이름 없이
+    낸다.
+
+    못 볼 것이 있을 수 없는 사람(시스템 관리자, 전원 조회 설치에서 타입 · 값 규칙에 안 걸리는
+    사람)에게는 종류마다 묻지 않는다 — 기본 설치는 그 사람의 열람 제한을 한 번 읽을 뿐(사람에
+    붙여 둔다) 질의가 더 늘지 않는다."""
+    if user.is_system_admin or not rows:
+        return {}
+    if sees_every_department(user) and not viewlimits.limits_of(user).hides_objects:
+        return {}
+    by_kind: dict[str, list[ReviewDecision]] = {}
+    for one in rows:
+        by_kind.setdefault(one.kind, []).append(one)
+    out: dict[uuid.UUID, registry.Shown] = {}
+    for kind, group in by_kind.items():
+        provider = registry.get(kind)
+        if provider is not None and provider.shown_decisions is not None:
+            out.update(provider.shown_decisions(db, user, group))
+            continue
+        nameless = UNSHOWN_QUESTION.format(label=provider.label if provider else kind)
+        out.update(
+            (one.id, registry.Shown(question=nameless, choice_label="", message=""))
+            for one in group
+        )
+    return out
 
 
 @dataclass

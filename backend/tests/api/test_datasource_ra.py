@@ -15,7 +15,7 @@ from urllib.parse import parse_qs
 import httpx
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 
 from app.modules.datasources import services
 from tests.api.conftest import Signed, finish_job
@@ -425,6 +425,63 @@ def test_증분은_커서에서_겹쳐_읽고_전량_대조는_지우지_않고_
     assert done["counts"]["back"] == 1
     back = _full(client, admin, w["report"], "RA-3")["properties"]
     assert back["origin_state"] == "게시 중" and "removed_on" not in back
+
+
+def test_원본_상태_맞추기는_고칠_보고서만_본문째_싣는다(
+    client: TestClient, admin: Signed, ra: FakeRA, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """원본 상태 맞추기(`reconcile`)는 증분 차례마다 이 소스의 보고서 전부를 본문(건당 최대
+    1MB)째 객체로 읽었다 — 바뀐 것이 0 ~ 몇 건이어도(2026-12-19 점검 D8). 가벼운 칸(외부
+    식별자 · 원본 상태 · 「내려간 날」 이 있나)만 먼저 보고 고칠 줄만 싣는다. 전량이 아니면
+    이번에 온 것만 묻는다."""
+    from app.database import SessionLocal
+    from app.modules.accounts.models import User
+    from app.modules.datasources import ra_reports
+    from app.modules.datasources.models import DataSource
+    from app.modules.objects.models import ObjectInstance
+    from app.modules.ontology.models import ObjectType
+    from app.shared.text import compare_key
+
+    w = _setup(client, admin)
+    for rid in range(1, 6):
+        ra.add(rid, f"보고 {rid}", board="cae-2", changed=rid, text="긴 본문 " * 2_000)
+    _sync(client, admin, w["source"])
+    del ra.reports[5]
+    _age_reconcile(w["source"])
+    assert _sync(client, admin, w["source"])["counts"]["gone"] == 1  # RA-5 가 내려갔다
+
+    def reconcile(came: set[int], *, full: bool) -> tuple[dict[str, int], list[str]]:
+        """새 세션에서 맞춰 보고 되돌린다 — 그사이 객체로 실은 보고서와 함께."""
+        loaded: list[str] = []
+        with SessionLocal() as db:
+
+            def on_load(target: ObjectInstance, context: Any) -> None:
+                if context.session is db:
+                    loaded.append(str(target.key))
+
+            source = db.scalars(select(DataSource).where(DataSource.slug == w["source"])).one()
+            object_type = db.get(ObjectType, source.type_id)
+            assert object_type is not None
+            actor = db.scalars(select(User).where(User.email == admin.email)).one()
+            seen = {compare_key(str(rid)) for rid in came}
+            event.listen(ObjectInstance, "load", on_load)
+            try:
+                marks = ra_reports.reconcile(db, actor, object_type, source, seen, full=full)
+            finally:
+                event.remove(ObjectInstance, "load", on_load)
+                db.rollback()
+        return marks, sorted(loaded)
+
+    # 증분 — 온 것 중 「내려간 날」 이 남은 RA-5 만 싣는다. 바뀌지 않은 RA-1 · 안 온 것은 안
+    # 싣는다.
+    assert reconcile({1, 5}, full=False) == ({"gone": 0, "back": 1}, ["RA-5"])
+    # 아무것도 안 온 증분 — 아무것도 싣지 않는다.
+    assert reconcile(set(), full=False) == ({"gone": 0, "back": 0}, [])
+    # 전량 — 안 온 게시 중인 RA-4 만 싣는다(이미 내려간 RA-5 · 온 것은 안 싣는다).
+    assert reconcile({1, 2, 3}, full=True) == ({"gone": 1, "back": 0}, ["RA-4"])
+    # 고칠 것이 많으면 나눠 싣는다 — 셋을 둘 · 하나로.
+    monkeypatch.setattr(ra_reports, "RECONCILE_BATCH", 2)
+    assert reconcile({1}, full=True) == ({"gone": 3, "back": 0}, ["RA-2", "RA-3", "RA-4"])
 
 
 def test_전량_대조가_끼어도_그사이_바뀐_본문을_받는다(

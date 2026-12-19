@@ -56,8 +56,9 @@ _CONNECT_CODES = frozenset({13, 38, 56})
 _AUTH_CODES = frozenset({11, 51})
 _HTTP_CODES = frozenset({12, 53})
 #: 주소 · 응답의 모양 오류 — JSON 이 아님 · items 없음 · 코어 타입 아님 · 파일 없음 · RA 창구
-#: 없음.
-_SOURCE_CODES = frozenset({10, 12, 33, 34, 37, 39, 52, 53})
+#: 없음 · 원천이 등록한 주소 밖을 가리킴(다음 쪽 주소 · 넘김, `odata.stay_within`) · 파일이
+#: 받는 상한보다 큼(`fetchers._too_big`).
+_SOURCE_CODES = frozenset({10, 12, 33, 34, 37, 39, 52, 53, 67, 68})
 
 
 def _wait(response: httpx.Response, default: float) -> float:
@@ -88,6 +89,27 @@ def get(
             sleep(_wait(response, delay))
             continue
         return response
+    raise AssertionError("unreachable")  # pragma: no cover - 마지막 시도가 늘 돌려주거나 낸다
+
+
+def stream[T](client: httpx.Client, url: str, use: Callable[[httpx.Response], T]) -> T:
+    """`get` 과 같되 **몸통을 흘려 읽는다**(파일 URL — 2026-12-19 점검 D7). `use` 가
+    머리(상태 · 밝힌 크기)를 보고 몸통을 필요한 만큼만 읽는다 — 다 읽지 않고 돌아오면 남은
+    몸통은 받지 않는다. 연결 · 시간 초과 · 몸통을 읽다 끊김과 429 · 502 · 503 · 504 면 물러나
+    **처음부터** 다시 묻고 `use` 를 다시 부른다 — 그래서 `use` 는 몇 번 불러도 같은 일을 해야
+    한다(읽기만). 마지막 시도는 다시 묻는 상태여도 `use` 에 넘긴다 — 판정은 `use` 가 그대로
+    한다."""
+    for delay in (*DELAYS, None):
+        try:
+            with client.stream("GET", url) as response:
+                if delay is None or response.status_code not in RETRY_STATUS:
+                    return use(response)
+                pause = _wait(response, delay)
+        except TRANSIENT:
+            if delay is None:
+                raise
+            pause = delay
+        sleep(pause)
     raise AssertionError("unreachable")  # pragma: no cover - 마지막 시도가 늘 돌려주거나 낸다
 
 

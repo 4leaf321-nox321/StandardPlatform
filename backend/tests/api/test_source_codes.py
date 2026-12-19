@@ -13,14 +13,21 @@
 
 from __future__ import annotations
 
+import time
 from collections import Counter
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select, text
+from sqlalchemy.exc import OperationalError
 
+from app.database import SessionLocal
 from app.modules.datasources import services
 from app.modules.objects import misses
+from app.modules.objects.models import SearchMiss
 from app.modules.ontology.models import PropertyDef
+from app.shared.text import compare_key
 from tests.api.conftest import Signed, bundle_import
 from tests.api.test_alias_candidates import _candidates
 from tests.api.test_datasource_core import FakeCore, _source, _sync, _vendor_type, sibling
@@ -247,3 +254,191 @@ def test_원천_코드는_여러_값_칸을_나눠_줄마다_한_번_센다() ->
     assert codes == Counter(
         {("maker", "M-1"): 1, ("maker", "M-2"): 2, ("maker", "00012345"): 1}
     )
+
+
+# --- 적는 일이 받기를 붙잡지 않는다(2026-12-19 점검 D9) ------------------------------------
+
+
+def _locked(miss_id: str) -> bool:
+    """다른 연결에서 그 후보 줄을 잠가 본다 — 검토함의 「연결」 · 「무시」 가 줄을 고칠 때
+    잡는 것과 같은 잠금. 누가 쥐고 있으면 참."""
+    with SessionLocal() as other:
+        try:
+            other.execute(
+                text("SELECT id FROM search_misses WHERE id = :id FOR UPDATE NOWAIT"),
+                {"id": miss_id},
+            )
+        except OperationalError:
+            return True
+        finally:
+            other.rollback()
+    return False
+
+
+def _miss(scope: str, code: str) -> SearchMiss | None:
+    with SessionLocal() as db:
+        return db.scalar(
+            select(SearchMiss).where(
+                SearchMiss.scope == scope, SearchMiss.norm == compare_key(code)
+            )
+        )
+
+
+def _tools_body(company: str, tool: str) -> dict[str, Any]:
+    return {
+        "ontology": {
+            "types": [
+                {"slug": company, "label": "기업", "key_policy": "required"},
+                {
+                    "slug": tool,
+                    "label": "툴",
+                    "key_policy": "required",
+                    "properties": [
+                        {
+                            "key": "vendor",
+                            "label": "개발사",
+                            "data_type": "object_ref",
+                            "ref_type_slug": company,
+                        }
+                    ],
+                },
+            ]
+        },
+        "objects": [
+            {
+                "type_slug": tool,
+                "rows": [
+                    {"key": "T-1", "label": "툴1", "vendor": "VX-9"},
+                    {"key": "T-2", "label": "툴2", "vendor": "VX-9"},
+                ],
+            }
+        ],
+        "origin": {"system": "datarelay", "pipeline": _uniq("lock")},
+        "missing_refs": "blank",
+        "apply": True,
+    }
+
+
+def test_묶음은_커밋하기_전까지_후보_줄을_잠그지_않는다(
+    client: TestClient, admin: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """못 찾은 코드를 묶음의 트랜잭션 안에서 적으면 그 줄 잠금이 관계 · 문서 단계가 끝날 때까지
+    남아, 그 후보를 「연결」 하는 사람이 몇 분씩 기다렸다 — 이제 커밋한 뒤에 따로 적는다."""
+    from app.modules.bundles import journal
+
+    company, tool = _uniq("company"), _uniq("tool")
+    body = _tools_body(company, tool)
+    bundle_import(client, admin, body)
+    row = _code(client, admin, company, "VX-9")
+    assert row is not None and row["source_rows"] == 2
+
+    seen: list[bool] = []
+    finish = journal.finish
+
+    def probing(db: Any, **kwargs: Any) -> Any:
+        # 묶음이 커밋하기 바로 앞 — 이때 그 후보 줄을 누가 쥐고 있나.
+        seen.append(_locked(row["id"]))
+        return finish(db, **kwargs)
+
+    monkeypatch.setattr(journal, "finish", probing)
+    again = bundle_import(client, admin, body)
+    assert again["applied"] is True, again
+    assert seen == [False]
+    # 적는 일은 커밋 뒤에 했다 — 수는 그대로다.
+    after = _code(client, admin, company, "VX-9")
+    assert after is not None and after["source_rows"] == 2
+
+
+def test_동기화도_커밋하기_전까지_후보_줄을_잠그지_않는다(
+    client: TestClient, admin: Signed, sibling: FakeCore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """데이터 소스는 못 찾은 코드를 센 뒤에도 되살리기 · 사용 중지 · 관계 동기화를 돈다 —
+    그동안 후보 줄을 쥐면 검토함의 「연결」 과 같은 코드를 못 찾은 다른 동기화가 함께
+    멈춘다."""
+    vendor, maker = _with_maker(client, admin)
+    sibling.items = [
+        _item("V-001", "부품", AT, maker="M-LOCK"),
+        _item("V-002", "다른 부품", AT, maker="M-LOCK"),
+    ]
+    source = _maker_source(client, admin, vendor)
+    for _round in range(services.REF_WAIT_LIMIT):
+        _sync(client, admin, source["slug"])
+    row = _code(client, admin, maker, "M-LOCK")
+    assert row is not None and row["source_rows"] == 2
+
+    seen: list[bool] = []
+    revive = services._revive
+
+    def probing(*args: Any, **kwargs: Any) -> Any:
+        # 못 찾은 코드를 센 뒤, 마지막 커밋 앞 — 이때 그 후보 줄을 누가 쥐고 있나.
+        seen.append(_locked(row["id"]))
+        return revive(*args, **kwargs)
+
+    monkeypatch.setattr(services, "_revive", probing)
+    late = _sync(client, admin, source["slug"])
+    assert late["counts"]["refs_error"] == 2, late["counts"]
+    assert seen == [False]
+    after = _code(client, admin, maker, "M-LOCK")
+    assert after is not None and after["source_rows"] == 2
+
+
+def test_커밋_뒤로_미룬_원천_코드는_롤백하면_버리고_커밋하면_적는다(
+    client: TestClient, admin: Signed
+) -> None:
+    maker = _make_type(client, admin, label="제조사", key_policy="optional")
+    origin = misses.datasource_origin(_uniq("later"))
+    codes = Counter({(maker, "LATER-1"): 3})
+
+    with SessionLocal() as db:
+        db.execute(text("SELECT 1"))
+        misses.note_sources(db, origin, codes, settle="drop")
+        # 세이브포인트를 놓는 것은 커밋이 아니다 — 아직 안 적는다.
+        with db.begin_nested():
+            db.execute(text("SELECT 1"))
+        assert _miss(maker, "LATER-1") is None
+        db.rollback()
+        # 롤백하면 버린다 — 그 뒤의 커밋도 안 적는다.
+        db.execute(text("SELECT 1"))
+        db.commit()
+    assert _miss(maker, "LATER-1") is None
+
+    with SessionLocal() as db:
+        db.execute(text("SELECT 1"))
+        misses.note_sources(db, origin, codes, settle="drop")
+        db.commit()
+    written = _miss(maker, "LATER-1")
+    assert written is not None
+    assert written.origins == {origin: 3} and written.source_rows == 3
+
+
+def test_원천_코드를_적을_때_남이_잠근_후보_줄은_기다리지_않고_건너뛴다(
+    client: TestClient, admin: Signed
+) -> None:
+    maker = _make_type(client, admin, label="제조사", key_policy="optional")
+    origin = misses.datasource_origin(_uniq("skip"))
+    misses.record_sources(
+        origin, Counter({(maker, "SK-A"): 1, (maker, "SK-B"): 1}), settle="drop"
+    )
+    held = _miss(maker, "SK-A")
+    assert held is not None and held.source_rows == 1
+
+    with SessionLocal() as other:
+        # 사람이 그 후보를 「연결」 하는 중이다(줄을 쥐었다).
+        other.execute(
+            text("SELECT id FROM search_misses WHERE id = :id FOR UPDATE"), {"id": held.id}
+        )
+        started = time.monotonic()
+        misses.record_sources(
+            origin, Counter({(maker, "SK-A"): 5, (maker, "SK-B"): 7}), settle="drop"
+        )
+        assert time.monotonic() - started < 1.5
+        other.rollback()
+    skipped, done = _miss(maker, "SK-A"), _miss(maker, "SK-B")
+    assert skipped is not None and skipped.source_rows == 1  # 다음 차례에
+    assert done is not None and done.source_rows == 7
+
+    misses.record_sources(
+        origin, Counter({(maker, "SK-A"): 5, (maker, "SK-B"): 7}), settle="drop"
+    )
+    caught_up = _miss(maker, "SK-A")
+    assert caught_up is not None and caught_up.source_rows == 5

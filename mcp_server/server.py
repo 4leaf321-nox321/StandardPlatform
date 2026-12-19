@@ -104,7 +104,7 @@ BASE_INSTRUCTIONS = (
     "1. **이름은 해소하고 쓴다.** `object_resolve` 가 `candidates` 를 주면 고르지 "
     "말고 사람에게 묻는다 — 목록의 첫 줄을 집으면 틀린 줄도 집힌다.\n"
     "2. **0건은 「없다」 가 아니다.** 목록이 0건이면 응답에 `diagnosis` 가 붙는다 "
-    "— 안 채운 타입인지, 부서 밖이라 안 보이는지, 조건이 좁은지 거기 적혀 있다. "
+    "— 안 채운 타입인지, 부서 밖 · 열람 제한으로 안 보이는지, 조건이 좁은지 거기 적혀 있다. "
     "그것을 읽기 전에 「없습니다」 라고 답하지 마라.\n"
     "3. **바꾸거나 지울 때는 미리 보기 먼저.** `ontology_import` · `ontology_delete` · "
     "`objects_delete` 같은 도구를 기본값(apply=false)으로 불러 계획과 경고를 사람에게 "
@@ -479,7 +479,7 @@ DESTRUCTIVE_TOOLS = frozenset(
         "filestore_gc",  # 가리키는 곳 없는 파일을 지운다
         "review_decide",  # 검토함 결정을 객체에 반영한다
         "review_undo",  # 검토함 묶음을 되돌린다
-        "config_delete",  # 지표 · 경보 · 데이터 소스 · 뷰 · 장표 · 장표 틀 삭제
+        "config_delete",  # 지표 · 경보 · 저장한 분석 · 소스 · 뷰 · 장표 · 틀 · 규칙 삭제
         "jobs_purge",  # 작업 파일 · 끝난 작업 기록 삭제
         "extension_call",  # 확장 API 를 그대로 부른다 — DELETE 도 된다
     }
@@ -678,6 +678,9 @@ def _client(timeout: float) -> httpx.AsyncClient:
 #: 들어오는 곳 · 지표) + 사람이 쓴 뒤 달라진 것(낡음). 요약은 접속한 사람의 토큰으로 읽는다 —
 #: 토큰이 없으면 로그인 없이 읽히는 사람의 문장만.
 PROFILE_TTL = 60.0
+#: 못 읽은 것도 붙든다(초) — 안 붙들면 백엔드가 느릴 때 접속마다 같은 셈을 다시 시키고 그만큼
+#: (2초) 기다린다. 끊긴 요청의 셈은 백엔드에서 끝까지 돌았다(2026-12-19 점검).
+PROFILE_FAIL_TTL = 30.0
 PROFILE_PATH = "/api/server/profile"
 PROFILE_LIVE_PATH = "/api/server/profile/live"
 
@@ -687,12 +690,20 @@ _SYNC_TRANSPORT: httpx.BaseTransport | None = None
 #: 토큰마다(지문으로) 붙들어 둔다 — 접속마다 백엔드에 묻지 않게, 그러나 사람마다 보이는 것이
 #: 다를 수 있어 섞지 않는다.
 _profile_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+#: 토큰마다 못 읽은 때(`time.monotonic`) — `PROFILE_FAIL_TTL` 동안 다시 묻지 않는다.
+_profile_failed: dict[str, float] = {}
 _CACHE_MAX = 256
 
 #: 접속(초기화) 요청에 실려 온 `Authorization` — `_RememberToken` 이 요청마다 넣는다.
 #: 라이브러리는 그 요청을 처리하는 흐름에서 접속 작업을 띄우므로 작업이 이 값을 물려받는다.
 _CONNECTING_TOKEN: contextvars.ContextVar[str | None] = contextvars.ContextVar(
     "connecting_token", default=None
+)
+#: 접속 요청을 받은 껍데기(`_RememberToken`)가 스레드에서 먼저 읽어 둔 자기소개 — `(자기소개,)`
+#: (못 읽었으면 `(None,)`). 안내문을 만드는 동기 함수가 이것을 쓴다. 비었으면(껍데기 없이 띄운
+#: 앱) 그 자리에서 읽는다.
+_CONNECTING_PROFILE: contextvars.ContextVar[tuple[dict[str, Any] | None] | None] = (
+    contextvars.ContextVar("connecting_profile", default=None)
 )
 
 SAME_TOOLS_RULE = (
@@ -737,19 +748,53 @@ def _fetch_profile(authorization: str | None) -> dict[str, Any] | None:
     return None
 
 
-def profile_now(authorization: str | None = None) -> dict[str, Any] | None:
-    """자기소개 — 토큰마다 짧게 붙들어 둔다. 백엔드가 안 닿으면 붙들던 것(없으면 None)."""
-    key = hashlib.sha256((authorization or "").encode()).hexdigest()[:16]
+def _profile_key(authorization: str | None) -> str:
+    return hashlib.sha256((authorization or "").encode()).hexdigest()[:16]
+
+
+def _profile_held(key: str) -> tuple[bool, dict[str, Any] | None]:
+    """붙들어 둔 답 — (그것으로 되나, 자기소개). 읽은 것은 `PROFILE_TTL`, 못 읽은 것은
+    `PROFILE_FAIL_TTL` 동안 그것으로 된다 — 못 읽은 동안은 그 앞에 읽어 둔 것(없으면 None)."""
+    now = time.monotonic()
     held = _profile_cache.get(key)
-    if held and time.monotonic() - held[0] < PROFILE_TTL:
-        return held[1]
+    if held and now - held[0] < PROFILE_TTL:
+        return True, held[1]
+    failed = _profile_failed.get(key)
+    return failed is not None and now - failed < PROFILE_FAIL_TTL, held[1] if held else None
+
+
+def profile_now(authorization: str | None = None) -> dict[str, Any] | None:
+    """자기소개 — 토큰마다 짧게 붙들어 둔다. 백엔드가 안 닿으면 붙들던 것(없으면 None)이고,
+    못 읽은 것도 `PROFILE_FAIL_TTL` 동안 붙들어 그동안 다시 묻지 않는다."""
+    key = _profile_key(authorization)
+    enough, held = _profile_held(key)
+    if enough:
+        return held
     fresh = _fetch_profile(authorization)
     if fresh is None:
-        return held[1] if held else None
+        if len(_profile_failed) >= _CACHE_MAX:
+            _profile_failed.clear()
+        _profile_failed[key] = time.monotonic()
+        return held
+    _profile_failed.pop(key, None)
     if len(_profile_cache) >= _CACHE_MAX:
         _profile_cache.clear()
     _profile_cache[key] = (time.monotonic(), fresh)
     return fresh
+
+
+async def profile_ahead(authorization: str | None) -> dict[str, Any] | None:
+    """접속 전에 자기소개를 — 붙들어 둔 것으로 되면 그것, 아니면 **스레드에서** 백엔드에
+    묻는다.
+
+    안내문을 만드는 자리(`create_initialization_options`)는 라이브러리가 이벤트 루프 위에서
+    부르는 동기 함수다. 거기서 백엔드를 기다리면 그동안(최대 2초) 루프가 서서 같은 서버의 다른
+    접속 · 도구 호출이 모두 멈췄다(2026-12-19 점검). 그래서 접속 요청을 받는 껍데기가 이것을
+    먼저 기다리고, 동기 함수는 읽어 둔 것을 쓴다."""
+    enough, held = _profile_held(_profile_key(authorization))
+    if enough:
+        return held
+    return await asyncio.to_thread(profile_now, authorization)
 
 
 def identity(profile: dict[str, Any] | None) -> str:
@@ -814,7 +859,8 @@ def _install_identity() -> None:
         return
 
     def with_identity(*args: Any, **kwargs: Any) -> Any:
-        profile = profile_now(_CONNECTING_TOKEN.get())
+        ready = _CONNECTING_PROFILE.get()
+        profile = ready[0] if ready is not None else profile_now(_CONNECTING_TOKEN.get())
         low.instructions = identity(profile) + BASE_INSTRUCTIONS
         return original(*args, **kwargs)
 
@@ -824,9 +870,24 @@ def _install_identity() -> None:
 _install_identity()
 
 
+def _opens_session(scope: Any) -> bool:
+    """새 접속을 여는 요청인가 — MCP 자리에 세션 번호(`mcp-session-id`) 없이 온 요청.
+    라이브러리가 그때 안내문을 만든다(`with_identity`)."""
+    path = str(scope.get("path") or "")
+    root = str(scope.get("root_path") or "")
+    if root and path.startswith(root):
+        path = path[len(root) :]
+    if path.rstrip("/") != mcp.settings.streamable_http_path.rstrip("/"):
+        return False
+    return not any(
+        name.lower() == b"mcp-session-id" for name, _value in scope.get("headers") or []
+    )
+
+
 class _RememberToken:
     """접속 요청의 토큰을 기억하는 껍데기 — 안내문을 **그 사람의 눈으로** 만들려고. 토큰을
-    어디에도 남기지 않는다(요청이 끝나면 되돌린다)."""
+    어디에도 남기지 않는다(요청이 끝나면 되돌린다). 새 접속이면 자기소개를 여기서 먼저 읽어
+    둔다(`profile_ahead` — 이벤트 루프를 막지 않게)."""
 
     def __init__(self, app: Any) -> None:
         self.app = app
@@ -844,9 +905,14 @@ class _RememberToken:
             None,
         )
         reset = _CONNECTING_TOKEN.set(token)
+        ready = None
         try:
+            if _opens_session(scope):
+                ready = _CONNECTING_PROFILE.set((await profile_ahead(token),))
             await self.app(scope, receive, send)
         finally:
+            if ready is not None:
+                _CONNECTING_PROFILE.reset(ready)
             _CONNECTING_TOKEN.reset(reset)
 
 
@@ -995,6 +1061,7 @@ _APPLY_BY_JOB = frozenset(
         "bundle_import",
         "bundle_undo",
         "ontology_retype",
+        "ontology_codebook",
         "filestore_gc",
     }
 )
@@ -1307,6 +1374,7 @@ async def platform_profile_update(
         )
     if isinstance(saved, dict) and "error" not in saved:
         _profile_cache.clear()  # 다음 접속이 새로 읽는다
+        _profile_failed.clear()
         return {
             "applied": True,
             "profile": saved,
@@ -1901,15 +1969,20 @@ async def ontology_rename_option(
     """고를 값(enum)의 **이름을 바꾼다 — 저장된 값까지 함께.** 이름만 바꾸면 옛 이름으로 저장된
     값이 거르기에서 빠지고, 그 사실은 아무 데도 안 뜬다. `owner="interface"` 면 구현 타입 전부.
 
-    `apply=False`(기본)면 몇 개가 함께 바뀌는지(`objects_with_value`)만 말한다."""
+    `apply=False`(기본)면 몇 개가 함께 바뀌는지(`objects_with_value`)만 말한다.
+    값이 있는 객체가 2만 건을 넘으면(또는 타입이 아주 크면) **작업이 된다**(`apply` 와 상관없이
+    계획 작업) — 돌아온 `result` 가 계획이다. 사용자 확인 뒤 `job_apply(job_id)`."""
     base = _property_owner(owner)
     if base is None:
         return {"error": f"owner 는 type · interface 중 하나입니다: {owner}"}
-    return await _post(
-        ctx,
-        f"/api/ontology/{_seg(base)}/{_seg(slug)}/properties/{_seg(key)}/rename-option",
-        {"from": from_value, "to": to_value, "apply": apply},
-    )
+    path = f"/api/ontology/{_seg(base)}/{_seg(slug)}/properties/{_seg(key)}/rename-option"
+    body: dict[str, Any] = {"from": from_value, "to": to_value, "apply": apply}
+    got = await _post(ctx, path, body)
+    if isinstance(got, dict) and "ONTOLOGY-0125" in str(got.get("error", "")):
+        # 값이 많다 — 요청 안에서 안 끝나 작업이 된다. 작업은 늘 계획부터다.
+        job = await _post(ctx, f"{path}/job", {**body, "apply": False})
+        return await _wait_job(ctx, job, JOB_WAIT_MAX)
+    return got
 
 
 @tool(writes="id")
@@ -1928,18 +2001,22 @@ async def ontology_promote(
     가리키게 바뀐다. 새 코드표면 `new_slug` · `new_label`.
 
     `apply=False`(기본)면 계획(값마다 새로 만들지 · 붙일지). 값 이전은 스냅샷이 못 되돌린다 —
-    사람의 판단을 받은 뒤에만 `apply=True`."""
-    return await _post(
-        ctx,
-        f"/api/ontology/types/{_seg(slug)}/properties/{_seg(key)}/promote",
-        {
-            "target_type_slug": target_type_slug,
-            "new_slug": new_slug,
-            "new_label": new_label,
-            "nav_group_slug": nav_group_slug,
-            "apply": apply,
-        },
-    )
+    사람의 판단을 받은 뒤에만 `apply=True`. 옮길 저장값이 2만 건을 넘으면(또는 타입이 아주
+    크면) **작업이 된다**(계획 작업) — 사용자 확인 뒤 `job_apply(job_id)`."""
+    path = f"/api/ontology/types/{_seg(slug)}/properties/{_seg(key)}/promote"
+    body: dict[str, Any] = {
+        "target_type_slug": target_type_slug,
+        "new_slug": new_slug,
+        "new_label": new_label,
+        "nav_group_slug": nav_group_slug,
+        "apply": apply,
+    }
+    got = await _post(ctx, path, body)
+    if isinstance(got, dict) and "ONTOLOGY-0125" in str(got.get("error", "")):
+        # 옮길 값이 많다 — 요청 안에서 안 끝나 작업이 된다. 작업은 늘 계획부터다.
+        job = await _post(ctx, f"{path}/job", {**body, "apply": False})
+        return await _wait_job(ctx, job, JOB_WAIT_MAX)
+    return got
 
 
 @tool(writes="id")
@@ -2084,15 +2161,16 @@ async def objects_list(
       쪽의 `total` 은 그 수 · `offset` 은 앞 쪽들에서 받은 줄 수). 조건을 바꾸면 처음부터.
     **몇 건인지 세려면 전부 받지 말고 `objects_summary` · 묶음 전부는 `objects_census`.**
 
-    **0건이면 `diagnosis` 가 붙는다** — 「타입에 객체가 없음(empty_type)」 · 「부서 밖이라 안
-    보임(not_visible)」 · 「조건이 좁음(filters)」 중 무엇인지, 조건 때문이면 어느 조건을 빼면
-    몇 건인지, 그 중 **값이 비어 있어서** 빠진 것이 몇 건인지까지 있다(인터페이스는 「구현한
-    타입이 없음(no_implementers)」 도 있다). 읽지 않고 「없습니다」 라고 답하지 마라 — 있는
-    것을 없다고 하면 사람은 그것을 새로 만든다. `diagnose`(ADR 0081): `auto`(기본 — 큰 타입은
-    가벼운 진단) · `full`(조건마다 빼고 다시 센다 — 큰 타입에서 오래 걸린다) · `light`(다시
-    세지 않는다 — 빈 타입 · 부서 밖 · 고를 값 밖의 값까지만, `filters` 없음) · `off`(붙이지
-    않는다 — 0건이 답인 줄 알 때). 가벼운 진단(`mode: "light"`)은 어느 조건 때문인지 세지
-    않았다고 말한다 — 필요하면 `full` 로 다시.
+    **0건이면 `diagnosis` 가 붙는다** — 「타입에 객체가 없음(empty_type)」 · 「부서 밖 · 열람
+    제한으로 안 보임(not_visible — 까닭은 `hidden_by`: 부서 밖이면 그 부서의 관리자, 열람
+    제한이면 시스템 관리자에게 요청)」 · 「조건이 좁음(filters)」 중 무엇인지, 조건 때문이면
+    어느 조건을 빼면 몇 건인지, 그 중 **값이 비어 있어서** 빠진 것이 몇 건인지까지
+    있다(인터페이스는 「구현한 타입이 없음(no_implementers)」 도 있다). 읽지 않고 「없습니다」
+    라고 답하지 마라 — 있는 것을 없다고 하면 사람은 그것을 새로 만든다. `diagnose`(ADR 0081):
+    `auto`(기본 — 큰 타입은 가벼운 진단) · `full`(조건마다 빼고 다시 센다 — 큰 타입에서 오래
+    걸린다) · `light`(다시 세지 않는다 — 빈 타입 · 부서 밖 · 고를 값 밖의 값까지만, `filters`
+    없음) · `off`(붙이지 않는다 — 0건이 답인 줄 알 때). 가벼운 진단(`mode: "light"`)은 어느
+    조건 때문인지 세지 않았다고 말한다 — 필요하면 `full` 로 다시.
 
     **`scope`**(ADR 0083) — 이 타입의 자료 범위(「국내」 · 「해외」 · 「plm」 같은 설치의 말).
     `mixed` 면 섞였다(`scope_mix`) — 답에 범위를 함께 말한다.
@@ -2580,7 +2658,10 @@ async def objects_summary(
       남고(`recent`) 그 안의 빈 기간은 `count` 0 칸이다 — 더 앞은 기간 조건으로 좁히거나
       `next_offset` 으로(기간 수로 넘어간다). 날짜 칸의 `buckets[].key` 는 그 기간의
       **시작일**이고 `range` 가 `{gte, lt}` 다 — 그 칸을 보려면 `objects_list` 에
-      `{field: <칸>, op: "gte"}` 와 `{op: "lt"}` 둘을 건다(`eq` 는 0건).
+      `{field: <칸>, op: "gte"}` 와 `{op: "lt"}` 둘을 건다(`eq` 는 0건). `lt` 가 null 이면
+      끝이 열렸다(9999년의 마지막 기간) — `gte` 하나만 건다. 그럴듯한 해 뒤(2100년부터 —
+      「종료 없음」 9999-12-31 · 먼 미래 오타)의 기간은 창의 끝을 정하지 않고 `later_groups` ·
+      `later_count`(시작일 `later_from`)로 따로 센다 — 보려면 `gte` 를 `later_from` 으로.
     - **문턱 · 쪽** — 「불합격 8건 이상인 모델 **전부**」 는 `group_by` 를 그 모델 칸으로,
       `min_value=8`(막대의 값 — 건수 또는 `metric` — 이 이상)·`max_value`(이하). 막대는 기본
       30개에서 접힌다 — 전부가 필요하면 `limit`(500 까지)·`offset` 으로 넘긴다:
@@ -2594,8 +2675,10 @@ async def objects_summary(
       이상이 있으면 「○○ 원천의 △△ 까지 자료」 라고 붙인다(GUIDE 「기본 습관」).
     - `total` 은 거른 **객체 수**. 「(비어 있음)」 칸도 숨기지 않는다.
     - `other_groups`·`other_count` 가 0 이 아니면 「그 밖에 N종류 M건」 — `recent` 이고 첫
-      쪽이면 「이전 기간 N개 M건」.
-    - 그림으로 옮기면 `chart_hint`(규칙으로 정한 모양 — 날짜 축은 꺾은선)를 따른다.
+      쪽이면 「이전 기간 N개 M건」. `later_groups` 가 0 이 아니면 「그 뒤(2100년부터) N개
+      M건」(「종료 없음」 9999-12-31 같은 값일 수 있다).
+    - 그림으로 옮기면 `chart_hint`(규칙으로 정한 모양 — 날짜 축은 꺾은선, 세부 기준 값이
+      여덟을 넘고 막대가 둘 이상이면 히트맵)를 따른다.
     - `overlap` 이 true 면 한 객체가 여러 칸에 든다(여러 값 칸, 여럿과 이어진
       관계) — 칸의 합이 `total` 보다 클 수 있다고 함께 말한다.
     - 「그 칸이 뭔데」 는 `buckets[].key` 를 조건 값으로 `objects_list`:
@@ -2856,8 +2939,22 @@ async def object_get(
 
 
 @tool()
-async def object_history(ctx: Context, type_slug: str, object_id: str) -> Any:
+async def object_history(
+    ctx: Context,
+    type_slug: str,
+    object_id: str,
+    limit: int = 50,
+    before: str | None = None,
+    kind: str = "all",
+) -> Any:
     """객체의 **변경 이력** — 최근 것이 앞. 언제·누가·어느 칸을 전→후, 관계를 맺고 끊은 것.
+
+    **쪽으로 온다**: `{items, total, counts, limit, next_before}`. `items` 는 최근 것부터
+    `limit`(기본 50, 2,000 까지)건이고, `next_before` 가 있으면 더 오래된 기록이 있다 —
+    `before=<next_before>` 로 다시 부른다. 끝까지 안 읽었으면 「처음부터 그 값이었다」 고
+    답하지 않는다. `counts` 는 값 기록(`object`) · 관계 기록(`relation`) 수다 — 많이 이어진
+    객체(공통 부품 · 공급사)는 관계 기록이 수만 건이라, 「작년엔 무슨 값이었나」 는
+    `kind="object"`(값 기록만)로, 「언제 무엇과 이어졌나」 는 `kind="relation"` 으로 넘긴다.
 
     값 기록에는 `snapshot`(그 시점의 값 전체)이 붙는다. 되돌리기는 `object_restore(entry_id)` —
     **어느 시점으로 갈지는 사람이 정한다**(저장과 같은 검증을 거친다). 묶음 가져오기로 남은
@@ -2865,7 +2962,14 @@ async def object_history(ctx: Context, type_slug: str, object_id: str) -> Any:
     보는 `trace_url`)이 붙는다 — 「어디서 왔나」 는 이것으로 답한다. 정제 키트가 행마다 근거를
     보냈으면 `evidence`(그 줄의 파일 · 시트 · 행 · 쪽 · 인용, ADR 0110)도 붙는다 — 칸마다 지금
     값의 근거만 필요하면 `object_get(evidence=True)`."""
-    return await _get(ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/history")
+    params: list[tuple[str, Any]] = [("limit", limit)]
+    if before:
+        params.append(("before", before))
+    if kind and kind != "all":
+        params.append(("kind", kind))
+    return await _get(
+        ctx, f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}/history/page", params=params
+    )
 
 
 @tool()
@@ -3402,10 +3506,14 @@ async def quality_report(ctx: Context, kind: str | None = None) -> Any:
     수는 전부, 목록은 앞의 몇 개(`sample_limit`)만. **볼 수 있는 것만 센다.**
 
     `kind` 없이 부른 사람이 시스템 관리자면 `ai_usage`(AI 활용 현황, ADR 0115)가 붙는다 —
-    달마다 통로(화면 · 정제 키트 · MCP · 토큰 · 작업)별로 만든 객체 · 관계 수(`made`), 기계가
-    만든 객체를 사람이 30일 안에 고친 몫(`corrected`, 하한)과 확신도 구간마다의 몫
-    (`calibration`), 최근 30일 계획의 끝(`plans`), 검토함 출처마다 추천을 따른 몫(`review`).
-    **수만** 있다 — `notes` 가 「수가 작아 아직 뜻이 없다」 를 말하면 그대로 전한다."""
+    달마다 통로(화면 · 정제 키트 · MCP · 토큰 · 데이터 소스 · 작업)별로 만든 객체 · 관계 수
+    (`made`), 기계가 만든 객체를 사람이 30일 안에 고친 몫(`corrected`, 하한)과 확신도
+    구간마다의 몫(`calibration`), 최근 30일 계획의 끝(`plans`), 검토함 출처마다 추천을 따른
+    몫(`review`). **수만** 있다 — `notes` 가 「수가 작아 아직 뜻이 없다」 를 말하면 그대로
+    전한다. `made` · `corrected` 는 감사 기록을 한 시간에 한 번 센 수다(`counted_at` 이 센 때
+    — 방금 넣은 것은 아직 안 들었을 수 있다). 기록이 많아 상한 안에 못 셌으면 그 부분이 비고
+    `uncounted` 에 이름(`made` · `corrected`)이 선다 — 그 빈 목록을 「없다」 로 답하지
+    않는다."""
     params = {"kind": kind} if kind else None
     report = await _get(ctx, "/api/objects/quality/report", params=params)
     if kind or not isinstance(report, dict) or "error" in report:
@@ -3458,6 +3566,31 @@ async def notifications(ctx: Context, unread_only: bool = True) -> Any:
     return await _get(ctx, "/api/notifications", params=params)
 
 
+#: 멱등 키의 모양 — 백엔드(`objects/idempotency.py` 의 `_KEY_SHAPE`)와 같다: 공백 없는 보이는
+#: ASCII 1~200자. **보내기 전에 본다** — 한글이 든 키는 httpx 가 머리를 만들다
+#: `UnicodeEncodeError` 로 깨져, AI 는 서버의 안내(OBJECTS-0170) 대신 까닭 모를 오류를 받고 키
+#: 없이 다시 보내기 쉬웠다(2026-12-19 점검 B11 — 도구 설명의 예시부터 한글이었다).
+_IDEMPOTENCY_KEY_SHAPE = re.compile(r"[\x21-\x7e]{1,200}")
+
+
+def _idempotency_key_refusal(key: str) -> str | None:
+    """멱등 키가 백엔드가 받는 모양이 아니면 사람이 읽을 까닭, 맞으면 None."""
+    if _IDEMPOTENCY_KEY_SHAPE.fullmatch(key):
+        return None
+    if not key.isascii():
+        why = "한글 등 영문 밖 글자가 있습니다(요청 머리에 실리지 않는다)"
+    elif len(key) > 200:
+        why = f"{len(key)}자입니다"
+    else:
+        why = "공백 · 제어 글자가 있습니다"
+    return (
+        f"idempotency_key 는 공백 없는 영문 · 숫자 · 기호 1~200자입니다 — {why}. "
+        "아무것도 안 만들었다. uuid 나 `test-record-2026-12-05-3` 처럼 새로 지은 키로 "
+        "다시 부른다 — 키 없이 다시 부르면 시간이 다 된 뒤 다시 보낼 때 같은 것이 둘 "
+        "생길 수 있다."
+    )
+
+
 @tool(writes="name")
 async def object_create(
     ctx: Context,
@@ -3475,12 +3608,13 @@ async def object_create(
     부서의 구성원이면 넣고, 축 타입은 그 부서의 관리자만 넣는다.
     속성은 정의에 없는 키를 넣으면 거절된다 — 먼저 `ontology_schema` 를 읽는다.
 
-    `idempotency_key` — **만들 것마다 새로 지은 키**(uuid, 또는 `시험기록-2026-12-05-3`
-    처럼 공백 없는 영문 · 숫자 · 기호 1~200자). 시간이 다 되거나 연결이 끊겨 들어갔는지 모를
-    때 **같은 인자 · 같은 키로 다시** 부르면 새로 만들지 않고 처음 만든 객체를 돌려준다
-    (24시간). 식별자가 없는 기록 타입은 이것 없이 다시 부르면 같은 기록이 둘 생긴다. 같은
-    키로 다른 내용을 보내면 422(OBJECTS-0168), 처음 만든 것을 그 뒤에 지웠으면
-    409(OBJECTS-0169) — 둘 다 새 키로 다시 만든다.
+    `idempotency_key` — **만들 것마다 새로 지은 키**(uuid, 또는 `test-record-2026-12-05-3`
+    처럼 공백 없는 영문 · 숫자 · 기호 1~200자 — 한글 · 공백은 안 된다). 시간이 다 되거나
+    연결이 끊겨 들어갔는지 모를 때 **같은 인자 · 같은 키로 다시** 부르면 새로 만들지 않고 처음
+    만든 객체를 돌려준다(24시간). 식별자가 없는 기록 타입은 이것 없이 다시 부르면 같은 기록이
+    둘 생긴다. 같은 키로 다른 내용을 보내면 422(OBJECTS-0168), 처음 만든 것을 그 뒤에
+    지웠으면 409(OBJECTS-0169) — 둘 다 새 키로 다시 만든다. 모양이 틀린 키는 보내기 전에
+    거절된다(아무것도 안 만들었다) — 키를 빼지 말고 새로 지어 다시 부른다.
 
     답의 **`rule_warnings`** 는 만든 객체가 맞지 않는 이 설치의 데이터 규칙이다(ADR 0120) —
     **저장은 됐다**(막지 않는다). 사람에게 규칙 이름 · 근거를 알리고 고칠지 묻는다. 짐작으로
@@ -3490,6 +3624,9 @@ async def object_create(
     상태 흐름(ADR 0121, 스키마의 `types[].flows`)이 있는 칸은 처음 값(`initial`)으로 만든다.
     경고만이면 그 밖의 값도 만들어지고 답의 **`flow_warnings`** 에 온다 — 사람에게 전한다.
     막기면 409(FLOWS-0001)로 거절되고 아무것도 안 만들어진다 — 토큰으로는 넘지 못한다."""
+    refused = _idempotency_key_refusal(idempotency_key) if idempotency_key else None
+    if refused is not None:
+        return {"error": refused}
     extra = {"Idempotency-Key": idempotency_key} if idempotency_key else None
     return await _post(
         ctx,
@@ -3503,6 +3640,10 @@ async def object_create(
         },
         extra_headers=extra,
     )
+
+
+#: `object_update(clear=)` 로 비울 수 있는 고정 칸 — 인자의 `None` 이 「안 보냄」 인 칸만.
+_CLEARABLE = ("valid_from_year", "valid_to_year")
 
 
 @tool(writes="id")
@@ -3519,6 +3660,7 @@ async def object_update(
     valid_from_year: int | None = None,
     valid_to_year: int | None = None,
     base_updated_at: str | None = None,
+    clear: list[str] | None = None,
 ) -> Any:
     """객체를 고친다 — **보낸 것만.**
 
@@ -3527,11 +3669,18 @@ async def object_update(
 
     `key` 는 식별자(타입의 식별자 정책을 따른다), `status` 는 `active` ·
     `deprecated`(그만 쓰지만 남긴다 — 지우기 전에 먼저 생각할 자리),
-    `valid_from_year` · `valid_to_year` 는 유효 연도.
+    `valid_from_year` · `valid_to_year` 는 유효 연도(끝 연도는 그해까지 유효 — 시작이 끝보다
+    늦으면 거절된다). 연도 인자의 `null` 은 「안 보냄」 이라, **연도를 비우려면 `clear` 에 그
+    이름을 적는다** — `clear=["valid_to_year"]` 면 끝이 열린다(단종을 취소해 「지금도 유효」),
+    `"valid_from_year"` 면 「처음부터」. 같은 연도를 값으로 주면서 비울 수는 없다.
 
     `aliases` 는 **다른 이름 전부**(통째로 바꿈). 「Ansys」 를 「앤시스」 로도 부르면 여기
     적는다 — 그 뒤로 찾기·참조·파일이 그 이름으로도 같은 객체를 찾는다. 같은 타입의 다른
-    객체가 쓰는 별칭이면 거절된다.
+    객체가 쓰는 별칭이면 거절된다. 다른 칸과 함께 주면 **다른 칸을 저장한 뒤에** 따로
+    저장한다 — 다른 칸이 거절되면 별칭도 보내지 않고 그 거절을 돌려준다(아무것도 안 바뀐다).
+    다른 칸은 저장됐는데 별칭만 거절되면 답은 그 거절(`error`)에 **`saved`**(이미 저장된
+    객체)를 함께 싣는다 — 사람에게 「다른 칸은 저장됐고 별칭만 거절됐다」 고 전하고, 별칭은
+    까닭을 고쳐 `aliases` 만 다시 보낸다.
 
     **계보의 원천**이면(ADR 0041) 개정 칸(`types[].revision_key`)을 고치는 순간 — 개정 칸이
     없는 타입은 무엇을 고쳐도 — 그것으로 만든 것이 낡음이 된다(영향 범위는 `object_lineage`
@@ -3539,8 +3688,9 @@ async def object_update(
 
     `base_updated_at` 에는 **읽을 때 받은 `updated_at` 을 글자 그대로** 넣는다(`object_get`
     의 값 — 시각으로 바꿔 다시 쓰면 자릿수가 잘려 늘 거절된다). 그 사이 다른 사람이 고쳤으면
-    아무것도 안 바꾸고 409(OBJECTS-0162)다 — 다시 읽고 무엇이 바뀌었는지 본 뒤 고친다. 안
-    주면 지금 값 위에 보낸 칸만 병합한다(다른 칸을 함께 고친 것은 둘 다 남는다).
+    아무것도 안 바꾸고(별칭도) 409(OBJECTS-0162)다 — 다시 읽고 무엇이 바뀌었는지 본 뒤 고친다.
+    안 주면 지금 값 위에 보낸 칸만 병합한다(다른 칸을 함께 고친 것은 둘 다 남는다). 별칭만
+    보내면 견주지 않는다.
 
     답의 **`rule_warnings`** 는 고친 뒤 이 객체가 맞지 않는 데이터 규칙이다(ADR 0120) — 저장은
     됐다. `object_create` 와 같이 사람에게 알리고 고칠지 묻는다.
@@ -3563,25 +3713,54 @@ async def object_update(
         )
         if value is not None
     }
+    # 「안 보냄」 과 「비움」 을 가른다 — 비울 연도는 이름으로 받아 null 로 싣는다(서버가 그쪽
+    # 끝을 연다). 연도 인자의 None 은 「안 보냄」 이라, 이것이 없던 때는 AI 가 연도를 비울 길이
+    # 없었다.
+    for name in clear or []:
+        if name not in _CLEARABLE:
+            return {
+                "error": f"clear 에는 {' · '.join(_CLEARABLE)} 만 적는다: {name!r}",
+            }
+        if body.get(name) is not None:
+            return {"error": f"{name} 을(를) 값으로 주면서 비울 수 없다 — 하나만 적는다."}
+        body[name] = None
     if body and base_updated_at:
         # 바꿀 것이 있을 때만 싣는다 — 이것만으로는 고칠 것이 없다.
         body["base_updated_at"] = base_updated_at
     path = f"/api/objects/{_seg(type_slug)}/{_seg(object_id)}"
     patched = await _patch(ctx, path, body) if body else None
-    got = patched
-    if aliases is not None:
-        got = await _put(ctx, f"{path}/aliases", {"aliases": aliases})
-        # 별칭의 답에는 저장 때 경고 · 흐름 밖 변경이 없다 — 앞의 고치기가 받은 것을 잃지 않게
-        # 옮겨 싣는다.
-        if isinstance(patched, dict) and isinstance(got, dict) and "rule_warnings" in patched:
-            got = {
-                **got,
-                "rule_warnings": patched["rule_warnings"],
-                "rule_warnings_note": patched.get("rule_warnings_note", ""),
-            }
-        if isinstance(patched, dict) and isinstance(got, dict) and "flow_warnings" in patched:
-            got = {**got, "flow_warnings": patched["flow_warnings"]}
-    return got if got is not None else {"ok": True, "message": "바꿀 것이 없었습니다"}
+    if patched is None and aliases is None:
+        return {"ok": True, "message": "바꿀 것이 없었습니다"}
+    if aliases is None or _failed(patched):
+        # 고치기가 거절됐으면(OBJECTS-0162 · FLOWS-0001 · 422) 별칭도 보내지 않는다 —
+        # 보내면 별칭만 저장되고, 그 답(옛 값이 든 객체)이 거절을 덮어 AI 는 「고쳤다」 고
+        # 말했다(2026-12-19 점검 B6).
+        return patched
+    got = await _put(ctx, f"{path}/aliases", {"aliases": aliases})
+    if not isinstance(patched, dict) or not isinstance(got, dict):
+        return got
+    if _failed(got):
+        # 앞의 고치기는 이미 저장됐다 — 별칭의 거절만 돌려주면 저장된 변경이 가려진다.
+        got = {
+            **got,
+            "saved": patched,
+            "note": (
+                "별칭 말고 보낸 칸은 저장됐다(`saved`) — 별칭만 거절돼 그대로다. 사람에게 "
+                "둘을 함께 전하고, 별칭은 까닭을 고쳐 `aliases` 만 다시 보낸다(저장된 칸을 "
+                "다시 보내지 않는다)."
+            ),
+        }
+    # 별칭의 답에는 저장 때 경고 · 흐름 밖 변경이 없다 — 앞의 고치기가 받은 것을 잃지 않게
+    # 옮겨 싣는다.
+    if "rule_warnings" in patched:
+        got = {
+            **got,
+            "rule_warnings": patched["rule_warnings"],
+            "rule_warnings_note": patched.get("rule_warnings_note", ""),
+        }
+    if "flow_warnings" in patched:
+        got = {**got, "flow_warnings": patched["flow_warnings"]}
+    return got
 
 
 @tool()
@@ -3661,20 +3840,26 @@ async def document_revisions(ctx: Context, type_slug: str, object_id: str, key: 
 
 
 @tool()
-async def object_mentions(ctx: Context, object_id: str) -> Any:
+async def object_mentions(ctx: Context, object_id: str, offset: int = 0) -> Any:
     """**이 객체를 언급한 문서**(ADR 0053 · 0122) — 「이 부품이 나온 회의록 · 보고서」 를
     물을 때.
 
     - `mentions` — 본문의 링크(`via=link`)와 사람이 연결한 이름(`via=name`). 줄마다 문서를
       가진 객체(`object_id` · `type_slug` · `label`) · 문서 칸(`key` · `property_label`) ·
-      그 자리의 문장(`snippet`). 본문 전체는 `document_read` 로.
+      그 자리의 문장(`snippet`). 본문 전체는 `document_read` 로. **최근에 고친 문서부터 한
+      쪽(`limit`, 100건)** 이다 — `mentions_total` 이 `offset + len(mentions)` 보다 크면
+      `offset` 을 늘려 다음 쪽을 읽는다. 전부 읽지 않고 답하면 「최근 N건 기준」 이라고 밝힌다.
     - `unconfirmed` — 이 객체의 이름이 링크 없이 적혔는데 **아직 사람이 확인 전**인 문서
-      (`unconfirmed_total` 이 전체 수). 확인 전은 「언급한 문서」 가 아니다 — 답할 때 「이름이
-      적힌 문서(확인 전)」 로 따로 말한다.
+      (최근 것부터 50건, `unconfirmed_total` 이 전체 수). 확인 전은 「언급한 문서」 가 아니다 —
+      답할 때 「이름이 적힌 문서(확인 전)」 로 따로 말한다.
     - 확인 전을 연결 · 아님으로 정하는 것은 검토함의 종류 「문서 속 이름」 이다 —
       `review_list(kind="document_name")` → `review_decide`(미리 보기를 사람에게 보이고
       확인받은 뒤에). 이 도구로는 정하지 못한다."""
-    return await _get(ctx, f"/api/mentions/objects/{_seg(object_id)}")
+    return await _get(
+        ctx,
+        f"/api/mentions/objects/{_seg(object_id)}",
+        {"offset": offset} if offset else None,
+    )
 
 
 @tool(writes="id")
@@ -4140,7 +4325,12 @@ async def bundle_runs(ctx: Context, limit: int = 20) -> Any:
     """**넣은 판들** — 되돌릴 번호를 여기서 찾는다. 최근 것부터.
 
     적용한 묶음만 있다(미리 보기는 아무것도 안 바꾼다). `undoable` 이 거짓이면 되돌릴 수
-    없다 — 이미 되돌렸거나 보관 기간(30일)이 지나 기록을 지웠다."""
+    없다 — 까닭은 셋이고 사람에게 옮길 때 섞지 않는다:
+    ① 이미 되돌렸다 — `undone_at` · `undo_note` 가 있다.
+    ② 보관 기간(기본 30일)이 지나 되돌릴 기록을 지웠다 — `at` 이 그보다 오래됐다.
+    ③ 삭제 표식(`tombstones`)의 병합만 한 판이다 — 코어 구독 · 허브 묶음이 흔히 그렇다.
+       병합은 되돌리지 않아 되돌릴 줄이 없다(`bundle_undo` 계획을 보면 병합한 객체가 까닭과
+       함께 `unchanged` 로만 선다). 「이미 되돌린 판」 · 「기록이 지워진 판」 이 아니다."""
     return await _get(ctx, "/api/bundles/runs", {"limit": limit})
 
 
@@ -4607,8 +4797,8 @@ async def datasource_sync(ctx: Context, slug: str, apply: bool = False) -> Any:
     `apply=False`(기본)면 **계획만**: 행마다 새로/고침/그대로/오류와 그 이유. 사람에게 보여
     주고 판단을 받은 뒤 `apply=True`. **한 행이라도 오류면 아무것도 안 넣는다.** 같은 객체는
     바깥 식별자 → 식별자 → 별칭·이름 순으로 다시 찾는다(이미 다른 바깥 행과 이어진 객체는
-    이름으로 다시 안 고른다). 값 대응표에 없는 값은 오류 행이다 — 사용자에게 무엇을 고쳐야
-    하는지 말한다.
+    이름으로 다시 안 고르고, 행에 식별자가 있으면 식별자가 빈 객체만 이름으로 고른다). 값
+    대응표에 없는 값은 오류 행이다 — 사용자에게 무엇을 고쳐야 하는지 말한다.
 
     **참조 칸**(ADR 0089) — 같은 동기화에서 함께 온 행도 찾는다(같은 타입을 가리키는 칸은 행을
     다 넣은 뒤 채운다, 한 트랜잭션). 끝내 못 찾으면 **그 칸만 비우고** 넣고 참조 대기로 남겨
@@ -4620,6 +4810,15 @@ async def datasource_sync(ctx: Context, slug: str, apply: bool = False) -> Any:
     (`sp_core`)이나 「바깥이 정본」(거울)으로 둔 소스는 바깥에서 비운 칸을 **비우고** 빠진
     별칭을 **뺀다** — 계획의 「고침」 에 그것이 보인다. 관계의 끝점이 아직 안 들어왔으면 그
     관계는 다음 동기화에서 다시 잇는다(`relations_waiting`).
+
+    **사라진 것** — 계획의 `counts.deprecated` 는 적용하면 사용 중지할 객체 수다(삭제 표식
+    `deleted` 가 참값 — true · 1 · y · yes · 예 · 참 · o, 대소문자 무시 — 인 행과,
+    `deprecate_missing` 이면 이번에 안 온 것). 거짓값(false · 0 · n · no · 아니오 · 아니요 ·
+    거짓 · x · 빈 칸)과 읽지 못한 값은 산 행이다(읽지 못한 값은 `errors` 에 적힌다). 둘을
+    합쳐 이 소스와 연결된 객체의 **전부이거나, 10건이 넘으면서 절반이 넘으면**
+    `gone_held_back` 이 오고 적용해도 하나도 사용 중지하지 않는다(형제 코어 `sp_core` 의
+    삭제 표식은 멈추지 않는다) — 사용자에게 원천의 `deleted` 칸 값 · 필터를 확인하라고
+    말한다.
 
     **작업이 된다** — 바깥 표를 읽는 시간은 그쪽이 정한다. 끝나기를 잠깐 기다렸다가 돌려주고,
     아직이면 `job_status(job_id)` 로 다시 묻는다. 결과(`result`)가 계획 · 기록이다."""
@@ -4912,15 +5111,25 @@ async def metric_query(
       (`period` · `cohort` · `age` 중 묶을 것)별 셀. 셀마다 `count` · `value`(이 지표의
       집계) · `ratio`(분모가 있을 때) · `closed`(닫힌 기간) · `drill`.
     - `shape="series"`: 기간순 추이. 빈 기간은 0, `prev`(전기) · `yoy`(전년 동기). `split`
-      으로 선을 나눈다(`lines[]`).
+      으로 선을 나눈다(`lines[]`). 기간이 상한(1만 기간 — 일 단위 약 27년)을 넘으면 마지막
+      기록 뒤의 빈 기간부터 자르고, 그래도 넘으면 **최근 쪽만** 그리고 `truncated` 와
+      `trimmed`(`shown_from` — 그린 첫 기간, `earliest` — 그리지 않은 가장 이른 기간,
+      `dropped_count` — 그 앞의 기록 수)를 준다. 앞 기간은 `period_to`(=`shown_from`) ·
+      `period_from` 으로 좁혀 다시 묻는다.
     - `shape="cohort"`: 코호트 x 경과 행렬(`rows[].cells[]`). `cumulative=true` 면 경과순
       누적 — 「판매 후 n개월째까지의 누적 인입률」. 행마다 `denominator`(분모가 코호트로
-      짝지어졌을 때 — 판매 대수).
+      짝지어졌을 때 — 판매 대수). 칸(코호트 x 경과)이 상한을 넘으면 **최근 코호트 · 앞쪽
+      경과만** 싣고 `truncated` 와 `trimmed`(`cohorts_total` x `ages_total` — 자르기 전의
+      칸, `dropped_count` — 싣지 않은 칸의 기록 수)를 준다. 앞선 코호트는 `cohort_to`(실은
+      첫 코호트) · `cohort_from` 으로 좁혀 다시 묻고, 빈 칸 없이 셀만 보려면
+      `shape="table", by=["cohort", "age"]`.
     - `shape="dim_values"`: 기준 **하나**(`dims=[이름]`)의 값과 이름 · 건수 — `filters` 에
       넣을 값(참조는 id)을 찾을 때. `search` 로 이름에 든 글자를 거른다.
     - `filters`: `{기준 이름: 값}` — 값은 `drill` 이나 `dim_values` 의 값(참조는 id).
       `null` 은 「(비어 있음)」. 분모도 같은 기준으로 걸린다.
     - `period_from` · `period_to`(앞까지) · `cohort_from` · `cohort_to`: `YYYY-MM-DD`.
+      「끝 없이」 는 `period_to` 를 비운다(9999-12-31 처럼 2100년 뒤의 끝도 받는다 — 끝이
+      열린 것과 같다).
     - `composition`(구성비): `table` 이면 기준 이름(`dims` 중 하나) — 셀마다 그 기준의 값들
       사이의 몫(`composition`, %, 나머지 칸이 같은 셀끼리 합 100). `series` 면 `true` —
       점마다 그 기간의 선(`split` 의 값)들 사이의 몫. 「성격별 구성비 추이」 는
@@ -4935,6 +5144,15 @@ async def metric_query(
       들어올 수 있다.
     - `overlap` 이 true 면 셀의 합이 기록 수보다 크다(여러 값 기준). `unbucketed` 는 시간 칸이
       비었거나 못 읽어 기간이 없는 기록 수, `truncated` 는 상한에서 잘렸다는 뜻 — 좁혀서 다시.
+      코호트에 `trimmed` 가 있으면 「최근 코호트 N개 · 경과 M칸만」 이라고 밝히고,
+      `dropped_count` 가 몇 건뿐이면 판매일 같은 코호트 날짜를 잘못 넣은 기록일 수 있다고
+      함께 말한다.
+    - `later_count` 가 0 이 아니면 그럴듯한 해 뒤(`later_from`, 2100년부터)의 기간 · 코호트에
+      든 기록이 그만큼 있어 추이 · 행렬에 그리지 않았다 — 「종료 없음」 을 9999-12-31 로 적은
+      값이나 날짜 오타일 수 있다고 함께 말한다(그 셀은 `shape="table"` 이 싣는다).
+    - 추이에 `trimmed` 가 있으면 「○○부터만 그렸다 — 그 앞 기록 N건」 이라고 밝힌다. `earliest`
+      가 1970-01-01 · 1900-01-01 · 0001-01-01 같은 날이고 몇 건뿐이면 날짜를 모를 때 적은
+      값일 수 있다고 함께 말한다(그 셀은 `shape="table", by=["period"]` 가 싣는다).
     - `denominator.missing` 이 0 이 아니면 분모가 없어 비율이 빈 셀이 있다.
     - 「그 수가 뭔데」 는 셀의 `drill.params` 를 `objects_list` 의 `conditions` 로 —
       `f.<칸>.<연산>` 키를 `{field, op, value}` 로, `nf<번호>.<칸>.<연산>`(제외 묶음 — 규칙
@@ -5146,7 +5364,8 @@ async def metric_analyze(
     id>` 면 그 답 하나(분석 경로의 응답 그대로 — 줄이지 않은 것). 「11월 회의 때 효과는
     얼마였나」 는 이것으로 답하고, **지금 값이 아니라 그때(`kept.created_at`) 센 것**이라고
     함께 말한다 — 지금 값과 견주려면 `kept` 없이 한 번 더 돌린다. 남긴 사람이 보던 부서를 네
-    사람이 다 못 보면 열리지 않는다(`hidden` 은 그 수). 남기는 것은 사람이 화면에서 한다.
+    사람이 다 못 보거나 열람 제한이 남긴 사람보다 더 걸리면 열리지 않는다(`hidden` 은 그 수).
+    남기는 것은 사람이 화면에서 한다.
 
     **옮길 때 규칙.**
     - `caveats[]` 의 `message` 를 **그대로** 전한다. `warn` 은 결과보다 먼저.
@@ -5279,7 +5498,7 @@ async def _kept(ctx: Context, slug: str, saved: str, kept: str) -> Any:
             "kept": [_kept_brief(one) for one in found.get("items") or []],
             "hidden": found.get("hidden", 0),
             "note": "그때 센 답들이다 — 하나를 보려면 kept=<id>. hidden 은 남긴 사람이 보던 "
-            "부서를 네 사람이 다 못 봐서 못 여는 수다.",
+            "부서를 네 사람이 다 못 보거나 열람 제한이 남긴 사람보다 더 걸려 못 여는 수다.",
         }
     found = await _get(ctx, f"{base}/{_seg(kept)}")
     if _failed(found):
@@ -5394,7 +5613,8 @@ async def insight_manage(
       사람이 정한 것만. 끈 지표의 결론은 「지남」 으로 남는다.
     - `watch` · `unwatch` (`metric`) — **사람 자신의** 알림 받기(ADR 0109). 그 지표의 훑기에서
       새 결론이 서면 훑기 한 번에 한 통이 그 사람에게 간다(판정 유보는 풀릴 때). 그 지표의
-      결론이 보이는 사람만 켠다(METRICS-0093). 사람이 「알려 줘」 라고 한 지표만 켠다."""
+      결론이 보이는 사람만 켠다(METRICS-0093). 사람이 「알려 줘」 라고 한 지표만 켠다. 내
+      알림 받기여도 토큰에 `ontology:write` 가 있어야 한다(눈여겨볼 것의 처리와 같은 범위)."""
     name = (action or "").strip()
     if name not in _INSIGHT_ACTIONS:
         return {"error": f"action 은 {', '.join(_INSIGHT_ACTIONS)} 중 하나입니다: {action!r}"}
@@ -5494,7 +5714,9 @@ async def metric_alerts(
 
     `slug` 와 `alert_id` 를 주면 **그 경보 하나의 발생**(처음부터 있던 것도 표시와 함께),
     `check=True` 면 **지금 확인** — 지금 셀에서 보이는 결론과 그중 아직 안 알린 것(적지도
-    알리지도 않는다).
+    알리지도 않는다). 지금 확인도 읽기라 `read` 범위의 토큰으로 된다. 경보 걸기 · 고치기는
+    내 경보여도 지표 아래 쓰기라 토큰에 `ontology:write` 가 있어야 한다 — 분석 저장 · 결과
+    남기기 · 알림 받기도 같다.
 
     `slug` 를 주면 그 지표에 건 내 경보(`alerts[]` — 이름 · 분석 · 인자 · 켜짐 · 마지막 확인 ·
     실패 이유)와 그 지표의 발생만, 비우면 내 모든 경보의 최근 발생 `limit` 개(새것부터).
@@ -5790,7 +6012,8 @@ async def metric_alert_save(
       `config_delete(kind="metric_alert")`.
 
     경보는 그것을 건 사람의 것이다(알림도 그 사람에게). 지금 건 경보와 발생은
-    `metric_alerts`."""
+    `metric_alerts`. 토큰에 `ontology:write` 가 있어야 한다 — 내 경보여도 지표 아래 쓰기다
+    (없으면 AUTH-0106: 사용자에게 그 범위를 더한 토큰이 필요하다고 전한다)."""
     if alert_id is not None:
         if recipe is not None or params is not None or saved is not None:
             return {
@@ -5873,7 +6096,8 @@ async def metric_analysis_save(
       부서의 **관리자만**. 사람이 「부서와 함께」 라고 하지 않았으면 비워 둔다.
     - 같은 지표에 같은 이름의 내 것이 있으면 막힌다(409). 인자는 못 고친다 — 새로 저장하고 옛
       것은 `config_delete(kind="metric_saved_analysis")`.
-    - 인자는 분석 경로가 받는 그대로 서버가 검사한다(이름 · 종류 · 범위 · 지표에 있는 기준)."""
+    - 인자는 분석 경로가 받는 그대로 서버가 검사한다(이름 · 종류 · 범위 · 지표에 있는 기준).
+    - 토큰에 `ontology:write` 가 있어야 한다 — 내 것이어도 지표 아래 쓰기다(경보와 같다)."""
     built = _analysis_request(recipe, options, filters)
     if isinstance(built, dict):
         return built
@@ -5908,8 +6132,10 @@ async def data_rules(
     밤마다 센 것(「양산인데 규격서 없는 부품」 · 「담당 부서가 없는 객체」).
 
     - 인자 없이 — 규칙 목록: 조건(사람의 말 `summary`) · 근거 · 범위(전사 · 부서) · **위반
-      수**(이 토큰 주인의 눈으로 — 볼 수 없는 칸을 쓰는 규칙은 수가 없다) · 지난 확인
-      (`last_run.state` — `ok` · `time`(시간 넘음) · `broken`(정의가 바뀌어 못 셈) · `error`).
+      수**(이 토큰 주인의 눈으로 — 지난 확인의 수도 그 사람의 수다. 볼 수 없는 칸을 쓰는 규칙은
+      나오지 않는다) · 지난 확인 (`last_run.state` — `ok` · `time`(시간 넘음) · `broken`(정의가
+      바뀌어 못 셈) · `error` · `skipped`(밤 확인의 시간 안에 차례가 오지 않아 세지 않음 — 위반
+      수는 지난 확인의 것이라 오늘 센 수로 전하지 않는다)).
     - `type_slug` — 그 타입의 규칙만.
     - `rule=<id>` — 하나의 상세: 위반 객체(처음 본 때가 최근인 것부터 200개) · 확인 기록.
 
@@ -6067,8 +6293,9 @@ async def object_action_run(
        상태 흐름 밖 변경 · 데이터 규칙 경고 · 실행 표시(`confirm`). 이것을 사람에게 그대로
        보이고 실행할지 묻는다.
     2. 사람이 「좋다」 고 하면 **같은 `inputs`** 에 그 `confirm` 을 넣어 다시 부른다. 입력이
-       다르거나, 미리 본 뒤 객체가 바뀌었으면(누가 고쳤거나 이미 실행했으면) 서버가 거절한다 —
-       그때는 다시 미리 보고 다시 묻는다.
+       다르거나, 미리 본 뒤 객체가 바뀌었거나(누가 고쳤거나 이미 실행했으면) 해제될 관계가
+       달라졌거나 관리자가 행동을 수정했으면 서버가 거절한다(ACTIONS-0010) — 그때는 다시
+       미리 보고 다시 묻는다.
 
     사람의 말 없이, 짐작으로, 앞서 다른 행동 · 다른 객체에 받은 「좋다」 로 `confirm` 을 넣지
     않는다 — 「좋다」 하나는 그 미리 보기 하나다. 표시는 24시간 산다.
@@ -6137,16 +6364,18 @@ async def config_delete(
     | --- | --- | --- |
     | `metric` | `slug` | 지표 · 세어 둔 값 · 경보 · 홈 게시(기록은 남는다). 시스템 관리자 |
     | `metric_alert` | `slug`(지표) · `id`(경보) | 경보와 그 발생 기록. 내 경보만 |
-    | `metric_saved_analysis` | `slug`(지표) · `id` | 저장한 분석(이름 붙인 인자) |
+    | `metric_saved_analysis` | `slug`(지표) · `id` | 저장한 분석과 **거기 남긴 결과 전부** |
     | `datasource` | `slug` | 소스 정의만 — **객체는 남는다**. 시스템 관리자 |
     | `view` | `slug`(타입) · `id`(뷰) | 저장된 거르기 조건. 데이터는 그대로 |
     | `slide` | `id`(장표) | 장표 한 장 — 글 · 고른 기록. **기록은 그대로다** |
     | `slide_template` | `id`(틀) | 틀 — 이 틀로 만든 장표가 있으면 몇 장인지 말하며 막힌다 |
     | `data_rule` | `id`(규칙) | 데이터 규칙과 그 확인 기록 · 알림 받기. 객체는 그대로다 |
 
-    되살리는 길이 없다 — **사용자가 지우라고 한 것만** 지운다. 위험 도구라 MCP 로는 시스템
-    관리자만 쓴다 — 장표를 만든 사람은 화면에서 지운다. 부서 · 공지 · 웹훅 같은 관리 설정은
-    MCP 로 안 지운다(관리는 토큰에 안 열린다 — 사람이 화면에서)."""
+    되살리는 길이 없다 — **사용자가 지우라고 한 것만** 지운다. 저장한 분석의 남긴 결과
+    (미리 보기의 `kept` 개)는 그때 센 답이라 다시 셀 수 없다 — 그 수를 사용자에게 함께 보인다.
+    위험 도구라 MCP 로는 시스템 관리자만 쓴다(서버도 이 자리들을 토큰이면 시스템 관리자만
+    받는다 — AUTH-0109) — 장표를 만든 사람은 화면에서 지운다. 부서 · 공지 · 웹훅 같은 관리
+    설정은 MCP 로 안 지운다(관리는 토큰에 안 열린다 — 사람이 화면에서)."""
     name = (kind or "").strip()
     if name not in _CONFIG_KINDS:
         return {"error": f"kind 는 {', '.join(_CONFIG_KINDS)} 중 하나입니다: {kind!r}"}
@@ -6342,7 +6571,9 @@ async def view_save(
       ...}` (`objects_list` 의 거르기와 같다 — 주소는 `object_fields`).
     - `summary` — 통계 모양(`group_by` · `split_by` · `metric` · `metric_field` · `chart` ·
       `order` · `grain`, `objects_summary` 와 같다). 없으면 목록 뷰. `chart` · `order` 를 안
-      주면 규칙대로 담긴다 — 날짜 기준은 꺾은선 · 시간순, 나머지는 막대 · 큰 값부터.
+      주면 규칙대로 담긴다 — 날짜 기준은 꺾은선 · 시간순, 세부 기준 값이 여덟을 넘고
+      막대가 둘 이상이면 히트맵, 나머지는 막대 · 큰 값부터(`objects_summary` 의 `chart_hint`
+      와 같다).
     - `workspace_slug` — 주면 **그 부서와 함께 쓰는** 뷰(그 부서의 관리자만), 비우면 내 것.
       새로 만들 때만 정한다.
     - `on_home` · `home_position` — 부서 홈에 올리기와 그 차례.

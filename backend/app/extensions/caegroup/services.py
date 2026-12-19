@@ -2020,3 +2020,50 @@ def maintenance(db: Session, user: User) -> list[extension_points.MaintenanceIte
             )
         )
     return out
+
+
+def workspace_reference(
+    db: Session, workspace_id: uuid.UUID
+) -> list[extension_points.WorkspaceReference]:
+    """부서 삭제 확인 — 연계 · 인력 · 인프라. 세 표 모두 외래키가 RESTRICT 라 **DB 가
+    거부한다.** 이 확장에는 자료 이동 종류가 없어 줄마다 정리하는 길(`how`)을 적는다 — 인력은
+    수정으로 부서를 못 바꾸고(삭제만), 인프라는 부서마다 한 줄이라 지우는 길이 없다.
+
+    등록하지 않았을 때 확인 창은 「지워도 잃는 자료가 없습니다」 라고 말하고 삭제는 500
+    이었다 — 모델의 주석(「부서를 지우려 할 때 걸린 연계가 목록에 뜨고」)과 어긋난 채로
+    (2026-12-19 점검). **확장이 꺼져 있어도 센다** — 끈다고 행이 사라지지 않고, DB 는 그대로
+    막는다."""
+
+    def held(model: type[CaeDtPair] | type[CaeDtStaff] | type[CaeDtCapacity]) -> int:
+        return int(
+            db.scalar(
+                select(func.count())
+                .select_from(model)
+                .where(model.workspace_id == workspace_id)
+            )
+            or 0
+        )
+
+    return [
+        extension_points.WorkspaceReference(
+            table="cae_dt_pairs",
+            label="디지털 트윈 연계",
+            count=held(CaeDtPair),
+            blocks_delete=True,
+            how="디지털 트윈 › 역량 화면에서 연계를 다른 부서로 옮기거나 해제합니다.",
+        ),
+        extension_points.WorkspaceReference(
+            table="cae_dt_staff",
+            label="디지털 트윈 인력",
+            count=held(CaeDtStaff),
+            blocks_delete=True,
+            how="디지털 트윈 › 인력 화면에서 인력 줄을 삭제합니다.",
+        ),
+        extension_points.WorkspaceReference(
+            table="cae_dt_capacity",
+            label="디지털 트윈 인프라",
+            count=held(CaeDtCapacity),
+            blocks_delete=True,
+            how="인프라 줄은 삭제할 수 없습니다 — 이 부서는 삭제하는 대신 보관합니다.",
+        ),
+    ]

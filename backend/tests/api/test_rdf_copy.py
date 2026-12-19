@@ -7,12 +7,14 @@
 
 from __future__ import annotations
 
+import asyncio
 import io
 import uuid
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from rdflib import RDF, BNode, Graph, URIRef
@@ -23,6 +25,8 @@ from app.config import get_settings
 from app.modules.accounts.models import User
 from app.modules.objects.models import ObjectRelation
 from app.modules.rdf import copycli, copyexport, export, store
+from app.modules.rdf import routes as rdf_routes
+from app.shared.errors import code
 from tests.api.conftest import Signed
 from tests.api.test_aliases import _aliases
 from tests.api.test_edge_fields import _bom_kind
@@ -252,6 +256,156 @@ def test_표준_SPARQL_창구는_사본에_묻고_JSON_결과를_준다(
         ).status_code
         == 200
     )
+
+
+def _fake_copy(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> list[str]:
+    """사본을 흉내 낸다 — 창구가 사본에 넘긴 질의를 적고, 묻는 것마다 참으로 답한다."""
+    asked: list[str] = []
+    found = store.Copy(
+        path=tmp_path,
+        copied_at="2026-12-19T00:00:00+00:00",
+        triples=0,
+        objects=0,
+        sp_version=None,
+    )
+    monkeypatch.setattr(store, "available", lambda: found)
+
+    def run(
+        copy: store.Copy, query: str, *, base: str, prefixes: dict[str, str], limit: int
+    ) -> dict[str, Any]:
+        asked.append(query)
+        return {"kind": "ask", "answer": True}
+
+    monkeypatch.setattr(store, "run", run)
+    return asked
+
+
+def _ask_of(length: int) -> str:
+    """정확히 `length` 자인 ASK — 부품 번호를 `VALUES` 에 담은 꼴(바깥 도구가 보내는 모양)."""
+    head = "ASK { VALUES ?k { "
+    tail = " } ?x <http://purl.org/dc/terms/identifier> ?k }"
+    room = length - len(head) - len(tail)
+    values = "".join(f'"PT-{n:05d}" ' for n in range(room // 11))
+    return head + values.ljust(room) + tail
+
+
+def _sparql(client: TestClient, admin: Signed, shape: str, query: str) -> httpx.Response:
+    """SPARQL 1.1 Protocol 의 세 모양으로 묻는다 — `get` · `body` · `form`."""
+    got: httpx.Response
+    if shape == "get":
+        got = client.get("/api/rdf/sparql", params={"query": query}, headers=admin.headers)
+    elif shape == "body":
+        got = client.post(
+            "/api/rdf/sparql",
+            content=query.encode(),
+            headers={**admin.headers, "Content-Type": "application/sparql-query"},
+        )
+    else:
+        got = client.post("/api/rdf/sparql", data={"query": query}, headers=admin.headers)
+    return got
+
+
+def test_표준_SPARQL_창구는_2만_자를_넘는_질의를_파싱하기_전에_413_으로_거절한다(
+    client: TestClient, admin: Signed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/query` 에는 2만 자 상한이 있는데 바깥 창구에는 없었다 — 부품 번호 수만 개를
+    `VALUES` 에 담은 질의 하나가 파싱에만 수 초 ~ 수십 초를 썼다(2026-12-19 점검: 2만 줄에
+    9.8초). 세 모양(GET · 몸통 · 폼) 모두 같은 상한이고, 넘으면 검사(파싱)에 들어가지
+    않는다."""
+    asked = _fake_copy(monkeypatch, tmp_path)
+    checked: list[int] = []
+    real = rdf_routes._check
+
+    def check(text: str, names: export.Names) -> None:
+        checked.append(len(text))
+        real(text, names)
+
+    monkeypatch.setattr(rdf_routes, "_check", check)
+    fits, over = _ask_of(rdf_routes.MAX_QUERY), _ask_of(rdf_routes.MAX_QUERY + 1)
+    for shape in ("get", "body", "form"):
+        passed = _sparql(client, admin, shape, fits)
+        assert passed.status_code == 200, (shape, passed.text)
+        refused = _sparql(client, admin, shape, over)
+        assert refused.status_code == 413, (shape, refused.text)
+        error = refused.json()["error"]
+        assert error["code"] == code("RDF", 16)
+        assert error["details"] == {"max_chars": 20_000, "chars": 20_001}
+    assert checked == [20_000] * 3
+    assert asked == [fits] * 3
+
+
+def test_표준_SPARQL_창구는_몸통을_상한까지만_받는다(
+    client: TestClient, admin: Signed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """앱에는 몸통 크기 상한이 없다(이중화 nginx 는 512MB 까지 들인다) — 글자 상한을 넘는 것이
+    확실한 몸통은 다 받지 않고 413 이다. 밝힌 크기가 넘으면 받기 전에, 안 밝혔으면 받다가.
+    로그인은 그보다 먼저 본다."""
+    asked = _fake_copy(monkeypatch, tmp_path)
+    big = b"ASK {}" + b" " * rdf_routes._MAX_BODY
+    sparql = {"Content-Type": "application/sparql-query"}
+    anonymous = client.post("/api/rdf/sparql", content=big, headers=sparql)
+    assert anonymous.status_code == 401, anonymous.text
+    declared = client.post("/api/rdf/sparql", content=big, headers={**admin.headers, **sparql})
+    assert declared.status_code == 413, declared.text
+    assert declared.json()["error"]["details"] == {
+        "max_chars": 20_000,
+        "body_bytes": len(big),
+    }
+    # 크기를 안 밝힌 몸통(chunked) — 받으며 세다가 끊는다.
+    streamed = client.post(
+        "/api/rdf/sparql",
+        content=iter([big[:1_000], big[1_000:]]),
+        headers={**admin.headers, **sparql},
+    )
+    assert streamed.status_code == 413, streamed.text
+    assert streamed.json()["error"]["code"] == code("RDF", 16)
+    assert asked == []
+
+
+def test_표준_SPARQL_창구의_검사는_이벤트_루프_밖에서_돈다(
+    client: TestClient, admin: Signed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """검사(정규식 + rdflib 파싱)는 2만 자 안에서도 수 초가 걸릴 수 있다 — 이벤트 루프에서 돌면
+    그동안 그 웹 프로세스의 화면 · API 요청이 모두 멈춘다(2026-12-19 점검: `async def` 경로가
+    파싱을 루프에서 돌렸다)."""
+    _fake_copy(monkeypatch, tmp_path)
+    where: list[str] = []
+    real = rdf_routes._check
+
+    def check(text: str, names: export.Names) -> None:
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            where.append("thread")
+        else:
+            where.append("event loop")
+        real(text, names)
+
+    monkeypatch.setattr(rdf_routes, "_check", check)
+    for shape in ("get", "body", "form"):
+        got = _sparql(client, admin, shape, "ASK { ?s ?p ?o }")
+        assert got.status_code == 200, (shape, got.text)
+    assert where == ["thread"] * 3
+
+
+def test_표준_SPARQL_창구는_UTF8_이_아닌_몸통을_409_로_거절한다(
+    client: TestClient, admin: Signed, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """몸통의 잘못된 바이트(0xff …)는 디코드 오류가 그대로 500 이었다(2026-12-19 점검) — 보낸
+    쪽이 고칠 일이라 409 로, 몇 번째 바이트인지 말한다."""
+    _fake_copy(monkeypatch, tmp_path)
+    for kind, sent in (
+        ("application/sparql-query", b"ASK { ?s ?p \xff }"),
+        ("application/x-www-form-urlencoded", b"query=ASK { ?s ?p \xff }"),
+    ):
+        got = client.post(
+            "/api/rdf/sparql", content=sent, headers={**admin.headers, "Content-Type": kind}
+        )
+        assert got.status_code == 409, (kind, got.text)
+        error = got.json()["error"]
+        assert error["code"] == code("RDF", 13)
+        at = sent.index(b"\xff") + 1
+        assert f"{at}번째 바이트" in error["message"], error
 
 
 def test_부서로_좁힌_설치에서는_사본에_못_묻고_메모리로_간다(

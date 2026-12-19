@@ -20,7 +20,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import select, true
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
@@ -136,7 +136,16 @@ def hidden_objects(
     out: set[uuid.UUID] = set()
     for part in chunks(wanted):
         out.update(
-            db.scalars(select(ObjectInstance.id).where(ObjectInstance.id.in_(part), ~seen))
+            db.scalars(
+                select(ObjectInstance.id).where(
+                    ObjectInstance.id.in_(part),
+                    # `IS NOT TRUE` 이지 `NOT` 이 아니다 — 열람 제한(ADR 0112)의 조건은 전역
+                    # 객체(소유 부서 NULL)에서 NULL 로 셈해진다(`NULL IN (내 부서) OR 거짓`).
+                    # `NOT NULL` 도 NULL 이라 그 객체가 「못 보는 것」 으로 안 잡혀, 타입 · 값
+                    # 규칙에 가린 전역 객체의 이름이 이력 · 참조 이름으로 나갔다(2026-12-19).
+                    seen.is_not(true()),
+                )
+            )
         )
     return out
 
@@ -256,6 +265,8 @@ def wrong_type_refs(
             actual = slug_of.get(row.type_id, "")
             if ends.allows([target], actual):
                 continue
+            # 이 말의 모양은 objects/review._WRONG_TYPE_NAMED 가 읽어 결정 기록의 이름을
+            # 가린다 — 말을 바꾸면 정규식도 함께.
             out.append(
                 f"{definition.label} — 「{row.label}」({ends.labels.get(actual, actual)})는 "
                 f"대상이 아닙니다. {ends.describe([target])} 만 됩니다"

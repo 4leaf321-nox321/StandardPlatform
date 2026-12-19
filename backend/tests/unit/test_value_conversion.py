@@ -17,6 +17,9 @@ from app.modules.ontology.models import PropertyDef
 
 #: 값 → [ISO, 표기] 표 — 정제 키트(`pipeline/sp_table.py`)의 시험도 같은 표를 읽는다.
 DATE_CASES = Path(__file__).resolve().parents[3] / "pipeline" / "tests" / "date_cases.json"
+#: 값 → 숫자 표 — 정제 키트(`sp_table.number_unit`)의 시험도 같은 표를 읽는다. 키트가 쉼표를
+#: 자리와 상관없이 지워 소수 쉼표 「1,5 kg」 을 15 kg 으로 옮기던 것을 막는 표다.
+NUMBER_CASES = Path(__file__).resolve().parents[3] / "pipeline" / "tests" / "number_cases.json"
 
 
 def _def(data_type: str, **kw: Any) -> PropertyDef:
@@ -47,6 +50,20 @@ def test_숫자는_쉼표를_읽고_단위_nan_inf_밑줄은_거절한다() -> N
     # 긴 정수가 float 을 거치며 깎이지 않는다 — 화면 정밀도는 경고로만 센다.
     big = conversion.convert_stored(number, "123456789012345678901")
     assert big.value == 123456789012345678901 and "precision" in big.lossy
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"), json.loads(NUMBER_CASES.read_text(encoding="utf-8"))["cases"]
+)
+def test_숫자_판정은_정제_키트와_한_표로_맞춘다(
+    text: str, expected: int | float | None
+) -> None:
+    if expected is None:
+        with pytest.raises(Unconvertible):
+            conversion.parse_number(text)
+        return
+    got = conversion.parse_number(text)
+    assert got == expected and type(got) is type(expected), (text, got)
 
 
 def test_숫자의_범위와_자릿수는_정의가_본다() -> None:

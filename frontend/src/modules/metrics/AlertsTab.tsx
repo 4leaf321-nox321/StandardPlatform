@@ -57,6 +57,7 @@ function AlertRow({
         <Badge variant="outline">{alert.recipe_label}</Badge>
         {!alert.is_active && <Badge variant="secondary">비활성</Badge>}
         {alert.last_status === 'failed' && <Badge variant="destructive">확인 실패</Badge>}
+        {alert.last_status === 'hidden' && <Badge variant="secondary">확인 건너뜀</Badge>}
         <span className="text-muted-foreground text-xs">
           마지막 확인 {when(alert.last_checked_at)} · 발생 {alert.events}건
         </span>
@@ -124,6 +125,12 @@ function AlertRow({
       />
       {alert.last_status === 'failed' && alert.last_error && (
         <p className="text-destructive text-xs">{alert.last_error}</p>
+      )}
+      {alert.last_status === 'hidden' && (
+        <p className="text-muted-foreground text-xs">
+          이 지표를 볼 수 없던 동안(열람 제한) 확인하지 않았습니다 — 다음 계산부터 다시
+          확인합니다.
+        </p>
       )}
       <ErrorNotice error={error} />
       {checked && (

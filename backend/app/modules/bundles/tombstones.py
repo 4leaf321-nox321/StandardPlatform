@@ -197,6 +197,15 @@ def _object_row(
                 return bulk.RowPlan(
                     row=index, action="error", label=grave.key, message=caught.message
                 )
+            # 되돌리지 않는 병합도 되돌릴 기록에 **표시 줄로** 남긴다 — 되돌리기 계획이 그
+            # 병합을 까닭과 함께 「그대로」 로 보여 주게(`journal.merged`, 2026-12-19 점검).
+            journal.merged(
+                db,
+                row.id,
+                into=winner.id,
+                into_label=f"{object_type.slug}:{winner.label}",
+                label=f"{object_type.slug}:{row.label}",
+            )
         return bulk.RowPlan(
             row=index,
             action="merge",

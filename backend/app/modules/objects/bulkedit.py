@@ -40,6 +40,7 @@ from app.modules.objects import humanedits, keylock
 from app.modules.objects.models import OBJECT_STATUSES, ObjectInstance
 from app.modules.objects.services import (
     audit_state,
+    patched_properties,
     properties_of,
     require_key_free,
     require_refs_exist,
@@ -47,7 +48,6 @@ from app.modules.objects.services import (
     stored_text,
 )
 from app.modules.ontology.models import ObjectType, PropertyDef
-from app.modules.ontology.services import validate_properties
 from app.shared import audit, viewlimits
 from app.shared.errors import AppError, Conflict, NotFound, code
 from app.shared.permissions import require_owner_edit, resolve_owner_workspace
@@ -242,21 +242,9 @@ def _field_label(object_type: ObjectType, defs: list[PropertyDef], field_name: s
     return str(found.label)
 
 
-def _one(
-    db: Session,
-    user: User,
-    object_type: ObjectType,
-    defs: list[PropertyDef],
-    row: ObjectInstance,
-    field_name: str,
-    value: Any,
-    *,
-    flows: list[flow_judge.Flow] | None = None,
-    action_names: Mapping[str, str] | None = None,
-) -> RowPlan:
-    """한 줄의 계획. `flows` 를 주면 상태 흐름에 대어 본다(ADR 0121) — 막기면 그 줄은 오류,
-    경고만이면 바뀌되 줄에 적는다. 되돌리기(`undo_plan`)는 주지 않는다 — 예전 값으로
-    돌아가는 일은 막지 않는다."""
+def _refusal(db: Session, user: User, row: ObjectInstance) -> RowPlan | None:
+    """고칠 수 없는 줄이면 그 오류 줄 — **값을 싣지 않는다**(계획이 고칠 수 없는 사람에게
+    그 칸의 지금 값 · 그때 값을 열지 않게). 고칠 수 있으면 None."""
     try:
         require_owner_edit(
             db, user, row.owner_workspace_id, what="객체", code_value=code("OBJECTS", 16)
@@ -268,6 +256,28 @@ def _one(
             action="error",
             message="이 부서의 것은 고칠 수 없습니다.",
         )
+    return None
+
+
+def _one(
+    db: Session,
+    user: User,
+    object_type: ObjectType,
+    defs: list[PropertyDef],
+    row: ObjectInstance,
+    field_name: str,
+    value: Any,
+    *,
+    flows: list[flow_judge.Flow] | None = None,
+    action_names: Mapping[str, str] | None = None,
+    checked: bool = False,
+) -> RowPlan:
+    """한 줄의 계획. `flows` 를 주면 상태 흐름에 대어 본다(ADR 0121) — 막기면 그 줄은 오류,
+    경고만이면 바뀌되 줄에 적는다. 되돌리기(`undo_plan`)는 주지 않는다 — 예전 값으로
+    돌아가는 일은 막지 않는다. `checked` 면 고칠 권한을 부르는 쪽이 이미 봤다(`_refusal`)."""
+    refused = None if checked else _refusal(db, user, row)
+    if refused is not None:
+        return refused
 
     if field_name == "status":
         text = str(value or "")
@@ -285,9 +295,10 @@ def _one(
         return _workspace(db, user, object_type, defs, row, value)
 
     key = field_name.split(".", 1)[-1]
-    merged = {**(row.properties or {}), key: value}
     try:
-        cleaned = validate_properties(defs, merged)
+        # 지금 정의에 없는 저장값(지운 속성의 값)은 검사에서 빼고 그대로 남긴다 — 저장값 전체를
+        # 검사하던 때는 그런 객체가 줄마다 「정의되지 않은 속성」 오류였다.
+        cleaned = patched_properties(defs, row.properties, {key: value})
         require_refs_exist(db, defs, cleaned, row.properties or {}, user=user)
         require_unique_properties(
             db,
@@ -429,7 +440,7 @@ def apply_to(
             )
         else:
             key = field_name.split(".", 1)[-1]
-            row.properties = validate_properties(defs, {**(row.properties or {}), key: value})
+            row.properties = patched_properties(defs, row.properties, {key: value})
 
 
 def writes_unique(object_type: ObjectType, defs: list[PropertyDef], field_name: str) -> bool:
@@ -608,6 +619,12 @@ def undo_plan(
         )
     meta = entries[0].changes.get(BATCH_KEY) or {}
     field_name = str(meta.get("field") or "")
+    if field_name not in FIXED_FIELDS:
+        # 못 보는 칸(열람 제한, ADR 0112)은 되돌리지 못한다 — 일괄 수정 계획과 같다.
+        # 되돌리기도 그 칸을 다시 쓰고, 계획의 줄이 지금 값 · 그때 값을 연다. 안 막던 때는
+        # 그 칸을 못 보는 부서 관리자가 객체 이력의 묶음 번호로 가린 단가를 보고 그때
+        # 값으로 덮어썼다(2026-12-19 점검).
+        viewlimits.require_writable(user, object_type.id, [field_name.split(".", 1)[-1]])
     defs = properties_of(db, object_type.id)
     try:
         label = _field_label(object_type, defs, field_name)
@@ -638,6 +655,13 @@ def undo_plan(
                     message="찾을 수 없습니다 — 지워졌거나 볼 수 없는 부서의 것입니다.",
                 )
             )
+            continue
+        refused = _refusal(db, user, row)
+        if refused is not None:
+            # **고칠 수 없는 줄에는 값을 싣지 않는다** — 일괄 수정 계획과 같다. 「그대로」 ·
+            # 「그 뒤에 다시 바뀜」 줄이 권한을 보기 전에 지금 값 · 그때 값을 실어, 객체를
+            # 볼 수만 있는 사람도 계획을 직접 부르면 받았다(2026-12-19 점검).
+            undo.plan.rows.append(refused)
             continue
         one = entry.changes.get(BATCH_KEY) or {}
         was, put, now = one.get("before"), one.get("after"), raw_value(row, field_name)
@@ -677,7 +701,9 @@ def undo_plan(
         # **저장과 같은 검증을 거친다** — 그 사이 규칙이 생겼거나 가리키던 것이
         # 지워졌으면 그 행만 막고 이유를 말한다.
         undo.inputs[row.id] = value
-        undo.plan.rows.append(_one(db, user, object_type, defs, row, field_name, value))
+        undo.plan.rows.append(
+            _one(db, user, object_type, defs, row, field_name, value, checked=True)
+        )
     return undo
 
 

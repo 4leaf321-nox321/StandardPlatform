@@ -576,6 +576,11 @@ def _last_refusal(db: Session) -> GatewayRefusalOut | None:
             return None
         return GatewayRefusalOut(at=seen.at, status=seen.status, reason=seen.reason)
     at, status_code = row
+    if seen is not None and seen.at > at:
+        # 접근 로그는 몇 초씩 모아 넣는다(`access_log.writer`, 2026-12-19 점검 B4) — 이
+        # 프로세스가 방금 한 거절이 아직 안 들어갔다. 그 앞의 거절을 사유 없이 「마지막」 으로
+        # 보이지 않는다. (같은 거절이면 접근 로그의 시각이 더 늦다 — 응답을 보낸 뒤에 찍는다.)
+        return GatewayRefusalOut(at=seen.at, status=seen.status, reason=seen.reason)
     # 접근 로그는 응답을 보낸 뒤에 적힌다 — 몇 초 안의 같은 숫자면 같은 거절이다.
     mine = (
         seen is not None

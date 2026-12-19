@@ -61,8 +61,9 @@ ACCOUNT_TOKEN_REVOKED = "account.token_revoked"
 「소유자 · 토큰 이름」, changes 에 소유자 · 앞자리 · 범위, 사유는 reason. 연동이 갑자기
 401 을 받기 시작한 날 「누가 왜 끊었나」 를 답하는 줄이다."""
 LOGIN_THROTTLED = "auth.login_throttled"
-"""같은 계정의 실패가 문턱을 넘어 응답을 늦추기 시작했다. 실패마다 남기면 넘치므로
-문턱을 넘는 순간 한 번만."""
+"""같은 계정의 실패가 문턱을 넘어 그 아이디의 로그인을 잠시 받지 않기 시작했다(로그인 시도
+제한, 429). 실패마다 남기면 넘치므로 문턱을 넘는 순간 한 번만 — 계정이 없는 아이디는 같은 때에
+같이 막지만 가리킬 계정이 없어 남기지 않는다."""
 PORTAL_LOGIN = "auth.portal_login"
 """HWAX 포털이 보증한 신원으로 로그인했다(ADR 0028) — 통로(`actor_client`)는 `hwax-portal`,
 changes 에 포털의 `sub` · 무엇으로 찾았나(`matched_by`: email | sub) · `jti`. 비밀번호 로그인은
@@ -84,6 +85,21 @@ WORKSPACE_MOVED = "workspace.moved"
 WORKSPACE_REASSIGNED = "workspace.reassigned"
 """자료를 다른 부서로 통째 옮겼다. 부서 통폐합의 앞 단계 — 옮기고 나서 보관하거나
 지운다. 무엇이 몇 건 옮겨졌는지가 changes 에 남는다."""
+WORKSPACE_CREATED = "workspace.created"
+"""부서를 만들었다 — 화면(시스템 관리자)과 붙여 넣어 추가가 같은 이름이다(붙여 넣기는 사유
+「붙여 넣어 추가」). 화면으로 만들면 만든 사람이 첫 관리자로 들어간다(changes 의 `manager`)."""
+WORKSPACE_UPDATED = "workspace.updated"
+"""부서의 이름 · 설명 · 보관(`is_active`)을 바꿨다 — 바뀐 것만 changes 에. 화면과 붙여 넣어
+추가가 같은 이름이다."""
+WORKSPACE_MEMBER_ADDED = "workspace.member_added"
+"""부서 화면에서 구성원을 추가했다 — 대상은 그 사람(`users`), 부서는 `workspace_id`, changes 에
+부서 · 역할. **권한이 실린 일이다** — 부서 관리자 역할은 그 부서 객체를 고치는 권한이고, 열람
+제한(ADR 0112)에서는 정한 부서의 구성원이 곧 가려진 타입 · 칸을 볼 사람이다. 안 남기면 「왜
+X 가 볼 수 · 고칠 수 있었나」 를 답할 수 없다(X 의 수정은 X 의 이름으로만 남는다)."""
+WORKSPACE_MEMBER_ROLE_CHANGED = "workspace.member_role_changed"
+"""부서 화면에서 구성원의 역할(member · manager)을 바꿨다 — changes 에 역할 전 · 후."""
+WORKSPACE_MEMBER_REMOVED = "workspace.member_removed"
+"""부서 화면에서 구성원을 제외했다 — changes 에 그때의 역할."""
 
 
 def diff(before: dict[str, Any], after: dict[str, Any]) -> dict[str, Any]:

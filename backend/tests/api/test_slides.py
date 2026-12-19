@@ -1090,6 +1090,54 @@ def test_볼_수_없는_주제의_장표는_검색도_가린_제목으로만_맞
     assert titles("볼 수 없는 주제", admin.headers) == {}
 
 
+def test_규칙에_가린_전역_주제의_장표도_검색이_주제의_이름으로_걸리지_않는다(
+    client: TestClient, admin: Signed, member: Signed, db: Session, world: dict[str, Any]
+) -> None:
+    """열람 제한(ADR 0112)의 타입 규칙에 가린 **전역** 주제(소유 부서 없음) — 소유 부서 예외가
+    `NULL IN (내 부서)` 로 NULL 이라 `_subject_hidden` 의 뒤집은 조건도 NULL 이 되어 그 장표를
+    「못 보는 주제」 로 안 잡았다. 목록은 제목을 가리는데 검색은 저장된 제목(「<주제 이름> <틀
+    이름>」)으로 맞춰 주제의 이름이 드러났다 — 열람 제한의 coalesce 로 고쳤고(2026-12-19 점검)
+    이 자리의 전용 시험이 없었다(재점검). 부서에 속한 사람 · 기본 설치(`VIEW_SCOPE=all`)."""
+    from sqlalchemy import delete
+
+    from app.modules.ontology.models import ViewRestriction
+    from tests.api.test_view_restrictions import _made
+    from tests.api.test_view_scope import _elsewhere
+
+    template = _made_template(client, admin, world)
+    label = _uniq("갤럭시")
+    subject = _make_object(client, admin, world["model"], label=label, workspace_slug=None)
+    slide = _slide(client, admin, template, subject["id"])
+    _made(
+        client,
+        admin,
+        type_slug=world["model"],
+        kind="type",
+        workspaces=[_elsewhere(client, admin)],
+    )
+    try:
+
+        def titles(q: str, who: Signed) -> dict[str, str]:
+            got = client.get(
+                "/api/slides",
+                params={"q": q, "template_id": template["id"]},
+                headers=who.headers,
+            )
+            assert got.status_code == 200, got.text
+            return {one["id"]: one["title"] for one in got.json()["items"]}
+
+        hidden = f"(볼 수 없는 주제) {template['name']}"
+        assert titles("", member) == {slide["id"]: hidden}
+        assert titles(label, member) == {}, "가린 주제의 이름으로는 안 걸린다"
+        assert titles("볼 수 없는 주제", member) == {slide["id"]: hidden}
+        # 시스템 관리자는 규칙과 상관없이 그대로 본다.
+        assert titles(label, admin) == {slide["id"]: f"{label} {template['name']}"}
+    finally:
+        # 규칙은 설치 전체에 걸린다 — 같은 시험 DB 의 다른 시험에 새지 않게.
+        db.execute(delete(ViewRestriction))
+        db.commit()
+
+
 @pytest.mark.usefixtures("department_scope")
 def test_두_번_합쳐진_주제도_검색이_옛_제목으로_걸리지_않는다(
     client: TestClient, admin: Signed, db: Session, world: dict[str, Any]
@@ -1349,6 +1397,32 @@ def test_지표_그림_영역은_주제로_걸러_물음만_싣고_pptx_에는_�
     assert tables[0].cell(0, 0).text == "월 접수 추이 (지표 그림 · 월 접수)"
 
 
+def test_지표_그림이_뜻밖의_오류로_못_세어도_그_영역만_까닭을_말하고_pptx_는_끝난다(
+    client: TestClient, admin: Signed, member: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-19 점검 F1 — `chart_series` 가 AppError 만 잡아, 9999-12-31 하나로 추이가 터지면
+    장표의 pptx 내보내기 전체가 500 이었다."""
+    import io
+
+    from pptx import Presentation
+
+    from app.modules.metrics import query
+
+    w = _metric_world(client, admin)
+    slide = _slide(client, member, _made_metric_template(client, admin, w), w["s1"])
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("year 10000 is out of range")
+
+    monkeypatch.setattr(query, "series", broken)
+    got = client.get(f"/api/slides/{slide['id']}/pptx", headers=member.headers)
+    assert got.status_code == 200, got.text
+    [page] = Presentation(io.BytesIO(got.content)).slides
+    assert not any(shape.has_chart for shape in page.shapes)
+    words = " ".join(shape.text_frame.text for shape in page.shapes if shape.has_text_frame)
+    assert "그리지 못했습니다 — 값을 세다 서버 오류가 났습니다" in words
+
+
 def test_지표를_못_보면_그_영역만_까닭을_말하고_pptx_도_끝난다(
     client: TestClient, admin: Signed, member: Signed
 ) -> None:
@@ -1372,3 +1446,127 @@ def test_지표를_못_보면_그_영역만_까닭을_말하고_pptx_도_끝난�
     assert not any(shape.has_chart for shape in page.shapes)
     words = " ".join(shape.text_frame.text for shape in page.shapes if shape.has_text_frame)
     assert "그리지 못했습니다" in words
+
+
+def _copied_name_slide(client: TestClient, admin: Signed, member: Signed) -> dict[str, Any]:
+    """주제(SKU) 이름에 U+FFFE, 나눔(공장) 값에 PowerPoint 에서 복사한 줄바꿈(세로 탭
+    `\\x0b`) · U+FFFE 가 섞인 지표 그림 장표 — 입력은 NUL 만 거절하므로 둘 다 그대로
+    저장된다."""
+    from tests.api.test_metrics import _define, _world
+
+    w = _world(client, admin)
+    subject = _make_object(
+        client, admin, w["sku"], label="S\ufffe9", properties={"base": w["s_base"]}
+    )["id"]
+    for index, factory in enumerate(("F\x0b3", "F\ufffe4"), 1):
+        _make_object(
+            client,
+            admin,
+            w["case"],
+            label=f"복사 {index}",
+            properties={
+                "model": subject,
+                "received": "2026-03-10",
+                "symptom": "소음",
+                "factory": factory,
+            },
+        )
+    w["metric"] = _define(
+        client,
+        admin,
+        source=w["case"],
+        spec={
+            "measure": "count",
+            "time": {"address": "properties.received", "grain": "month"},
+            "dimensions": [
+                {"name": "model", "address": "properties.model"},
+                {"name": "factory", "address": "properties.factory"},
+            ],
+        },
+        label="월 접수",
+    )
+    made = client.post(
+        "/api/slides/templates",
+        json=_metric_template(w, metric_split="factory"),
+        headers=admin.headers,
+    )
+    assert made.status_code == 201, made.text
+    return _slide(client, member, dict(made.json()), subject)
+
+
+def test_지표_그림의_선_이름에_XML_에_없는_글자가_섞여도_pptx_가_끝난다(
+    client: TestClient, admin: Signed, member: Signed
+) -> None:
+    """python-pptx 는 차트 XML 을 글로 만든 뒤 다시 읽어, 선 이름의 `\\x0b` 하나로
+    XMLSyntaxError 를 냈고 장표의 pptx 전체가 500 이었다(2026-12-19 점검). 글 상자 · 표 칸은
+    C0 제어 문자를 「_x000B_」 로 바꿔 적지만 U+FFFE 에서는 ValueError 였다. 이제 그 글자를
+    공백으로 적는다."""
+    import io
+
+    from pptx import Presentation
+
+    slide = _copied_name_slide(client, admin, member)
+    got = client.get(f"/api/slides/{slide['id']}/pptx", headers=member.headers)
+    assert got.status_code == 200, got.text
+    [page] = Presentation(io.BytesIO(got.content)).slides
+    [graphic] = [shape for shape in page.shapes if shape.has_chart]
+    assert sorted(one.name for one in graphic.chart.plots[0].series) == ["F 3", "F 4"]
+    words = " ".join(shape.text_frame.text for shape in page.shapes if shape.has_text_frame)
+    assert "주제: S 9 ·" in words
+    # 화면 · API 의 값은 그대로다 — 바꾸는 것은 pptx 에 적는 글자뿐이다.
+    assert slide["subject"]["label"] == "S\ufffe9"
+
+
+def test_차트를_만들다_실패하면_그_영역에_까닭을_적고_pptx_는_끝난다(
+    client: TestClient, admin: Signed, member: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """글자를 고르는 것이 빠뜨린 실패도 장표 전체를 막지 않는다 — 다른 실패처럼 그 자리에
+    「그리지 못했습니다 — …」(ADR 0119 「못 세면 그 자리에 까닭을 적는다」)."""
+    import io
+    import re
+
+    from pptx import Presentation
+
+    from app.modules.slides import pptx as slide_pptx
+
+    slide = _copied_name_slide(client, admin, member)
+    # 고르기를 꺼서 python-pptx 가 차트에서 XMLSyntaxError 를 내게 한다.
+    monkeypatch.setattr(slide_pptx, "_NOT_XML", re.compile(r"(?!)"))
+    got = client.get(f"/api/slides/{slide['id']}/pptx", headers=member.headers)
+    assert got.status_code == 200, got.text
+    [page] = Presentation(io.BytesIO(got.content)).slides
+    assert not any(shape.has_chart for shape in page.shapes)
+    words = " ".join(shape.text_frame.text for shape in page.shapes if shape.has_text_frame)
+    assert "그리지 못했습니다 — 차트를 만들지 못했습니다" in words
+    # 같은 장의 다른 영역(의견)과 머리글은 그대로 적힌다.
+    tables = [shape.table for shape in page.shapes if shape.has_table]
+    assert [table.cell(0, 0).text for table in tables][:2] == [
+        "월 접수 추이 (지표 그림 · 월 접수)",
+        "의견 (작성한 글)",
+    ]
+
+
+def test_장표_제목의_제어_문자는_pptx_파일_이름에_싣지_않는다(
+    client: TestClient, admin: Signed, member: Signed, world: dict[str, Any]
+) -> None:
+    """제목(기본값은 「<주제 이름> <틀 이름>」)의 세로 탭 `\\x0b` 이 `Content-Disposition`
+    에 그대로 실렸다 — 운영의 uvicorn(h11)은 제어 문자가 든 헤더 값을 거절해 받기가 500
+    이었다(2026-12-19 점검). 파일 이름에서는 `_` 로 바꾼다."""
+    import re
+    from urllib.parse import unquote
+
+    made = client.post(
+        "/api/slides",
+        json={
+            "template_id": _made_template(client, admin, world)["id"],
+            "subject_id": world["models"]["A"]["id"],
+            "title": "주간\x0b보고\x01",
+        },
+        headers=member.headers,
+    )
+    assert made.status_code == 201, made.text
+    got = client.get(f"/api/slides/{made.json()['id']}/pptx", headers=member.headers)
+    assert got.status_code == 200, got.text
+    header = got.headers["content-disposition"]
+    assert not re.search(r"[\x00-\x1f\x7f]", header), header
+    assert unquote(header.split("filename*=UTF-8''", 1)[1]).startswith("주간_보고_")

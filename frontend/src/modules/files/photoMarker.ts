@@ -61,10 +61,19 @@ export function photoSource(src: string): { id: string; width: number | null } |
   return { id: found[1].toLowerCase(), width: found[2] ? clampWidth(Number(found[2])) : null }
 }
 
-/** 본문의 사진 표시가 가리키는 첨부 id — 글 사이의 것까지, 나온 차례대로(겹치면 한 번). */
+/**
+ * 본문의 사진 표시가 가리키는 첨부 id — 글 사이의 것까지, 나온 차례대로(겹치면 한 번).
+ *
+ * **캡션 칸에서 `[` 도 뺀다**(백엔드 `photomarks.ANYWHERE` 와 같은 꼴) — 그래야 한 자리의 훑기가
+ * 다음 `![` 앞에서 끊겨 글 길이에 비례해 끝난다. 빼지 않았을 때는 `![` 만 잔뜩 든 본문에서 자리마다
+ * 줄 끝까지 다시 훑어 글자 수의 제곱만큼 걸렸다 — 4만 번(8만 자)에 1.8초이고, 편집 중에는 그릴
+ * 때마다 돌아 문서 화면이 얼었다(2026-12-19).
+ */
 export function photoIdsIn(text: string): string[] {
   const out: string[] = []
-  for (const found of text.matchAll(/!\[[^\]\n]*\]\(photo:([0-9a-fA-F-]{36})(?:\?w=\d{1,3})?\)/g)) {
+  for (const found of text.matchAll(
+    /!\[[^[\]\n]*\]\(photo:([0-9a-fA-F-]{36})(?:\?w=\d{1,3})?\)/g,
+  )) {
     const id = found[1].toLowerCase()
     if (!out.includes(id)) out.push(id)
   }

@@ -27,6 +27,9 @@ from tests.api.conftest import Signed, bundle_import, finish_job, import_file, p
 from tests.api.test_document_push import BODY, SERVER, _draft, _png, sp_docpush, sp_pipeline
 from tests.api.test_document_push import _world as _document_world
 from tests.api.test_mcp_tools import server as mcp_server
+from tests.api.test_metric_saved_analyses import _path as _saved_path
+from tests.api.test_metric_saved_analyses import _save
+from tests.api.test_metric_saved_follow import _planted
 
 ALL = ["read", "objects:write", "ontology:write"]
 DENIED = "AUTH-0109"
@@ -294,6 +297,21 @@ def test_등록한_모양은_모두_진짜_경로다() -> None:
         assert _route_for(rule) is not None, f"{rule.method} /{'/'.join(rule.pattern)}"
 
 
+#: `config_delete` 가 지우는 종류마다 그 서버의 자리. 종류를 더하면 여기도 — 아래 시험이 MCP 의
+#: 종류 목록과 견준다. 종류마다 적지 않던 때는 저장한 분석(ADR 0118)이 목록(ADR 0105)보다 늦게
+#: 생기면서 빠진 것을 못 잡았다 — 같은 토큰의 REST 로 부서가 함께 쓰던 분석과 거기 남긴 결과가
+#: 204 로 사라졌다(2026-12-19 점검).
+CONFIG_DELETE_ROUTES: dict[str, tuple[str, str]] = {
+    "metric": ("DELETE", "/api/metrics/*"),
+    "metric_alert": ("DELETE", "/api/metrics/*/alerts/*"),
+    "metric_saved_analysis": ("DELETE", "/api/metrics/*/saved-analyses/*"),
+    "datasource": ("DELETE", "/api/datasources/*"),
+    "view": ("DELETE", "/api/objects/*/views/*"),
+    "slide": ("DELETE", "/api/slides/*"),
+    "slide_template": ("DELETE", "/api/slides/templates/*"),
+    "data_rule": ("DELETE", "/api/data-rules/*"),
+}
+
 #: MCP 의 위험 도구 → 그 도구가 부르는 서버의 자리(또는 일부러 안 막는 까닭). 위험 도구를
 #: 더하면 여기도 — 안 더하면 MCP 는 막는데 같은 토큰의 REST 는 열린 채로 남는다.
 MCP_TOOL_ROUTES: dict[str, list[tuple[str, str]] | str] = {
@@ -321,7 +339,10 @@ MCP_TOOL_ROUTES: dict[str, list[tuple[str, str]] | str] = {
         ("POST", "/api/ontology/*/*/properties/*/retype"),
         ("POST", "/api/ontology/*/*/properties/*/retype/job"),
     ],
-    "ontology_rename_option": [("POST", "/api/ontology/*/*/properties/*/rename-option")],
+    "ontology_rename_option": [
+        ("POST", "/api/ontology/*/*/properties/*/rename-option"),
+        ("POST", "/api/ontology/*/*/properties/*/rename-option/job"),
+    ],
     "ontology_rename": [
         ("POST", "/api/ontology/types/*/rename"),
         ("POST", "/api/ontology/types/*/properties/*/rename-key"),
@@ -339,14 +360,7 @@ MCP_TOOL_ROUTES: dict[str, list[tuple[str, str]] | str] = {
     "filestore_gc": "작업 종류가 admin_only — 넣는 길이 몇이든 워커가 관리자인지 본다",
     "review_decide": [("POST", "/api/review/apply")],
     "review_undo": [("POST", "/api/review/batches/*/undo")],
-    "config_delete": [
-        ("DELETE", "/api/metrics/*"),
-        ("DELETE", "/api/metrics/*/alerts/*"),
-        ("DELETE", "/api/datasources/*"),
-        ("DELETE", "/api/objects/*/views/*"),
-        ("DELETE", "/api/slides/*"),
-        ("DELETE", "/api/slides/templates/*"),
-    ],
+    "config_delete": list(CONFIG_DELETE_ROUTES.values()),
     "jobs_purge": [("POST", "/api/jobs/maintenance/purge")],
     "extension_call": "확장은 제 범위로 연다 — MCP 의 extension_call 은 그대로 막는다",
 }
@@ -363,3 +377,47 @@ def test_MCP_의_위험_도구마다_서버의_자리가_있다() -> None:
                 tool,
                 pattern,
             )
+
+
+def test_config_delete_의_종류마다_서버의_자리가_있다() -> None:
+    """종류 하나가 빠지면 그 종류만 MCP 를 거칠 때 막히고 REST 로는 열린다."""
+    assert set(CONFIG_DELETE_ROUTES) == set(mcp_server._CONFIG_KINDS)
+
+
+def test_저장한_분석과_남긴_결과는_토큰이면_시스템_관리자만_지운다(
+    client: TestClient, admin: Signed, manager: Signed
+) -> None:
+    """부서 관리자의 정의 쓰기 토큰이 REST 를 바로 부르면 부서가 함께 쓰던 저장한 분석과 거기
+    남긴 결과(그때 센 답이라 다시 셀 수 없다)가 204 로 사라졌다 — 막힘은 MCP 의
+    `config_delete` 를 거칠 때만 걸렸다(2026-12-19 점검). 남기기는 그대로 정의 쓰기 범위의
+    토큰에 열려 있다(ADR 0118)."""
+    _, monthly = _planted(client, admin)
+    slug = monthly["slug"]
+    shared = _save(
+        client,
+        manager,
+        slug,
+        "control",
+        {"window": "6"},
+        name="팀 관리도",
+        workspace_slug=manager.workspace,
+    )
+    assert shared.status_code == 201, shared.text
+    analysis = f"{_saved_path(slug)}/{shared.json()['id']}"
+    hand = _token(client, manager, ["read", "ontology:write"])
+
+    kept = client.post(f"{analysis}/results", json={"note": "남김"}, headers=hand.headers)
+    assert kept.status_code == 201, kept.text
+    result = f"{analysis}/results/{kept.json()['id']}"
+
+    for path in (result, analysis):
+        refused = client.delete(path, headers=hand.headers)
+        assert refused.status_code == 403 and _code(refused).endswith(DENIED), refused.text
+    # 아무것도 안 사라졌다.
+    assert client.get(result, headers=manager.headers).status_code == 200
+
+    # 같은 사람의 화면과 시스템 관리자의 토큰은 그대로 지운다.
+    assert client.delete(result, headers=manager.headers).status_code == 204
+    by_admin = client.delete(analysis, headers=_token(client, admin).headers)
+    assert by_admin.status_code == 204, by_admin.text
+    assert client.get(analysis, headers=manager.headers).status_code == 404

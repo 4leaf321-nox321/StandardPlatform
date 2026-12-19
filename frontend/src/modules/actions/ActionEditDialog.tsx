@@ -756,7 +756,7 @@ export function ActionEditDialog({
                       />
                       {rule.name}
                       {!rule.is_active && (
-                        <span className="text-muted-foreground text-xs">(비활성화)</span>
+                        <span className="text-muted-foreground text-xs">(비활성)</span>
                       )}
                     </label>
                   ))}

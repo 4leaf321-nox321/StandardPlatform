@@ -31,6 +31,13 @@ interface Props {
   children: ReactNode
   /** 경계가 다시 살아나야 하는 단위. 라우트가 바뀌면 이 값을 바꿔 준다. */
   resetKey?: string
+  /**
+   * 화면 한 조각만 감쌀 때 그 자리에 그릴 것 — 주면 화면 전체의 오류 안내 대신 이것을 그린다.
+   * 문서 속 그림처럼 **한 조각의 실패가 화면 본문을 넘어뜨리지 않게** 조각마다 두른다 — 경계가
+   * 화면 틀에 하나뿐이던 때는 그림 하나가 터지면 객체 상세의 관계 · 이력 · 문서 편집 단추까지
+   * 통째로 가려졌다(2026-12-19 점검 C5).
+   */
+  fallback?: (error: Error) => ReactNode
 }
 
 interface State {
@@ -67,6 +74,8 @@ export class ErrorBoundary extends Component<Props, State> {
   render(): ReactNode {
     const { error } = this.state
     if (!error) return this.props.children
+    // 조각의 경계는 제 자리에 제 말만 — 화면 전체의 안내를 그 조각 자리에 그리지 않는다.
+    if (this.props.fallback) return this.props.fallback(error)
     if (isReloading()) {
       return (
         <p className="text-muted-foreground py-16 text-center text-sm">

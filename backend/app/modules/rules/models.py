@@ -40,8 +40,9 @@ BASIS_MAX = 500
 SEVERITIES = ("warning", "info")
 #: 통로 — 누가 · 무엇으로 저장했나. `mcp` 는 대화에서 사람이 확인한 뒤 AI 가 저장한 것.
 VIAS = ("screen", "mcp", "api")
-#: 확인 한 번의 끝 — 끝까지 셈 · 시간 넘음 · 조건을 못 세움(없는 칸 등) · 그 밖의 오류.
-STATES = ("ok", "time", "broken", "error")
+#: 확인 한 번의 끝 — 끝까지 셈 · 시간 넘음 · 조건을 못 세움(없는 칸 등) · 그 밖의 오류 · 밤
+#: 확인의 시간 안에 차례가 오지 않음(「이번 밤 못 돎」 — 세지 않았다, 위반은 지난 확인의 것).
+STATES = ("ok", "time", "broken", "error", "skipped")
 
 
 class DataRule(Base):
@@ -77,8 +78,9 @@ class DataRule(Base):
     """저장된 뷰의 조건과 같은 모양 — `[{field, op, value, exclude, edge}]`."""
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
     rebaseline: Mapped[bool] = mapped_column(Boolean, default=True, server_default="true")
-    """다음 확인이 기준선인가 — 처음 · 사람이 조건을 수정한 뒤. 기준선은 알리지 않는다. 이름
-    바꾸기 · 옮기기가 주소를 고친 것은 뜻이 같아 세우지 않는다."""
+    """다음 확인이 기준선인가 — 처음 · 사람이 조건을 수정한 뒤 · 다시 활성화한 뒤 · 부서
+    통폐합이 이 규칙이나 그 부서의 객체를 옮긴 뒤(부서 규칙이 세는 객체가 바뀐다). 기준선은
+    알리지 않는다. 이름 바꾸기 · 옮기기가 주소를 고친 것은 뜻이 같아 세우지 않는다."""
     via: Mapped[str] = mapped_column(String(16), default="screen", server_default="screen")
     created_by_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True), ForeignKey("users.id", ondelete="SET NULL"), nullable=True
@@ -109,9 +111,14 @@ class DataRuleRun(Base):
     state: Mapped[str] = mapped_column(String(16))
     total: Mapped[int | None] = mapped_column(Integer, nullable=True)
     new: Mapped[int | None] = mapped_column(Integer, nullable=True)
-    """새로 선 위반 — 기준선이거나 `HITS_MAX` 를 넘으면 셀 수 없어 None."""
+    """새로 선 위반 — 기준선이거나 `HITS_MAX` 를 넘으면(지난 확인이 넘었어도) 셀 수 없어
+    None."""
     gone: Mapped[int | None] = mapped_column(Integer, nullable=True)
     baseline: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    """규칙 쪽 기준선이었나 — 처음 · 조건 수정 · 다시 활성화 · 부서 통폐합 뒤. `HITS_MAX` 를
+    넘었다가 내려온 확인도 「새로」 를 세지 않는 기준선이지만 이 표시는 세우지 않고 new · gone
+    을 비워 말(`message`)로만 밝힌다 — 밤의 전체 수에 따라 서는 것이라, 전부를 보지 않는
+    사람에게 보이면 그 사람이 못 보는 위반까지 든 수가 상한을 넘었는지 알려 준다."""
     seconds: Mapped[float | None] = mapped_column(Float, nullable=True)
     message: Mapped[str] = mapped_column(Text, default="", server_default="")
     started_at: Mapped[datetime] = mapped_column(

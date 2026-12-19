@@ -14,6 +14,7 @@
 
 from __future__ import annotations
 
+import logging
 import uuid
 from collections.abc import Iterable
 from dataclasses import dataclass, field
@@ -47,6 +48,8 @@ from app.modules.slides.schemas import (
 from app.shared import querycap, viewlimits
 from app.shared.errors import AppError, NotFound, code
 from app.shared.permissions import visible_owner_clause
+
+log = logging.getLogger(__name__)
 
 #: 고정 칸 — 속성이 아니라 객체 자체의 것. 목록의 조건 고르개와 같은 이름이다.
 FIXED = {"label": "이름", "key": "식별자"}
@@ -423,7 +426,7 @@ def chart_series(db: Session, user: User, areas: Iterable[AreaOut]) -> dict[str,
             continue
         try:
             metric = metric_services.get(db, area.chart.metric_slug, user)
-            built = compute.built_of(db, metric)
+            built = compute.built_of(db, metric, viewer=user)
             out[area.key] = query.series(
                 db,
                 user,
@@ -434,6 +437,15 @@ def chart_series(db: Session, user: User, areas: Iterable[AreaOut]) -> dict[str,
             )
         except AppError as caught:
             out[area.key] = caught.message
+        except Exception:
+            # 뜻밖의 오류(F1 — 예: 날짜 계산이 달력 밖으로)도 그 영역의 글로 — 영역 하나 때문에
+            # 내보내기 전체가 500 이 되지 않게. 부르는 쪽(`slide_pptx`)이 앞에서 커밋해 되돌릴
+            # 쓰기가 없고, 되돌려야 다음 영역의 질의가 선다.
+            db.rollback()
+            log.exception("장표 지표 그림을 세지 못했습니다: %s", area.key)
+            out[area.key] = (
+                "값을 세다 서버 오류가 났습니다(서버 로그) — 관리자에게 알려 주세요."
+            )
     return out
 
 

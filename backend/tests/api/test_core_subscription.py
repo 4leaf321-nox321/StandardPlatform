@@ -15,6 +15,8 @@
   변경(새 칸)은 들어간다. 검토한 지문으로 적용하면 들어간다.
 - 공개를 해제한 타입은 수신만 멈추고 받은 자료는 남는다 — 다시 공개되면 이어 받는다.
 - 이 설치가 만든 같은 이름의 타입은 건드리지 않는다.
+- 이 설치에 원래 있던 같은 이름의 사이드바 묶음은 이 설치의 값을 지킨다 — 허브를 따라가는 것은
+  구독이 만든 묶음뿐이다.
 - 같은 허브를 가리키던 형제 코어 소스는 구독이 맡고, 토큰은 한 곳에서 바뀐다.
 - 정의 창구가 없는 허브(0.4.90 까지)에서는 이 설치에 정의가 있는 타입만 받는다.
 """
@@ -30,12 +32,13 @@ import httpx
 import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import func, select
+from sqlalchemy.orm import Session
 
 from app.database import SessionLocal
-from app.modules.datasources import services
+from app.modules.datasources import services, subscriptions
 from app.modules.datasources.models import CoreSubscription, DataSource
 from app.modules.objects.models import ObjectInstance, ObjectRelation
-from app.modules.ontology.models import ObjectType, PropertyDef
+from app.modules.ontology.models import NavGroup, ObjectType, PropertyDef
 from app.shared.errors import code
 from tests.api.conftest import (
     Signed,
@@ -784,6 +787,165 @@ def test_이_설치가_만든_같은_이름의_타입은_건드리지_않는다(
     assert twin["material"] not in _sources(made["id"])
     assert _count(twin["material"]) == 0
     assert _count(twin["part"]) == 3
+
+
+def _group(slug: str) -> dict[str, Any]:
+    with SessionLocal() as db:
+        row = db.scalar(select(NavGroup).where(NavGroup.slug == slug))
+        assert row is not None
+        return {
+            "label": row.label,
+            "audience": row.audience,
+            "is_active": row.is_active,
+            "sort_order": row.sort_order,
+        }
+
+
+def _made_groups(subscription_id: str) -> Any:
+    with SessionLocal() as db:
+        row = db.get(CoreSubscription, uuid.UUID(subscription_id))
+        assert row is not None
+        return (row.state or {}).get("made_groups")
+
+
+def _as_before_this_version(subscription_id: str) -> None:
+    """이 판 전에 만든 구독처럼 — 구독이 만든 사이드바 묶음을 적은 칸이 없다."""
+    with SessionLocal() as db:
+        row = db.get(CoreSubscription, uuid.UUID(subscription_id))
+        assert row is not None
+        state = dict(row.state or {})
+        state.pop("made_groups", None)
+        row.state = state
+        db.commit()
+
+
+def _hub_group(client: TestClient, admin: Signed, slug: str, **changes: Any) -> None:
+    changed = client.patch(f"/api/ontology/groups/{slug}", json=changes, headers=admin.headers)
+    assert changed.status_code == 200, changed.text
+
+
+def test_이_설치에_원래_있던_같은_이름의_사이드바_묶음은_허브를_따라_바뀌지_않는다(
+    client: TestClient, admin: Signed, world: tuple[str, Hub]
+) -> None:
+    """쌍둥이의 제 묶음(이 설치의 타입이 든)과 허브의 묶음 slug 가 같다 — 허브가 그 묶음의
+    이름을 바꾸고 시스템 관리자 전용 · 비활성으로 돌려도 이 설치의 묶음은 그대로다. 허브의
+    타입만 그 묶음에 들어온다. 전에는 구독 확인마다 허브 값으로 덮여, 일반 사용자의
+    사이드바에서 묶음과 안의 타입이 통째로 빠졌다(정의 검토 대기에도 안 남았다)."""
+    tag, _ = world
+    n, twin = _names(tag, "hub"), _names(tag, "twin")
+    mine = client.post(
+        "/api/ontology/groups",
+        json={"slug": twin["group"], "label": "우리 품질", "sort_order": 7},
+        headers=admin.headers,
+    )
+    assert mine.status_code == 201, mine.text
+    own = client.post(
+        "/api/ontology/types",
+        json={"slug": f"own{tag}", "label": "우리 점검", "nav_group_slug": twin["group"]},
+        headers=admin.headers,
+    )
+    assert own.status_code == 201, own.text
+    kept = {"label": "우리 품질", "audience": "everyone", "is_active": True, "sort_order": 7}
+
+    plan = _create(client, admin, twin["group"], apply=False).json()
+    notes = plan["notes"]
+    assert any(twin["group"] in one and "이 설치의 값" in one for one in notes), notes
+    made = _subscribed(client, admin, twin["group"])
+    assert _group(twin["group"]) == kept
+    with SessionLocal() as db:
+        group_id = db.scalar(select(NavGroup.id).where(NavGroup.slug == twin["group"]))
+        part = db.scalar(select(ObjectType).where(ObjectType.slug == twin["part"]))
+        assert part is not None and part.nav_group_id == group_id, "허브의 타입은 이 묶음에"
+    assert _made_groups(made["id"]) == []
+
+    _hub_group(
+        client, admin, n["group"], label="허브 품질", audience="system_admin", is_active=False
+    )
+    got = _check(client, admin, made["id"])
+    assert _group(twin["group"]) == kept
+    assert any(
+        twin["group"] in one and "보이는 대상" in one and "활성" in one for one in got["notes"]
+    ), got["notes"]
+    assert _one(client, admin, made["id"])["held"] is None
+
+
+def test_구독이_만든_사이드바_묶음은_허브를_따라가고_이_판_전의_구독은_적힌_것을_세운다(
+    client: TestClient, admin: Signed, world: tuple[str, Hub]
+) -> None:
+    """구독이 만든 묶음은 적어 두고 허브를 따라간다. 적힌 것이 없는 구독(이 판 전에 만든 것)은
+    허브가 보내는 묶음 가운데 이 설치의 타입이 안 든 것을 구독이 만든 것으로 보고 적는다 —
+    이 설치의 타입이 든 묶음은 이 설치의 값을 지킨다."""
+    tag, _ = world
+    n, twin = _names(tag, "hub"), _names(tag, "twin")
+    made = _subscribed(client, admin, twin["group"])
+    assert _made_groups(made["id"]) == [twin["group"]]
+
+    _hub_group(client, admin, n["group"], label="허브 품질 1", sort_order=3)
+    _check(client, admin, made["id"])
+    assert _group(twin["group"])["label"] == "허브 품질 1"
+    assert _group(twin["group"])["sort_order"] == 3
+
+    # 이 판 전에 만든 구독 — 허브의 타입만 든 묶음은 예전처럼 따라가고, 그렇게 본 것을 적는다.
+    _as_before_this_version(made["id"])
+    _hub_group(client, admin, n["group"], label="허브 품질 2")
+    _check(client, admin, made["id"])
+    assert _group(twin["group"])["label"] == "허브 품질 2"
+    assert _made_groups(made["id"]) == [twin["group"]]
+
+    # 이 설치의 타입이 든 묶음은 이 설치의 것으로 본다.
+    own = client.post(
+        "/api/ontology/types",
+        json={"slug": f"own{tag}", "label": "우리 점검", "nav_group_slug": twin["group"]},
+        headers=admin.headers,
+    )
+    assert own.status_code == 201, own.text
+    _as_before_this_version(made["id"])
+    _hub_group(client, admin, n["group"], label="허브 품질 3", is_active=False)
+    _check(client, admin, made["id"])
+    assert _group(twin["group"])["label"] == "허브 품질 2"
+    assert _group(twin["group"])["is_active"] is True
+    assert _made_groups(made["id"]) == []
+
+
+def test_이_판_전의_구독은_하위_묶음에_이_설치의_타입이_든_상위_묶음도_이_설치의_것으로_본다(
+    db: Session,
+) -> None:
+    """상위 묶음은 타입을 직접 담지 않는다 — 하위 묶음에 이 설치의 타입이 들면 상위도 이 설치의
+    것이다. 적힌 것이 있으면 그것만(지금 없는 묶음은 뺀다)."""
+    tag = uuid.uuid4().hex[:6]
+    eng = NavGroup(slug=f"eng{tag}", label="설계")
+    hub_only = NavGroup(slug=f"hubonly{tag}", label="허브 것")
+    empty = NavGroup(slug=f"empty{tag}", label="빈 묶음")
+    db.add_all([eng, hub_only, empty])
+    db.flush()
+    mine = NavGroup(slug=f"mine{tag}", label="우리 것", parent_id=eng.id)
+    db.add(mine)
+    db.flush()
+    types = [
+        ObjectType(slug=f"own{tag}", label="우리 타입", nav_group_id=mine.id),
+        ObjectType(
+            slug=f"hubtype{tag}", label="허브 타입", nav_group_id=hub_only.id, managed_by="hub"
+        ),
+    ]
+    db.add_all(types)
+    db.commit()
+    try:
+        hub = {"groups": [{"slug": one.slug} for one in (eng, hub_only, empty)]}
+        before = CoreSubscription(base_url="http://x", source_name="hub", state={})
+        assert subscriptions.followed_groups(db, before, hub) == {hub_only.slug, empty.slug}
+        recorded = CoreSubscription(
+            base_url="http://x",
+            source_name="hub",
+            state={"made_groups": [hub_only.slug, f"gone{tag}"]},
+        )
+        assert subscriptions.followed_groups(db, recorded, hub) == {hub_only.slug}
+    finally:
+        for one in types:
+            db.delete(one)
+        db.flush()
+        for group in (mine, eng, hub_only, empty):
+            db.delete(group)
+        db.commit()
 
 
 def test_같은_허브의_형제_코어_소스는_구독이_맡고_토큰을_한_곳에서_바꾼다(

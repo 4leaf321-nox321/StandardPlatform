@@ -20,11 +20,15 @@
 - 「무시」 는 결정 기록에만 기억한다 — 지문은 제안의 근거 · 확신도라, 더 높은 확신도로 다시
   오면(근거 · 확신도가 바뀌면) 다시 뜬다.
 - 되돌리기: 확정 → 그 선을 해제하고 다시 엶(그 뒤 선이 고쳐졌으면 건너뜀), 거절 → 다시 엶.
+- 결정 기록의 물음 · 말: 보는 사람이 지금 못 보는 끝은 「(볼 수 없는 객체)」 로 다시 짓는다
+  (`shown_decisions`, ADR 0112) — 결정은 출발 객체의 부서에 적혀 그 부서 관리자가 본다.
 """
 
 from __future__ import annotations
 
+import re
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import func, or_, select
@@ -44,11 +48,27 @@ from app.modules.review.registry import (
     Collected,
     Filters,
     Item,
+    Shown,
 )
+from app.shared.batches import chunks
 from app.shared.errors import AppError, Conflict, code
 from app.shared.permissions import is_any_manager, visible_owner_clause
 
 KIND = "proposed_relation"
+#: 검토함 밖(객체 화면 · API · MCP)에서 정한 것의 물음 — 관계 종류만 든다(`record_elsewhere`).
+ELSEWHERE_QUESTION = "관계 제안 — "
+#: 결정 기록의 그 제안이 지금 없으면(철회 · 끝의 영구 삭제로 지워짐) — 이름 없이.
+GONE_QUESTION = (
+    "제안된 관계의 판단 — 그 제안을 지금 찾을 수 없어(철회됐거나 삭제됨) 객체의 이름을 "
+    "표시하지 않습니다"
+)
+#: 처리 결과의 말 중 끝의 이름이 드는 것 — 확정하려는 사이 끝이 삭제돼 거절한 말
+#: (`proposals._ready` 의 OBJECTS-141: 「도착 객체 「…」 이(가) 삭제돼 확정할 수 없습니다 …」).
+_DELETED_END = re.compile(
+    r"(?P<head>(?P<end>출발|도착) 객체 「)(?P<name>.*?)(?P<tail>」 이\(가\) 삭제돼 확정할 수 "
+    r"없습니다)",
+    re.S,  # 이름에 줄바꿈이 들 수 있다
+)
 #: 한 번에 읽는 열린 제안 — 확신도 높은 것부터. 처리하면 다음 것이 뜬다.
 CAP = 2000
 #: 이 확신도부터 「확정」 을 추천한다 — 그 아래는 추천 없음(사람이 고른다).
@@ -84,7 +104,7 @@ def record_elsewhere(
         user,
         kind=KIND,
         item_id=str(row.id),
-        question=f"관계 제안 — {row.relation}",
+        question=f"{ELSEWHERE_QUESTION}{row.relation}",
         choice=choice,
         choice_label=next(one.label for one in CHOICES if one.value == choice),
         recommended=recommended,
@@ -97,6 +117,11 @@ def record_elsewhere(
 
 def _manager(db: Session, user: User) -> bool:
     return is_any_manager(db, user)
+
+
+def _question(src_label: str, kind_label: str, dst_label: str) -> str:
+    """항목의 물음 — 결정 기록이 끝을 가릴 때(`shown_decisions`)도 이 모양으로 짓는다."""
+    return f"「{src_label}」 —{kind_label}→ 「{dst_label}」 을(를) 이을까요?"
 
 
 def _signature(row: RelationProposal) -> str:
@@ -232,10 +257,7 @@ def collect(db: Session, user: User, flt: Filters) -> Collected:
             Item(
                 kind=KIND,
                 id=str(row.id),
-                question=(
-                    f"「{shown.get(s.id, s.label)}」 —{kind_label}→ 「{dst_label}」 을(를) "
-                    "이을까요?"
-                ),
+                question=_question(shown.get(s.id, s.label), kind_label, dst_label),
                 evidence=[
                     f"{s_type.label} → {d_type.label if d_type else '알 수 없음'}",
                     *_evidence(
@@ -355,6 +377,106 @@ def undo(db: Session, user: User, data: dict[str, Any], apply: bool) -> tuple[bo
     return proposals.reopen(db, user, row, apply=apply)
 
 
+def shown_decisions(
+    db: Session, viewer: User, decisions: Sequence[Any]
+) -> dict[uuid.UUID, Shown]:
+    """결정 기록을 보는 사람의 눈으로(ADR 0112, `Provider.shown_decisions`) — 검토함에서 정한
+    것의 물음에는 출발 · 도착 객체의 이름이 든다. 결정은 출발 객체의 부서에 적혀 그 부서
+    관리자가 보는데, 도착 객체는 그 관리자에게 다른 부서 · 가려진 타입의 객체일 수 있다 —
+    시스템 관리자가 확정한 도착의 이름이 결정 기록에 섰다(2026-12-19 점검). 그래서 끝 하나라도
+    지금 못 보면 그 끝을 「(볼 수 없는 객체)」 로 다시 짓는다(객체 이력 · 변경 이력의 관계
+    줄과 같다 — 보이는 끝은 지금 이름으로).
+
+    말에는 확정하려는 사이 끝이 삭제돼 거절한 까닭이 그 끝의 이름과 함께 남는다
+    (`_DELETED_END`) — 그 끝을 지금 못 보면 그 이름도 가린다.
+
+    검토함 밖에서 정한 것(`record_elsewhere`)의 물음은 관계 종류뿐이고 말은 「검토함 밖에서
+    처리」 라 그대로 둔다. 그 제안이 지금 없으면 끝을 확인할 수 없어 물음은 이름 없이, 말의
+    끝 이름은 가려서. 고른 값 이름은 「확정」 · 「거절」 · 「무시」 라 그대로."""
+    asked = {
+        one.id: uuid.UUID(one.item_id)
+        for one in decisions
+        if not one.question.startswith(ELSEWHERE_QUESTION) and _is_uuid(one.item_id)
+    }
+    rows: dict[uuid.UUID, RelationProposal] = {}
+    for part in chunks(sorted(set(asked.values()))):
+        rows.update(
+            (row.id, row)
+            for row in db.scalars(
+                select(RelationProposal).where(RelationProposal.id.in_(part))
+            )
+        )
+    ends = {one for row in rows.values() for one in (row.src_object_id, row.dst_object_id)}
+    gone = reviewkit.unseen(db, viewer, ends)
+    hiding = [row for row in rows.values() if {row.src_object_id, row.dst_object_id} & gone]
+    seen: dict[uuid.UUID, ObjectInstance] = {}
+    for part in chunks(
+        sorted(
+            {one for row in hiding for one in (row.src_object_id, row.dst_object_id)} - gone
+        )
+    ):
+        seen.update(
+            (one.id, one)
+            for one in db.scalars(select(ObjectInstance).where(ObjectInstance.id.in_(part)))
+        )
+    shown = display.labels(db, viewer, list(seen.values()))
+    kinds = {
+        one.slug: one.label
+        for one in db.scalars(
+            select(RelationType).where(RelationType.slug.in_({row.relation for row in hiding}))
+        )
+    }
+
+    def name(object_id: uuid.UUID) -> str:
+        found = seen.get(object_id)
+        if found is None:
+            return system.HIDDEN_LABEL
+        return shown.get(found.id, found.label)
+
+    out: dict[uuid.UUID, Shown] = {}
+    for one in decisions:
+        if one.id not in asked:
+            continue
+        row = rows.get(asked[one.id])
+        if row is None:
+            out[one.id] = Shown(
+                question=GONE_QUESTION,
+                choice_label=one.choice_label,
+                message=_masked_ends(one.message, {"출발", "도착"}),
+            )
+            continue
+        masked = {
+            end
+            for end, object_id in (("출발", row.src_object_id), ("도착", row.dst_object_id))
+            if object_id in gone
+        }
+        if not masked:
+            continue
+        question = _question(
+            name(row.src_object_id),
+            kinds.get(row.relation, row.relation),
+            name(row.dst_object_id),
+        )
+        out[one.id] = Shown(
+            question=question,
+            choice_label=one.choice_label,
+            message=_masked_ends(one.message, masked),
+        )
+    return out
+
+
+def _masked_ends(message: str, ends: set[str]) -> str:
+    """말에서 그 끝(「출발」 · 「도착」)의 이름만 「(볼 수 없는 객체)」 로(`_DELETED_END`)."""
+    return _DELETED_END.sub(
+        lambda found: (
+            f"{found['head']}{system.HIDDEN_LABEL}{found['tail']}"
+            if found["end"] in ends
+            else found[0]
+        ),
+        message,
+    )
+
+
 PROPOSED_RELATION = registry.Provider(
     kind=KIND,
     label="제안된 관계",
@@ -367,6 +489,7 @@ PROPOSED_RELATION = registry.Provider(
     check=check,
     apply=apply,
     undo=undo,
+    shown_decisions=shown_decisions,
     maintenance_keys=("relation_proposals",),
     order=55,
 )

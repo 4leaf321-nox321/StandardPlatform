@@ -17,7 +17,14 @@ const objectApi = vi.hoisted(() => ({
   profile: vi.fn(),
   update: vi.fn(),
   setWatch: vi.fn(),
-  history: vi.fn().mockResolvedValue([]),
+  // 이력은 쪽으로 온다(`HistoryPage`) — 빈 이력의 첫 쪽.
+  history: vi.fn().mockResolvedValue({
+    items: [],
+    total: 0,
+    counts: { object: 0, relation: 0 },
+    limit: 50,
+    next_before: null,
+  }),
   rollup: vi.fn().mockResolvedValue([]),
   years: vi.fn().mockResolvedValue([]),
   relationProposals: vi.fn().mockResolvedValue([]),

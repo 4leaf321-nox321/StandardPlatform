@@ -114,17 +114,6 @@ class Result:
 # --- 읽기 도우미 -------------------------------------------------------------
 
 
-def _visible(db: Session, user: User, object_id: uuid.UUID) -> ObjectInstance | None:
-    """보이고 지우지 않은 객체 — 제안의 끝이 될 수 있는 것."""
-    return db.scalar(
-        select(ObjectInstance).where(
-            ObjectInstance.id == object_id,
-            ObjectInstance.deleted_at.is_(None),
-            visible_owner_clause(user, ObjectInstance.owner_workspace_id),
-        )
-    )
-
-
 def _seen(db: Session, user: User, object_id: uuid.UUID) -> ObjectInstance | None:
     """보이는 객체 — **지운 것도**(확정을 「삭제됨」 으로 거절하고, 거절은 받으려고)."""
     return db.scalar(
@@ -567,6 +556,9 @@ def _ready(db: Session, user: User, row: RelationProposal) -> _Ready:
     허브 관리 → 도착점)에, 그 사이 끝이 지워졌나를 더한다."""
     _require_open(row)
     src = _decider_src(db, user, row)
+    # 아래 두 말(OBJECTS-141)은 검토함 결정 기록에 남아 그 부서 관리자도 읽는다 — 결정 기록이
+    # 읽는 사람이 못 보는 끝의 이름을 가린다(`proposal_review._DELETED_END` — 말을 바꾸면
+    # 함께).
     if src.deleted_at is not None:
         raise Conflict(
             code("OBJECTS", 141),
@@ -575,14 +567,16 @@ def _ready(db: Session, user: User, row: RelationProposal) -> _Ready:
         )
     kind = rel.relation_type(db, row.relation)
     managed.require_relation_editable(kind)
-    dst = db.get(ObjectInstance, row.dst_object_id)
+    # 도착은 이 사람이 보는 것만(지운 것도) — 못 보는 도착이 지워졌다고 그 이름을 실으면
+    # 상세가 404 인 객체의 이름이 거절의 말로 나간다(ADR 0112). 못 보면 안 지웠을 때처럼 404.
+    dst = _seen(db, user, row.dst_object_id)
     if dst is not None and dst.deleted_at is not None:
         raise Conflict(
             code("OBJECTS", 141),
             f"도착 객체 「{dst.label}」 이(가) 삭제돼 확정할 수 없습니다 — 거절하거나, 객체를 "
             "되살린 뒤 확정하세요.",
         )
-    if dst is None or _visible(db, user, dst.id) is None:
+    if dst is None:
         raise NotFound(code("OBJECTS", 28), "이을 객체를 찾을 수 없습니다.")
     valid_from, valid_to = edges.checked_period(kind, row.valid_from, row.valid_to)
     return _Ready(kind=kind, src=src, dst=dst, valid_from=valid_from, valid_to=valid_to)
@@ -612,6 +606,8 @@ def blocker(db: Session, user: User, row: RelationProposal) -> AppError | None:
             properties=dict(row.properties or {}),
             valid_from=ready.valid_from,
             valid_to=ready.valid_to,
+            # 미리 보기다 — 끝을 잠그지 않는다(확정이 `accept` 에서 잠그고 다시 센다).
+            lock=False,
         )
     except AppError as caught:
         return _refused(caught)
@@ -750,7 +746,15 @@ def reopen(
                     f"{kind.label}은(는) 허브가 관리하는 관계 종류라 해제하지 않습니다.",
                 )
     _, dst_label = _labels(db, row)
-    pair = f"「{src.label}」 —{row.relation}→ 「{dst_label}」"
+    # 말은 이 사람에게 — 출발 객체는 고칠 수 있어 보이지만 도착은 다른 부서 · 가려진 타입일
+    # 수 있다(검토함 묶음 복원의 미리 보기에 그 이름이 섰다, 2026-12-19 점검). 감사 기록에는
+    # 그대로.
+    shown_dst = (
+        system.HIDDEN_LABEL
+        if system.hidden_objects(db, user, [row.dst_object_id])
+        else dst_label
+    )
+    pair = f"「{src.label}」 —{row.relation}→ 「{shown_dst}」"
     message = (
         f"{pair} 관계를 해제하고 제안을 다시 엶"
         if edge is not None

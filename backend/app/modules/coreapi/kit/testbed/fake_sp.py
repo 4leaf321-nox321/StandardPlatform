@@ -6,12 +6,14 @@
 
 실제 SP 의 코어 API 와 **같은 모양 · 같은 규칙**으로 답한다. 실제 SP 에서는 일부러 만들 수
 없는 상황(식별자가 두 번 바뀜 · 합치기 · 안 보이게 됨 · 선을 남긴 삭제 · 되살림 · 커서 오류 ·
-오래 안 받음 · 정의 판 바뀜 · 공개 거둠 · 토큰 범위 줄어듦 · 타입 합치기)을 단계마다 일으킨다.
+오래 안 받음 · 정의 판 바뀜 · 공개 거둠 · 토큰 범위 줄어듦 · 타입 합치기 · 정의 판이 바뀐 직후
+끊김)을 단계마다 일으킨다.
 
 단계마다 할 일
     1. POST /_step            다음 단계로 — 세상이 바뀌고, 이번 단계의 설명 · 실행 방법이 온다
     2. 받는 기능을 한 번 돌린다(설명의 run 이 「처음부터」 면 처음부터 다시 받기로)
     3. 받은 결과를 JSON 으로 내보내고  python compare.py --dump 그파일  → 통과해야 한다
+       실행 결과(정상 · 확인 필요 · 실패)도 설명의 expect_status 와 같아야 한다
 
 관리용 주소(토큰 없이): GET /_status · GET /_expected · POST /_step · POST /_restart
 의존성 없음(파이썬 3.8 이상 표준 라이브러리).
@@ -62,7 +64,7 @@ def error_code(module: str, number: int) -> str:
 class World:
     """SP 한 벌 — 객체 · 선 · 끊긴 선의 기록(무덤)과 시계."""
 
-    def __init__(self, page_cap: int = PAGE_CAP, kit_version: str = "2026-12-06") -> None:
+    def __init__(self, page_cap: int = PAGE_CAP, kit_version: str = "2026-12-19") -> None:
         self.page_cap = page_cap
         #: 공개 측이 나눠 주는 연동 키트의 판 — 카탈로그의 `kit_version`. 받는 쪽 키트보다 새 판으로 두면
         #: `sp_core_pull.py` 가 「새 키트가 있다」 를 알리는지 볼 수 있다(받기는 그대로 한다).
@@ -82,6 +84,8 @@ class World:
         self.ids = 0
         #: 다른 타입으로 옮긴 타입 → (간 곳, 옮긴 때의 시계) — 카탈로그 · 쪽의 moved_to · moved_at.
         self.moves: dict[str, tuple[str, int]] = {}
+        #: 서버가 다시 시작하는 중 — 카탈로그는 답하고 객체 · 선의 쪽은 503 이 계속된다.
+        self.outage = False
 
     # --- 바꾸기 -------------------------------------------------------------------------
 
@@ -401,6 +405,13 @@ class World:
         }
 
     def require(self, type_slug: str) -> None:
+        if self.outage:
+            # 실제 SP 가 잠시 못 받을 때의 503 과 같은 코드 — 받는 쪽은 상태 코드(5xx)로만 가른다.
+            raise Fail(
+                503,
+                error_code("COMMON", 503),
+                "서버를 다시 시작하는 중입니다 — 잠시 뒤 다시 받으세요.",
+            )
         if type_slug not in self.types or not self.served(type_slug):
             raise Fail(
                 404,
@@ -705,6 +716,34 @@ def step_9(w: World) -> list[str]:
     ]
 
 
+def step_10(w: World) -> list[str]:
+    w.frozen = w.expected()
+    w.types["part"]["properties"].append({"key": "material", "label": "재질", "data_type": "text"})
+    for one in w.objects.values():
+        if one["type"] == "part":
+            # 예전에 들어간 값을 이제 공개한 것이다 — 바뀐 때(at)는 그대로라 since 로는 안 온다.
+            one["props"]["material"] = "황동" if one["key"] == "P-2" else "강"
+    w.outage = True
+    return [
+        "part 에 이미 값이 들어 있던 칸 material(재질)을 공개함 — 정의 판이 바뀐다. 값은 예전에 들어간 것이라 "
+        "since 로는 안 온다 — 처음부터 다시 받아야 받는다.",
+        "그런데 서버가 다시 시작하는 중이다 — 카탈로그는 답하지만 객체 · 선을 부르면 503 이 계속된다. "
+        "처음부터 다시 받기를 시작하자마자 첫 타입에서 끊긴다.",
+        "받기는 「실패」 로 끝나야 하고, 사본은 이 단계 전과 같아야 한다(아무것도 지우지 않는다). "
+        "다만 비운 since 는 받기 전에 저장해 두어야 한다 — 다음 단계가 그것을 본다.",
+    ]
+
+
+def step_11(w: World) -> list[str]:
+    w.frozen = None
+    w.outage = False
+    return [
+        "서버가 돌아옴 — 바뀐 것은 없고 정의 판은 10단계와 같다.",
+        "10단계의 처음부터 다시 받기는 끝나지 않았다 — 이번 실행이 처음부터 받아야 한다. 비운 since 를 받기 "
+        "전에 저장하지 않았으면 판이 같으니 증분만 받고, material 의 값이 안 온다(경고도 없다).",
+    ]
+
+
 #: (제목, 실행 방법, 기대하는 결과 상태, 보는 규칙, 일으키는 것)
 STEPS = [
     ("첫 적재", "보통", "정상", "1 · 2 · 3 · 6 · 15", step_1),
@@ -716,6 +755,8 @@ STEPS = [
     ("공개 거둠 — 그 타입만 건너뜀", "보통", "확인 필요", "11 · 16", step_7),
     ("토큰 범위 줄어듦 — 처음부터 다시 받기", "처음부터", "확인 필요", "7 · 16", step_8),
     ("타입 합치기 — 다른 타입으로 옮김", "보통", "정상", "12 · 17", step_9),
+    ("정의 판 바뀐 직후 끊김 — 서버 재시작", "보통", "실패", "11 · 12 · 16", step_10),
+    ("끊긴 뒤 다시 실행 — 처음부터 이어 받기", "보통", "정상", "12", step_11),
 ]
 
 

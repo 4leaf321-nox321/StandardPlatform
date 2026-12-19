@@ -301,7 +301,8 @@ def test_속성을_지워도_저장값은_남고_되살리면_다시_보인다(
     assert plan["allowed"] is True
     assert plan["removes"] == ["속성 정의"]
     assert plan["keeps"] == [
-        "저장값 1개 — 화면에서는 안 보이고, 같은 키로 정의를 되살리면 돌아옵니다"
+        "저장값 1개 — 화면에서는 안 보이고 객체를 수정해도 그대로 남습니다. "
+        "같은 키로 정의를 되살리면 돌아옵니다"
     ]
     assert plan["core_consumers"] == []
 

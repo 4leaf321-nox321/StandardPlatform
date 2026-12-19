@@ -1,7 +1,9 @@
 """첨부 로직 — 올리기·목록·지우기, 그리고 **누가 볼 수 있는가.**
 
 권한은 `workspace_id` 한 칸으로 판정한다. 도메인 표를 조회하지 않는다 — 그러면
-이 모듈이 도메인을 알게 되고, 포크한 플랫폼은 없는 표를 가리킨다.
+이 모듈이 도메인을 알게 되고, 포크한 플랫폼은 없는 표를 가리킨다. 자료마다 부서 말고도
+가리는 판정이 있으면(객체의 열람 제한, ADR 0112) 그 도메인이 등록한 길이 답한다
+(`extensions.attachment_readable`) — 목록 · 내려받기 · 미리보기 · 떼기가 모두 지난다.
 """
 
 from __future__ import annotations
@@ -105,11 +107,27 @@ def inspect_pending(db: Session, rows: list[Attachment]) -> None:
 
 
 def _visible(db: Session, user: User) -> Select[tuple[Attachment]]:
-    """볼 수 있는 첨부. 전역 + 내 부서."""
+    """첨부의 부서로 볼 수 있는 첨부. 전역 + 내 부서. 붙은 자료를 볼 수 있는지는 따로
+    (`extensions.attachment_readable`) — `_found` · `list_for` 가 함께 본다."""
     return select(Attachment).where(
         Attachment.deleted_at.is_(None),
         visible_owner_clause(user, Attachment.workspace_id),
     )
+
+
+def _found(db: Session, user: User, attachment_id: uuid.UUID) -> Attachment:
+    """id 하나의 첨부 — 첨부의 부서로 보이고 **붙은 자료도 지금 볼 수 있어야** 한다.
+
+    첨부의 부서는 자료의 부서를 따르지만, 자료를 가리는 판정이 부서뿐이 아니다 — 열람 제한(ADR
+    0112)으로 가린 객체 · 지운 객체의 파일이 id 만 알면 내려받아졌다(참조 칸 값 · 관계 이력 ·
+    예전 주소에 id 가 그대로 있다, 2026-12-19 점검). 없는 것 · 못 보는 것 · 자료를 못 보는 것을
+    **같은 말로** 답한다 — 403 으로 가르면 그 id 가 있다는 사실이 샌다."""
+    found = db.scalar(_visible(db, user).where(Attachment.id == attachment_id))
+    if found is None or not extensions.attachment_readable(
+        db, user, found.owner_table, found.owner_id
+    ):
+        raise NotFound(code("FILES", 4), "첨부를 찾을 수 없습니다.")
+    return found
 
 
 def upload(
@@ -225,7 +243,13 @@ def list_for(
 
     `owner_field` 를 주면 **그 자리의 것만** 돌려준다. 안 주면 전부다 — 자리를
     안 나눠 쓰던 기존 화면이 그대로 돈다.
+
+    **그 자료를 지금 볼 수 없으면 404**(FILES-0011) — 없거나 · 지웠거나 · 열람 제한에 가려진
+    자료를 같은 말로 답한다. 전에는 첨부의 부서만 봐, 객체 상세는 404 인데 그 객체의 첨부
+    목록(이름 · 크기 · id)이 그대로 나왔다(2026-12-19 점검).
     """
+    if not extensions.attachment_readable(db, user, owner_table, owner_id):
+        raise NotFound(code("FILES", 11), "첨부가 붙은 자료를 찾을 수 없습니다.")
     stmt = _visible(db, user).where(
         Attachment.owner_table == owner_table, Attachment.owner_id == owner_id
     )
@@ -240,12 +264,9 @@ def get_for_download(db: Session, *, user: User, attachment_id: uuid.UUID) -> At
     """내려받을 첨부. **없는 것과 못 보는 것을 같게 답한다.**
 
     403 으로 가르면 그 id 가 존재한다는 사실이 새고, 그것은 알려 줄 이유가 없는
-    정보다.
+    정보다. 붙은 자료를 못 보는 것도 같다(`_found`).
     """
-    found = db.scalar(_visible(db, user).where(Attachment.id == attachment_id))
-    if found is None:
-        raise NotFound(code("FILES", 4), "첨부를 찾을 수 없습니다.")
-    return found
+    return _found(db, user, attachment_id)
 
 
 def remove(db: Session, *, user: User, attachment_id: uuid.UUID) -> None:
@@ -254,9 +275,7 @@ def remove(db: Session, *, user: User, attachment_id: uuid.UUID) -> None:
     같은 내용을 다른 행이 가리킬 수 있어서, 파일까지 지우면 그쪽이 가리킬 곳을
     잃는다. 「아무도 안 가리키는 파일」 을 정리하는 일은 따로다.
     """
-    found = db.scalar(_visible(db, user).where(Attachment.id == attachment_id))
-    if found is None:
-        raise NotFound(code("FILES", 4), "첨부를 찾을 수 없습니다.")
+    found = _found(db, user, attachment_id)
     detach(db, user=user, attachment=found)
     db.commit()
 

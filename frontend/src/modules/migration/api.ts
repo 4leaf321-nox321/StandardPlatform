@@ -90,6 +90,25 @@ export interface MigrationConflict {
   message: string
 }
 
+/**
+ * 이 설치에 없는 열람 제한(ADR 0112) — 꾸러미를 낸 인스턴스에서 가려 둔 타입 · 칸인데 이 설치에는 같은
+ * 제한이 없는 것. 적용하면 그 객체 · 칸이 이 설치의 모두에게 보인다(확인 창이 확인을 받는다).
+ */
+export interface MigrationMissingRestriction {
+  type: string
+  typeLabel: string
+  kind: 'type' | 'row' | 'field'
+  /** 「타입 전부」 · 「값이 맞는 객체」 · 「칸」 — 정의 › 「열람 제한」 과 같은 말(서버가 준다). */
+  kindLabel: string
+  key: string
+  keyLabel: string
+  values: string[]
+  /** 꾸러미를 낸 인스턴스에서 볼 수 있던 부서(slug). */
+  workspaces: string[]
+  /** 이 설치에 아직 없는 타입 — 정의만 먼저 가져와야 제한을 만들 수 있다. */
+  newType: boolean
+}
+
 export type PlanSection = 'objects' | 'relations' | 'documents' | 'attachments'
 
 export const PLAN_SECTIONS: PlanSection[] = ['objects', 'relations', 'documents', 'attachments']
@@ -115,6 +134,8 @@ export interface MigrationPlan {
   warnings: string[]
   /** 충돌도 여기에 오른다 — 하나라도 있으면 적용할 수 없다. */
   errors: string[]
+  /** 이 설치에 없는 열람 제한 — 있으면 적용 확인 창이 확인을 받는다. 옛 계획에는 없다(빈 목록). */
+  missingRestrictions: MigrationMissingRestriction[]
 }
 
 /**
@@ -283,7 +304,32 @@ export function migrationPlanOf(result: unknown): MigrationPlan | null {
     conflictsTotal: num(result.conflicts_total),
     warnings: texts(result.warnings),
     errors: texts(result.errors),
+    missingRestrictions: rows(result.missing_restrictions)
+      .filter(
+        (one) =>
+          typeof one.type === 'string' &&
+          (one.kind === 'type' || one.kind === 'row' || one.kind === 'field'),
+      )
+      .map((one) => ({
+        type: str(one.type),
+        typeLabel: str(one.type_label) || str(one.type),
+        kind: one.kind as MigrationMissingRestriction['kind'],
+        kindLabel: str(one.kind_label) || str(one.kind),
+        key: str(one.key),
+        keyLabel: str(one.key_label) || str(one.key),
+        values: texts(one.values),
+        workspaces: texts(one.workspaces),
+        newType: one.new_type === true,
+      })),
   }
+}
+
+/** 「인사 평가 — 타입 전부」 · 「부품 — 칸 단가」 · 「과제 — 값이 맞는 객체 보안등급 = 대외비」. */
+export function restrictionText(one: MigrationMissingRestriction): string {
+  if (one.kind === 'type') return `${one.typeLabel} — ${one.kindLabel}`
+  if (one.kind === 'row')
+    return `${one.typeLabel} — ${one.kindLabel} ${one.keyLabel} = ${one.values.join(' · ')}`
+  return `${one.typeLabel} — ${one.kindLabel} ${one.keyLabel}`
 }
 
 function isApplyCounts(value: unknown): value is Record<string, unknown> {

@@ -335,7 +335,7 @@ export default function SearchPage() {
       {data && !type && (data.records ?? 0) > 0 && (
         <p className="text-muted-foreground mb-3 text-xs">
           기록 {(data.records ?? 0).toLocaleString()}건은 여기 섞지 않았습니다 — 위에서 그 타입을
-          고르면 봅니다.
+          선택하면 봅니다.
         </p>
       )}
 
@@ -452,7 +452,7 @@ export default function SearchPage() {
       {data && !type && everything(data) > data.items.length && (
         <p className="text-muted-foreground mt-3 text-sm">
           {everything(data).toLocaleString()}건 중 {data.items.length}건을 보고 있습니다. 위에서
-          타입을 골라 좁히면 나머지까지 쪽을 넘겨 볼 수 있습니다.
+          타입을 선택해 좁히면 나머지까지 쪽을 넘겨 볼 수 있습니다.
         </p>
       )}
 
@@ -536,8 +536,8 @@ export default function SearchPage() {
       {/* 뜻 찾기 질의가 시간 상한을 넘었다(ADR 0117) — 「뜻으로는 없다」 가 아니다. */}
       {data?.meaning_state === 'slow' && (
         <p className="text-muted-foreground mt-3 text-xs">
-          뜻으로 찾기가 오래 걸려 이번에는 글자로 찾은 것만 표시합니다 — 잠시 뒤 다시 찾거나 종류를
-          골라 범위를 좁혀 보세요.
+          뜻으로 찾기가 오래 걸려 이번에는 글자로 찾은 것만 표시합니다 — 잠시 뒤 다시 찾거나 타입을
+          선택해 범위를 좁혀 보세요.
         </p>
       )}
 

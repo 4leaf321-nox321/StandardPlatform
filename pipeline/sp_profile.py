@@ -24,6 +24,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass
+from decimal import Decimal
 from itertools import combinations, groupby
 from pathlib import Path
 from typing import Any
@@ -583,6 +584,8 @@ SUGGEST_ROWS = 20
 PATTERN_SHARE = 0.99
 #: 도움말(`help`) 상한 — 플랫폼과 같다.
 HELP_LIMIT = 200
+#: 머리글의 단위가 엑셀 % 서식과 같은 뜻인가(`sp_table.unit_name` 으로 견준다 — 전각 % 도).
+PERCENT_UNITS = frozenset({"%", "\uff05", "퍼센트", "percent"})
 
 
 def key_of(header: str, index: int) -> str:
@@ -679,6 +682,78 @@ def _number_rule(
     return rule, said, units
 
 
+def _shown_scale(
+    header_unit: str, format_unit: str, percent: bool, divisor: int
+) -> tuple[str, dict[str, Any] | None, str]:
+    """엑셀 표시 형식이 셀 값을 바꿔 보이는 숫자 칸 → (단위, 대응의 `number` 초안, 근거).
+
+    % 서식은 셀 값의 100배를, 끝 쉼표 서식(`#,##0,"천원"`)은 셀 값을 1000 으로 나눈 것을
+    보인다. 사람이 보는 것은 보이는 값이고 머리글 · 표시 형식의 단위도 그 값의 단위다 — 그래서
+    대응의 `scale` 로 보이는 값을 넣는다(ADR 0117 §2). 단위를 먼저 쓰던 때는 scale 을 빠뜨려
+    1.5% 로 보이는 불량률이 0.015% 로, 1,235천원으로 보이는 매출이 1,234,567천원으로
+    들어갔다(0.4.124 점검)."""
+    if percent:
+        why = ""
+        if header_unit and sp_table.unit_name(header_unit) not in PERCENT_UNITS:
+            why = (
+                f" · 머리글의 ({header_unit}) 는 표시 형식(%)과 달라 단위로 쓰지 않았다 — "
+                "사람에게 묻는다"
+            )
+        elif header_unit:
+            why = f" · 머리글의 단위 ({header_unit})"
+        return (
+            "%",
+            {"scale": 100},
+            why + " · 엑셀 표시 형식이 % — 셀의 값은 비율(0.035 = 3.5%)이라 대응의 "
+            "number.scale 100 으로 % 숫자로 넣는다(_number). 비율 그대로 두려면 단위를 비운다",
+        )
+    factor = Decimal(1) / divisor
+    shown = f"엑셀 표시 형식이 셀 값을 {divisor:,} 으로 나눠 보인다(서식 끝 쉼표)"
+    if (
+        header_unit
+        and format_unit
+        and sp_table.unit_name(header_unit) != sp_table.unit_name(format_unit)
+    ):
+        return (
+            header_unit,
+            None,
+            f" · 머리글의 단위 ({header_unit}) · {shown} — 보이는 단위는 "
+            f"{format_unit}. 셀 값이 머리글의 단위면 그대로, {format_unit} 숫자로 넣으려면 "
+            f"대응의 number.scale {factor:f} — 사람에게 묻는다",
+        )
+    unit = header_unit or format_unit
+    if not unit:
+        return (
+            "",
+            None,
+            f" · {shown} — 셀에는 보이는 값의 {divisor:,}배가 있다. 보이는 대로 넣으려면 "
+            f"단위와 number.scale {factor:f} 을 사람과 정한다",
+        )
+    where = f"머리글의 단위 ({unit})" if header_unit else f"엑셀 표시 형식의 단위 {unit}"
+    return (
+        unit,
+        {"scale": sp_table._plain(factor)},
+        f" · {where} · {shown} — 대응의 number.scale {factor:f} 로 {unit} 숫자로 "
+        "넣는다(_number). 셀 값 그대로 두려면 단위를 셀 값의 단위로 바꾼다",
+    )
+
+
+def _scaled(digits: str, scale: Any) -> float:
+    """숫자 글에 대응의 배수를 곱한다 — 옮기기(`sp_table` 의 `number`)처럼 Decimal 로(0.035 에
+    100 을 곱한 것이 3.5000000000000004 가 안 되게)."""
+    if scale == 1:
+        return float(digits)
+    try:
+        return float(Decimal(digits) * Decimal(str(scale)))
+    except ArithmeticError:  # 지수가 터무니없이 큰 값 — Decimal 이 넘친다
+        return float(digits) * float(scale)
+
+
+def _clocks(values: list[str]) -> int:
+    """시각만 적힌 값(「09:30」 · 경과 시간 「30:00:00」 — 엑셀 시각 서식의 셀)의 수."""
+    return sum(1 for one in values if one and sp_table.clock_of(one))
+
+
 def _guess(
     name: str,
     values: list[str],
@@ -687,9 +762,33 @@ def _guess(
     enum_limit: int,
     format_unit: str = "",
     percent: bool = False,
+    format_divisor: int = 1,
 ) -> dict[str, Any]:
-    """값으로 정한 칸 하나 — 키는 부르는 쪽이 붙인다. `format_unit` · `percent` 는 엑셀 표시
-    형식(셀에는 숫자만 있다)."""
+    """값으로 정한 칸 하나 — 키는 부르는 쪽이 붙인다. `format_unit` · `percent` ·
+    `format_divisor` 는 엑셀 표시 형식(셀에는 숫자만 있다 — 단위 · % · 끝 쉼표는 형식에만)."""
+    return _guess_and_clock(
+        name,
+        values,
+        show_values=show_values,
+        enum_limit=enum_limit,
+        format_unit=format_unit,
+        percent=percent,
+        format_divisor=format_divisor,
+    )[0]
+
+
+def _guess_and_clock(
+    name: str,
+    values: list[str],
+    *,
+    show_values: bool,
+    enum_limit: int,
+    format_unit: str = "",
+    percent: bool = False,
+    format_divisor: int = 1,
+) -> tuple[dict[str, Any], bool]:
+    """`_guess` 의 칸과, 그 열이 **시각만 적힌 글 열**(「09:30」 — 엑셀 시각 서식)인가. 정의
+    초안이 이름 칸 후보를 거를 때 값을 다시 훑지 않고 이것을 쓴다."""
     header, unit_in_header = name, ""
     found = UNIT_IN_HEADER.match(name)
     if found and found.group(1):
@@ -698,10 +797,15 @@ def _guess(
     out: dict[str, Any] = {"label": header, "data_type": "text"}
     if not filled:
         out["_why"] = "값이 하나도 없음 — 글로 두었다"
-        return out
+        return out, False
     count = len(filled)
+    clock = False
     kinds = Counter(date_kind(one) for one in filled)
     dates = sum(n for (kind, _), n in kinds.items() if kind == "date")
+    # 날짜와 시각(`2026-03-02 09:05:00` — 엑셀 리더가 날짜와 시각 셀을 이렇게 쓴다). 날짜
+    # 판정은 시각이 붙은 값을 날짜로 세지 않으므로(ADR 0114) 따로 센다 — 안 세던 때는 측정일시
+    # 열이 글 칸, 이름 열이 없으면 이름 칸이 되었다(0.4.124 점검, 플랫폼 표 추론은 datetime).
+    moments = sum(1 for one in filled if sp_table.moment_of(one) is not None)
     numbers = [one for one in (_number(v) for v in filled) if one]
     distinct = sorted(set(filled))
     if dates >= DATE_DRAFT_SHARE * count:
@@ -711,6 +815,16 @@ def _guess(
             out["_why"] += " · 8자리 숫자(YYYYMMDD) — 숫자 · 코드면 바꾼다"
         if kinds[("date", "YYYYMM(연월)")] * 2 >= dates:
             out["_why"] += " · 6자리 연월(YYYYMM) — YYMMDD(연월일)면 바꾼다"
+        if moments:
+            out["_why"] += (
+                f" · 시각이 붙은 값 {moments}개는 날짜 칸이 받지 않는다 — 시각이 뜻이 있으면 "
+                "datetime 으로 바꾼다"
+            )
+    elif moments and dates + moments >= DATE_DRAFT_SHARE * count:
+        out["data_type"] = "datetime"
+        out["_why"] = f"값 {count}개 중 {moments}개가 날짜와 시각" + (
+            f" · 날짜만 적힌 {dates}개는 그날 0시로 본다" if dates else ""
+        )
     elif sum(one.startswith(("http://", "https://")) for one in filled) >= 0.9 * count:
         out["data_type"] = "url"
         out["_why"] = "값이 주소(http)"
@@ -718,7 +832,11 @@ def _guess(
         unit = unit_in_header
         why = f"값 {count}개 중 {len(numbers)}개가 숫자"
         rule, said, units = _number_rule(numbers, unit)
-        if unit:
+        if not units and (percent or format_divisor > 1):
+            # 엑셀이 셀 값을 바꿔 보이는 칸 — 머리글 · 표시 형식의 단위보다 먼저 본다.
+            unit, rule, shown = _shown_scale(unit, format_unit, percent, format_divisor)
+            why += shown
+        elif unit:
             why += f" · 머리글의 단위 ({unit})"
         elif units:
             unit = units[0][0]
@@ -726,14 +844,6 @@ def _guess(
         elif format_unit:
             unit = format_unit
             why += f" · 엑셀 표시 형식의 단위 {unit}(셀에는 숫자만)"
-        elif percent:
-            unit = "%"
-            rule = {"scale": 100}
-            why += (
-                " · 엑셀 표시 형식이 % — 셀의 값은 비율(0.035 = 3.5%)이라 대응의 "
-                "number.scale 100 으로 % 숫자로 넣는다(_number). 비율 그대로 두려면 "
-                "단위를 비운다"
-            )
         why += said
         out["data_type"] = "number"
         if unit:
@@ -744,8 +854,11 @@ def _guess(
             out["_units"] = units
         out["_why"] = why
         if show_values and len(units) <= 1:
-            # 단위가 섞이면 값끼리 못 견준다 — 범위를 내지 않는다.
-            seen_numbers = [float(digits) for digits, _ in numbers]
+            # 단위가 섞이면 값끼리 못 견준다 — 범위를 내지 않는다. 대응이 곱할 배수(`scale`)가
+            # 있으면 넣을 값의 범위로 — 셀 값(0.015)으로 max 를 정하면 넣는 값(1.5)이 모두
+            # 넘친다.
+            scale = (rule or {}).get("scale", 1)
+            seen_numbers = [_scaled(digits, scale) for digits, _ in numbers]
             out["_observed"] = {"min": min(seen_numbers), "max": max(seen_numbers)}
     elif {one.lower() for one in distinct} <= BOOL_VALUES and len(distinct) <= 2:
         out["data_type"] = "bool"
@@ -760,14 +873,21 @@ def _guess(
         out["data_type"] = "text_long"
         out["_why"] = "평균 글자 수가 많음"
     else:
-        out["_why"] = "글"
+        clocks = _clocks(filled)
+        clock = clocks >= DATE_DRAFT_SHARE * count
+        out["_why"] = (
+            f"값 {count}개 중 {clocks}개가 시각(HH:MM) — 플랫폼에 시각만 받는 칸 종류가 없어 "
+            "글로 두었다"
+            if clock
+            else "글"
+        )
         found_pattern = _pattern(filled)
         if found_pattern:
             out.setdefault("_suggest", {})["pattern"] = found_pattern[0]
             out["_suggest"].setdefault("why", []).append(found_pattern[1])
     if unit_in_header and out["data_type"] != "number":
         out["_why"] += f" — 머리글의 ({unit_in_header}) 는 단위로 쓰지 않았다(숫자가 아니다)"
-    return out
+    return out, clock
 
 
 def draft(
@@ -798,8 +918,37 @@ def draft(
         or (ordered[0] if ordered else None)
     )
     by_name = {one["name"]: one for one in result["columns"]}
+    layout = result.get("layout") or {}
+    guesses: dict[str, tuple[dict[str, Any], bool]] = {}
+
+    def guessed(name: str) -> tuple[dict[str, Any], bool]:
+        """열의 칸 초안(`_guess_and_clock`) — 열마다 **한 번만** 값을 훑는다. 이름 칸 후보
+        거르기와 칸 초안이 같은 것을 쓴다(따로 훑던 때는 10만 행 표의 초안이 두 배
+        걸렸다). 엑셀 표시 형식은 숫자 칸의 단위 · 배율만 바꾸고 종류는 안 바꾼다."""
+        if name not in guesses:
+            guesses[name] = _guess_and_clock(
+                name,
+                values[name],
+                show_values=show_values,
+                enum_limit=enum_limit,
+                format_unit=(layout.get("format_units") or {}).get(name, ""),
+                percent=name in (layout.get("percent") or []),
+                format_divisor=(layout.get("format_divisors") or {}).get(name, 1),
+            )
+        return guesses[name]
+
+    # 이름은 짧은 글이다 — 숫자 · 날짜 · 날짜와 시각 · 주소 · 긴 글 열은 종류가 많아도 고르지
+    # 않는다. 고르던 때는 이름 열이 없는 표에서 「열팽창계수」 · 「중량」 · 「측정일시」 가
+    # 이름 칸이 되어 그 칸을 잃었다(객체 이름이 「2026-03-02 09:05:00」, 0.4.124 점검). 긴
+    # 글은 객체 이름의 한도(200자)를 넘기 쉽다. 시각만 적힌 열(「09:30」 — 엑셀 시각 서식)도
+    # 글 칸이지만 이름이 아니다.
     candidates = [
-        one for one in header if one != key_column and by_name[one]["distinct"] > enum_limit
+        one
+        for one in header
+        if one != key_column
+        and by_name[one]["distinct"] > enum_limit
+        and guessed(one)[0]["data_type"] == "text"
+        and not guessed(one)[1]
     ]
     label_column = next((one for one in candidates if _hinted(one, LABEL_HINTS)), None) or (
         max(candidates, key=lambda one: by_name[one]["distinct"]) if candidates else None
@@ -825,7 +974,6 @@ def draft(
         for one in result.get("core") or []
         if one["rows"] and (one["exact"] + one["case"]) >= 0.9 * one["rows"]
     }
-    layout = result.get("layout") or {}
     notations = {
         one["column"]: [name for name, _count in one.get("notations") or []]
         for one in result.get("dates") or []
@@ -838,14 +986,7 @@ def draft(
     for index, name in enumerate(header, start=1):
         if name in (key_column, label_column):
             continue
-        one = _guess(
-            name,
-            values[name],
-            show_values=show_values,
-            enum_limit=enum_limit,
-            format_unit=(layout.get("format_units") or {}).get(name, ""),
-            percent=name in (layout.get("percent") or []),
-        )
+        one = guessed(name)[0]
         if name in core_refs:
             matched = core_refs[name]
             one = {
@@ -871,6 +1012,15 @@ def draft(
         notes.append(
             "표 모양을 먼저 본다 — 두 줄 머리글 · 소계 행이 있으면 이 초안의 칸 · 식별자가 "
             "틀릴 수 있다(조사의 「0. 표 모양」)"
+        )
+    errors = layout.get("formula_errors")
+    if errors:
+        # 빈칸으로 읽었으니 고를 값 · 모양 · 숫자 몫에 안 든다 — 그 칸이 비는 까닭을 남긴다.
+        notes.append(
+            f"수식 오류 값({' · '.join(errors['kinds'])})은 빈 값으로 읽어 고를 값 · 모양 · "
+            "숫자 몫에서 뺐다 — "
+            + " · ".join(f"{name} {one['count']}" for name, one in errors["columns"].items())
+            + ". 원천의 수식을 고쳐 다시 받을지 사람에게 묻는다(조사의 「0. 표 모양」)"
         )
     if any(one["key"].startswith("col_") for one in properties):
         notes.append("머리글을 영문 키로 못 바꾼 칸은 col_<n> — 키를 사람과 정한다")
@@ -979,6 +1129,9 @@ def brief(result: dict[str, Any]) -> str:
         f"숨긴 행 {layout['hidden_rows']['count']}" if layout.get("hidden_rows") else "",
         f"합친 칸 {layout['merged_body']['count']}" if layout.get("merged_body") else "",
         "이름 없는 열 " + " · ".join(layout["nameless"]) if layout.get("nameless") else "",
+        f"수식 오류 값 {layout['formula_errors']['count']}"
+        if layout.get("formula_errors")
+        else "",
     ]
     if any(shape):
         lines.append("표 모양(먼저 볼 것): " + " · ".join(filter(None, shape)))

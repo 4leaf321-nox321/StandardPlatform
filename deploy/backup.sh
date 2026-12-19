@@ -66,6 +66,10 @@ FILESTORE=""
 KEEP_DAILY="${KEEP_DAILY:-7}"
 KEEP_WEEKLY="${KEEP_WEEKLY:-4}"
 SKIP_IF_FRESH_HOURS="${SKIP_IF_FRESH_HOURS:-0}"
+# 같은 백업 폴더에 다른 곳이 받는 중일 때 기다리는 상한(초). 넘으면 이번에는 실패 없이 건너뛴다.
+LOCK_WAIT_SECONDS="${LOCK_WAIT_SECONDS:-21600}"
+# 받다 만 덤프(.part)를 지우는 나이(시간) — 그보다 젊은 것은 다른 곳이 쓰는 중일 수 있다.
+STALE_PART_HOURS="${STALE_PART_HOURS:-12}"
 KEEP_DELETED_DAYS="${KEEP_DELETED_DAYS:-14}"
 # 한 번에 지울 첨부가 미러의 이 비율(%)을 넘고 이 수도 넘으면 이번에는 안 지운다.
 MASS_DELETE_PERCENT="${MASS_DELETE_PERCENT:-50}"
@@ -99,8 +103,41 @@ DB_HOST="${BASH_REMATCH[3]}"; DB_PORT="${BASH_REMATCH[4]}"; DB_NAME="${BASH_REMA
 [[ -n "$BACKUP_ROOT" ]] || BACKUP_ROOT="$(sed -n 's|^BACKUP_DIR=||p' "$ENV_FILE" | tail -n1)"
 [[ -n "$BACKUP_ROOT" ]] || err "받을 곳을 모릅니다. -o 를 주거나 .env 에 BACKUP_DIR 을 적으세요."
 
-STAMP="$(date +%Y%m%d-%H%M%S)"
 mkdir -p "$BACKUP_ROOT"/{db,env}
+
+# ── 한 번에 한 곳만 ─────────────────────────────────────────────────────────────
+# 이중화에서는 두 서버가 같은 백업 폴더에 받는다(주 03:00 · 대기 03:30). 덤프가 30분을 넘기면 대기
+# 서버는 주 서버가 쓰는 중인 덤프(.part)를 못 보고 함께 덤프해 운영 DB 를 두 벌이 겹쳐 읽었고, 먼저
+# 끝난 쪽의 정리가 남의 .part 까지 지워 늦은 쪽이 날마다 실패했다(2026-12-19 점검). 백업 폴더의
+# 잠금 파일(flock)로 한 곳씩 돈다 — 다른 곳이 받는 중이면 끝나기를 기다렸다가 아래의 「최근 덤프」
+# 를 다시 본다: 앞의 것이 받았으면 건너뛰고, 실패했으면 이어서 받는다. 잠그지 못하면(flock 이 없거나,
+# 파일을 못 열거나, 저장소가 잠금을 받지 않으면 — lockd 가 막힌 NFSv3 · 잠금 없는 FUSE · CIFS)
+# 경고를 남기고 잠그지 않고 받는다 — 백업을 안 받는 것보다 낫다.
+#
+# **「받는 중」 은 flock 의 종료 코드 1 로만 가른다.** util-linux flock 은 남이 쥐고 있을 때(-w 의 시간
+# 초과도) 1, 잠금 자체가 안 될 때는 다른 코드(ENOLCK · ENOMEM 71, 그 밖 65)를 낸다. 실패를 모두 「받는
+# 중」 으로 읽으면 잠금을 받지 않는 저장소에서는 기다리지도 않고 「건너뜁니다」 로 끝나, 두 서버 모두
+# 날마다 덤프 없이 성공(exit 0)한다 — 경보도 없이. (-E 로 그 코드를 따로 정하는 길은 오래된
+# util-linux — RHEL 7 의 2.23 — 에 없어 1 로 가른다.)
+lock_warn() { echo "경고: 백업 폴더를 잠그지 못했습니다($BACKUP_ROOT/.backup.lock) — 잠그지 않고 받습니다." >&2; }
+if command -v flock >/dev/null 2>&1 && exec 9>>"$BACKUP_ROOT/.backup.lock"; then
+    lock_rc=0
+    flock -n 9 || lock_rc=$?
+    if [[ "$lock_rc" -eq 1 ]]; then
+        info "같은 백업 폴더에 다른 곳이 받는 중입니다 — 끝나기를 기다립니다(최대 ${LOCK_WAIT_SECONDS}초)."
+        lock_rc=0
+        flock -w "$LOCK_WAIT_SECONDS" 9 || lock_rc=$?
+        if [[ "$lock_rc" -eq 1 ]]; then
+            info "${LOCK_WAIT_SECONDS}초를 기다려도 끝나지 않아 이번에는 건너뜁니다 — 받는 쪽의 백업 기록을 확인하세요."
+            exit 0
+        fi
+    fi
+    [[ "$lock_rc" -eq 0 ]] || lock_warn
+else
+    lock_warn
+fi
+# 시각은 잠근 뒤에 잰다 — 덤프 이름이 곧 받은 시각이다(기다린 만큼 앞당겨 적히지 않게).
+STAMP="$(date +%Y%m%d-%H%M%S)"
 
 # 다른 서버가 방금 받았으면 건너뛴다 — 파일 이름의 시각으로 본다(mtime 은 복사하면 바뀐다).
 if [[ "$SKIP_IF_FRESH_HOURS" -gt 0 ]]; then
@@ -119,6 +156,8 @@ fi
 # 이름으로 남고, 그것을 「마지막 백업」 으로 읽게 된다.
 info "데이터베이스 백업: $DB_NAME"
 DUMP="$BACKUP_ROOT/db/db-$STAMP.dump"
+# 실패하면 자기 반쪽 덤프만 치운다(이름을 바꾼 뒤에는 아무것도 안 한다).
+trap 'rm -f "$DUMP.part"' EXIT
 # **작업 파일의 내용(job_files.data)은 안 담는다.** 올린 CSV·만든 파일이라 7일 뒤 지워지는
 # 임시물이고, 100MB 짜리가 몇 개만 있어도 덤프가 그것으로 찬다. 표는 담기고 행만 빠지므로
 # 복구한 서버에서 「그 작업의 파일이 없다」 가 되고, 그때는 다시 올리면 된다.
@@ -211,7 +250,19 @@ for name in "${DUMPS[@]}"; do
         rm -f "$BACKUP_ROOT/db/$name"
     fi
 done
-rm -f "$BACKUP_ROOT"/db/*.part 2>/dev/null || true
+# 받다 만 덤프는 STALE_PART_HOURS 가 지난 것만 지운다 — **남이 쓰는 중인 것은 안 지운다.** 같은
+# 백업 폴더를 쓰는 다른 서버가 지금 쓰고 있을 수 있다(잠금이 서버를 건너 듣지 않는 저장소면 둘이 함께
+# 받는다). 예전에는 전부 지워, 늦게 끝난 쪽이 이름을 바꾸다 「No such file or directory」 로 실패했다.
+# 나이는 이름의 시각으로 본다(위와 같다).
+PART_CUT="$(date -d "-$STALE_PART_HOURS hours" +%Y%m%d-%H%M%S)"
+for part in "$BACKUP_ROOT"/db/db-*.dump.part; do
+    name="$(basename "$part")"
+    [[ "$name" =~ ^db-([0-9]{8}-[0-9]{6})\.dump\.part$ ]] || continue
+    if [[ "${BASH_REMATCH[1]}" < "$PART_CUT" ]]; then
+        info "받다 만 오래된 덤프 삭제: $name"
+        rm -f "$part"
+    fi
+done
 
 # ── 기록 ──────────────────────────────────────────────────────────────────────
 MB=$(du -m "$DUMP" | cut -f1)

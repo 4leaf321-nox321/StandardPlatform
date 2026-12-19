@@ -61,7 +61,8 @@ class Row:
     label: str
     count: int
     value: float | None = None
-    range: tuple[str, str] | None = None
+    range: tuple[str, str | None] | None = None
+    """날짜 축이면 (gte, lt) — 9999년의 마지막 기간은 `lt` 가 None(`axes.period_range`)."""
     drill: tuple[str, str] | None = None
 
     def out(self) -> dict[str, Any]:

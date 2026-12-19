@@ -11,6 +11,9 @@
     check     결정 하나가 무엇이 되나 — **아무것도 안 바꾼다**(미리 보기)
     apply     결정 하나를 원래 기능으로 처리한다 — **커밋하지 않는다**(검토함이 항목마다)
     undo      처리한 것을 되돌린다 — 원래 기능의 되돌리기 · 감사 기록으로. 없으면 None
+    shown_decisions  결정 기록의 물음 · 고른 값 이름 · 말을 보는 사람에게 맞게 — 그 사람이 못
+              보는 객체의 이름을 가린다(ADR 0112). 없으면 가릴 것이 있을 수 있는 사람에게는
+              이름 없이(무엇을 박았는지 모른다)
 
 등록은 `app/main.py` 의 `_register_extensions()` 한 곳에서 한다(`maintenance()` 등록과 같은
 무늬). 처리 길이 없는 종류(데이터 소스의 선 기다림 · 적용을 기다리는 계획)는 `check` 가 없고
@@ -23,7 +26,7 @@
 from __future__ import annotations
 
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -143,6 +146,17 @@ class Check:
     heavy: bool = False
 
 
+@dataclass(frozen=True)
+class Shown:
+    """결정 기록 한 줄을 **보는 사람에게** 보일 모양 — 물음 · 고른 값의 이름 · 처리 결과의 말.
+    셋 다 정한 때의 객체 이름을 박아 둔다(`ReviewDecision.question` · `choice_label` ·
+    `message` — 말은 정한 사람의 눈으로 지은 경고 · 거절 까닭이다)."""
+
+    question: str
+    choice_label: str
+    message: str
+
+
 @dataclass
 class Applied:
     """결정 하나를 처리한 결과."""
@@ -163,6 +177,9 @@ CheckOne = Callable[[Session, User, Item, str], Check]
 ApplyOne = Callable[[Session, User, Item, str, bool], Applied]
 #: (db, 사람, 되돌릴 것, 적용하나) → (되돌릴 수 있나, 말). 적용하면 처리까지 — 커밋하지 않는다.
 UndoOne = Callable[[Session, User, dict[str, Any], bool], tuple[bool, str]]
+#: (db, 보는 사람, 이 종류의 결정 기록들) → 결정 id → 그 사람에게 보일 물음 · 고른 값 이름 ·
+#: 말. **손댈 것만** 싣는다. 검토함은 가릴 것이 있을 수 있는 사람에게만 부른다.
+ShownDecisions = Callable[[Session, User, Sequence[Any]], dict[uuid.UUID, Shown]]
 
 
 @dataclass(frozen=True)
@@ -186,6 +203,13 @@ class Provider:
     이것으로 닫는다. 자동 확인도 서지 않는다."""
     maintenance_keys: tuple[str, ...] = ()
     """홈 「남은 일」 의 어느 줄이 이 종류인가 — 그 줄의 링크가 검토함의 이 종류로 간다."""
+    shown_decisions: ShownDecisions | None = None
+    """결정 기록의 물음 · 고른 값 이름 · 말을 **보는 사람의 눈으로**(ADR 0112) — 셋 다 정한
+    때의 객체 이름을 박아 두고(말은 정한 사람의 눈으로 지은 경고 · 거절 까닭), 결정 기록은 정한
+    사람 말고도 그 항목의 부서 관리자가 본다. 그 사람이 지금 못 보는 객체의 이름은 가려 준다.
+    **없으면** 가릴 것이 있을 수 있는 사람(부서로 좁힌 설치 · 타입 · 값 규칙에 걸리는 사람)에게
+    물음을 이름 없이, 고른 값 이름과 말을 비워 낸다 — 무엇을 박았는지 모르는 종류의 기록을
+    그대로 내면 새 종류 하나가 가린 이름을 낸다."""
     order: int = 100
 
 

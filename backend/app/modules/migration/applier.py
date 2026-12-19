@@ -15,7 +15,8 @@
 ## 순서
 
 1. 계획을 **다시 세워** 미리 본 지문과 견준다 — 다르면(그 사이 받는 쪽이 바뀜) 거절, 다시 미리
-   본다. 부서 맞춤표로 넣을 부서에 같은 식별자(부서 범위)가 이미 있으면 거절.
+   본다. 부서 맞춤표로 넣을 자리(받는 쪽에 있는 부서를 다른 부서 · 전역으로 보낸 것까지)에 같은
+   식별자(부서 범위)가 이미 있으면 거절.
 2. 정의 — 정의 가져오기(`importer.apply`)를 **원천 잠금 없이**(`source=""`) 부른다. 되돌릴
    스냅샷을 남긴다.
 3. 객체(id 그대로, 맞춘 것은 그 id 로) · 별칭 · 연도 → 관계 → 첨부(파일 본체) → 문서(지금
@@ -67,6 +68,9 @@ Progress = Callable[[str, int, int], None]
 REASON = "데이터 이관"
 #: 문서 판의 「어디서」 — 판 목록에서 사람이 쓴 판과 가른다.
 VIA = "데이터 이관"
+#: 연도 줄을 한 문장에 넣는 상한 — 줄마다 바인드 셋(id · 객체 · 해)이라 15,000개다(한 문장의
+#: 상한은 65,535개).
+YEAR_ROWS = 5000
 
 
 def _quiet(_stage: str, _done: int, _total: int) -> None:
@@ -86,11 +90,12 @@ def workspace_resolver(
     remaps: planner.Remaps,
     workspace_map: dict[str, str | None],
 ) -> tuple[Callable[[str | None], uuid.UUID | None], dict[str, str | None]]:
-    """**새로 만드는 객체**의 소유 부서 — 맞춤표에 적힌 것은 그대로(`null` 은 전역), 안 적힌
-    것은 같은 slug 의 부서, 없으면 전역. 이미 있는 객체는 제 부서 그대로다(계획이 정한다).
-    맞춤표의 부서는 이 설치에 있어야 하고, 식별자 범위가 부서인 타입의 새 객체를 넣을 부서에
-    **같은 식별자가 이미 있으면** 거절한다(같은 부서에 같은 식별자가 둘이 된다). (풀이 함수,
-    꾸러미 부서마다 정해진 slug)."""
+    """**새로 만드는 객체**의 소유 부서 — 맞춤표에 적힌 것은 그대로(`null` 은 전역 — 받는
+    쪽에 있는 부서도 다른 부서로 보낼 수 있다), 안 적힌 것은 같은 slug 의 부서, 없으면 전역.
+    이미 있는 객체는 제 부서 그대로다(계획이 정한다). 맞춤표의 부서는 이 설치에 있어야 하고,
+    맞춤표가 식별자 범위가 부서인 타입의 새 객체를 넣을 자리(부서 · 전역)에 **같은 식별자가
+    이미 있으면** 거절한다(같은 자리에 같은 식별자가 둘이 된다). (풀이 함수, 꾸러미 부서마다
+    정해진 slug)."""
     unknown = sorted(
         {str(dst) for dst in workspace_map.values() if dst} - set(ctx.target_workspaces)
     )
@@ -100,31 +105,6 @@ def workspace_resolver(
             "부서 맞춤표의 부서가 이 설치에 없습니다: " + ", ".join(unknown),
             details={"unknown": unknown},
         )
-    clashes: list[str] = []
-    for slug, wanted in remaps.scoped_creates.items():
-        target = workspace_map.get(slug)
-        if not target:
-            continue  # 전역으로 간다 — 계획이 전역의 같은 식별자를 이미 맞춰 보았다
-        workspace_id = ctx.target_workspaces[target][0]
-        for type_id, key in db.execute(
-            select(ObjectInstance.type_id, ObjectInstance.key).where(
-                ObjectInstance.owner_workspace_id == workspace_id,
-                ObjectInstance.deleted_at.is_(None),
-                any_of(ObjectInstance.type_id, list({one for one, _key in wanted})),
-                any_of(ObjectInstance.key, list({key for _type, key in wanted})),
-            )
-        ):
-            if (type_id, key) in set(wanted):
-                clashes.append(f"{ctx.target_slug_of.get(type_id)} {key} → {target}")
-    if clashes:
-        raise Conflict(
-            code("MIGRATION", 14),
-            "부서 맞춤표로 넣을 부서에 같은 식별자의 객체가 이미 있습니다(식별자 범위가 "
-            "부서인 "
-            f"타입) — 다른 부서를 선택하거나 전역으로 두세요: {', '.join(clashes[:10])}"
-            + (f" 외 {len(clashes) - 10}건" if len(clashes) > 10 else ""),
-            details={"clashes": clashes[:100]},
-        )
 
     def resolve(slug: str | None) -> uuid.UUID | None:
         if not slug:
@@ -133,6 +113,32 @@ def workspace_resolver(
             target = workspace_map[slug]
             return ctx.target_workspaces[target][0] if target else None
         return ctx.default_workspace(slug)
+
+    # 계획은 새 객체를 맞춤 전의 자리(같은 slug 의 부서, 없으면 전역)에서만 같은 식별자로 맞춰
+    # 보았다 — 맞춤표가 **다른 자리**로 보내는 부서는 그 자리에서 다시 본다. 예전에는 받는 쪽에
+    # 없는 부서만 다시 보아, 있는 부서를 다른 부서 · 전역으로 보내면 같은 식별자가 둘 생겼다
+    # (2026-12-19 점검 J3).
+    moved = {
+        slug: resolve(slug)
+        for slug in workspace_map
+        if slug and resolve(slug) != ctx.default_workspace(slug)
+    }
+    placed, total = planner.placed_key_clashes(db, ctx, moved)
+    if total:
+        clashes = [
+            f"{type_slug} {key}({slug} → {workspace_map.get(slug) or '전역'})"
+            for slug, type_slug, key in placed
+        ]
+        raise Conflict(
+            code("MIGRATION", 14),
+            "부서 맞춤표에 따라 새 객체가 들어갈 자리(부서 · 전역)에 같은 식별자의 객체가 "
+            "이미 있습니다(식별자 범위가 부서인 타입) — 다른 부서를 선택하거나 「맞추지 "
+            "않음」 으로 두세요(같은 slug 의 부서, 없으면 전역 — 미리 보기가 확인한 자리로 "
+            "갑니다): "
+            + ", ".join(clashes[:10])
+            + (f" 외 {total - 10}건" if total > 10 else ""),
+            details={"clashes": clashes[:100]},
+        )
 
     twins = planner.key_clashes(remaps.key_groups, resolve)
     if twins:
@@ -385,10 +391,13 @@ def _objects(
                 )
         for recorder in recorders.values():
             recorder.flush()
-        if years:
+        # 연도도 나눠 넣는다 — 연도 수에는 상한이 없어, 객체 묶음의 연도를 한 문장에 넣으면
+        # 객체당 평균 22해를 넘을 때 바인드가 65,535개를 넘어 적용 전체가 실패했다
+        # (2026-12-19 점검 J4).
+        for at in range(0, len(years), YEAR_ROWS):
             db.execute(
                 pg_insert(ObjectYear)
-                .values(years)
+                .values(years[at : at + YEAR_ROWS])
                 .on_conflict_do_nothing(constraint="uq_object_years_object_year")
             )
         for group in (alias_updates, verify_updates):
@@ -445,12 +454,19 @@ def _relations(
     progress: Progress,
 ) -> dict[str, int]:
     """관계 — 새 선은 만든 때를 꾸러미의 것으로, 고친 선은 속성을 **합쳐**(받는 쪽에만 있는
-    칸은 남긴다) 쓴다. 고친 때는 적용한 때."""
+    칸은 남긴다) 쓴다. 고친 때는 적용한 때.
+
+    묶음마다 기간이 그대로인 고침 → **기간을 바꾸는 고침(줄 차례대로 하나씩)** → 새 선 차례로
+    쓴다. 판정이 그 차례로 앞의 결과를 보고 겹침을 걸렀으니(`planner.relation_decisions`),
+    같은 차례로 써야 줄이기 전의 기간과 새 선이 잠깐이라도 겹쳐 배제 제약
+    (`ex_object_relations_period`)이 적용 전체를 거절하는 일이 없다(2026-12-19 점검 J2)."""
     out = _section()
-    for batch in planner.relation_decisions(db, ctx, remaps, None, progress):
+    # 개수 제약을 셀 끝은 판정이 세기 전에 잠근다(`lock_ends` — 화면의 관계 추가와 같은 잠금).
+    for batch in planner.relation_decisions(db, ctx, remaps, None, progress, lock_ends=True):
         creates: list[dict[str, Any]] = []
         plain: list[dict[str, Any]] = []
         pinned: list[dict[str, Any]] = []
+        moved: list[dict[str, Any]] = []
         for one in batch:
             if one.action not in _DONE:
                 continue
@@ -484,14 +500,19 @@ def _relations(
                 )
             elif pins["pinned_revision"] is None and pins["pinned_at"] is None:
                 # 고정이 비어 온 선 — 받는 쪽 트리거가 박은 것을 그대로 둔다.
-                plain.append({"id": one.target_id, **values})
+                (moved if one.moved else plain).append({"id": one.target_id, **values})
             else:
-                pinned.append({"id": one.target_id, **values, **pins})
-        if creates:
-            db.execute(insert(ObjectRelation), creates)
+                (moved if one.moved else pinned).append(
+                    {"id": one.target_id, **values, **pins}
+                )
         for group in (plain, pinned):
             if group:
                 db.execute(update(ObjectRelation), group)
+        for change in moved:
+            # 하나씩 — 칸이 다른 줄을 한 번에 넘기면 칸 모양마다 따로 모아 차례가 섞인다.
+            db.execute(update(ObjectRelation), [change])
+        if creates:
+            db.execute(insert(ObjectRelation), creates)
     return out
 
 

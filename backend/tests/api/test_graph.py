@@ -12,8 +12,12 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import event
+from sqlalchemy.orm import Session
 
+from app.database import engine
 from app.modules.graph import routes
+from app.shared import querycap
 from tests.api.conftest import Signed, graph_counted
 from tests.api.test_ontology import (
     _link,
@@ -286,6 +290,98 @@ def test_검색은_타입을_가리지_않는다(
     hits = client.get("/api/graph/search", params={"q": stamp}, headers=member.headers).json()
     assert {hit["label"] for hit in hits} == {f"볼트-{stamp}", f"볼트공업-{stamp}"}
     assert {hit["type_slug"] for hit in hits} == {part, vendor}
+
+
+def test_시작점_찾기는_두_글자부터_글자_그대로_시간_상한_안에서(
+    client: TestClient, admin: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """통합 검색과 같은 길이다(2026-12-19 점검) — 한 글자는 빈 결과(거의 모든 행이 걸려 찾기가
+    아니고, 화면은 글자를 칠 때마다 묻는다), `%` · `_` 는 글자 그대로, 질의 시간 상한
+    (`querycap`)을 건다."""
+    part = _make_type(client, admin, label="부품")
+    stamp = uuid.uuid4().hex[:6]
+    literal = _make_object(client, admin, part, label=f"BT{stamp}_1")
+    _make_object(client, admin, part, label=f"BT{stamp}x1")
+    percent = _make_object(client, admin, part, label=f"할인{stamp}50%")
+    _make_object(client, admin, part, label=f"할인{stamp}500")
+    calls: list[str] = []
+    original = querycap.cap
+
+    def counted(db: Session) -> None:
+        calls.append("cap")
+        original(db)
+
+    monkeypatch.setattr(querycap, "cap", counted)
+
+    def hits(q: str) -> list[str]:
+        got = client.get("/api/graph/search", params={"q": q}, headers=admin.headers)
+        assert got.status_code == 200, got.text
+        return [hit["id"] for hit in got.json()]
+
+    assert hits(f"{stamp}_1") == [literal["id"]]
+    assert hits(f"{stamp}50%") == [percent["id"]]
+    assert calls, "시작점 찾기가 질의 시간 상한을 걸지 않았다"
+    # 한 글자 — 그 글자가 든 객체가 있어도 빈 결과이고, 묻지도 않는다.
+    calls.clear()
+    assert hits(" B ") == []
+    assert calls == []
+
+
+def test_시작점_찾기는_이름_식별자_별칭을_따로_물어_색인을_탄다(
+    client: TestClient, admin: Signed
+) -> None:
+    """이름 ILIKE · 식별자 ILIKE · 별칭 하위 질의를 한 OR 로 묶으면 trigram 색인을 못 타고
+    객체 표 전체를 훑는다 — 2,000만 건이면 드문 말 하나에 수십 초다(2026-12-19 점검).
+    실제 요청이 보낸 문장을 받아, 통째로 훑기를 끈 계획이 칸마다 따로 묻고(OR · 하위 질의
+    거르기가 없다) 이름 · 별칭의 trigram 색인을 타는지 본다(시험 DB 는 작아서 그냥 두면
+    통째로 훑는 쪽이 싸다 — 식별자 쪽은 식별자가 있는 행이 몇 안 되어 다른 색인을 고를 수
+    있다)."""
+    part = _make_type(client, admin, label="부품")
+    stamp = uuid.uuid4().hex[:6]
+    made = _make_object(client, admin, part, label=f"BOLT{stamp}")
+    seen: list[tuple[str, Any]] = []
+
+    def grab(_conn: Any, _cursor: Any, statement: str, parameters: Any, *_rest: Any) -> None:
+        if "FROM objects" in statement and "ILIKE" in statement:
+            seen.append((statement, parameters))
+
+    event.listen(engine, "before_cursor_execute", grab)
+    try:
+        got = client.get(
+            "/api/graph/search", params={"q": f"bolt{stamp}"}, headers=admin.headers
+        )
+    finally:
+        event.remove(engine, "before_cursor_execute", grab)
+    assert got.status_code == 200, got.text
+    assert [hit["id"] for hit in got.json()] == [made["id"]]
+    assert seen, "찾기 문장을 못 잡았다"
+    statement, parameters = seen[0]
+    with engine.connect() as connection:
+        connection.exec_driver_sql("SET enable_seqscan = off")
+        plan = "\n".join(
+            str(row[0])
+            for row in connection.exec_driver_sql(f"EXPLAIN {statement}", parameters)
+        )
+        connection.rollback()
+    for index in ("ix_objects_label_trgm", "ix_object_aliases_value_trgm"):
+        assert index in plan, plan
+    assert "SubPlan" not in plan and " OR " not in plan, plan
+
+
+def test_타입_전부의_이름_거르기도_글자_그대로(client: TestClient, admin: Signed) -> None:
+    """`%` · `_` 는 글자 그대로다 — 「A_1」 이 「A 와 1 사이 아무 글자」 로 읽혀 「Ax1」 까지
+    그리면 거르기가 거짓말을 한다(시작점 찾기와 같은 점검, 2026-12-19)."""
+    part = _make_type(client, admin, label="부품")
+    stamp = uuid.uuid4().hex[:6]
+    literal = _make_object(client, admin, part, label=f"{stamp}_1")
+    _make_object(client, admin, part, label=f"{stamp}x1")
+    got = client.get(
+        "/api/graph/subgraph", params={"types": part, "q": f"{stamp}_1"}, headers=admin.headers
+    )
+    assert got.status_code == 200, got.text
+    body = got.json()
+    assert [node["id"] for node in body["nodes"]] == [literal["id"]]
+    assert body["total"] == 1
 
 
 def test_타입_전부는_쪽_단위로_주고_전체_수를_말한다(

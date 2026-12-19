@@ -4,6 +4,7 @@
     digest     항목 id · 지문을 만드는 짧은 해시
     Editable   「이 사람이 이 부서 것을 고칠 수 있나」 — 부서마다 한 번만 묻는다
     ignored    결정 기록에만 기억하는 「무시」 — (항목, 지문). 지문이 바뀌면 다시 뜬다
+    unseen     결정 기록에 박힌 객체 중 보는 사람이 지금 못 보는 것(`Provider.shown_decisions`)
 
 제공자마다 따로 적으면 같은 「무시」 가 종류마다 다른 뜻이 된다(어느 것은 지문을 보고 어느
 것은 안 본다).
@@ -13,12 +14,16 @@ from __future__ import annotations
 
 import hashlib
 import uuid
+from collections.abc import Iterable
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
+from app.modules.objects import system
+from app.modules.objects.models import ObjectInstance
 from app.modules.review.models import ReviewDecision
+from app.shared.batches import chunks
 from app.shared.errors import AppError, code
 from app.shared.permissions import require_owner_edit
 
@@ -65,3 +70,22 @@ def ignored(db: Session, kind: str) -> set[tuple[str, str]]:
             )
         )
     }
+
+
+def unseen(db: Session, viewer: User, ids: Iterable[uuid.UUID]) -> set[uuid.UUID]:
+    """ids 중 보는 사람이 **지금 못 보는** 객체 — 가시성 밖(`system.hidden_objects` — 부서
+    범위와 열람 제한의 타입 · 값 규칙)이거나 객체 표에 없는 것(영구 삭제 — 그때 그 사람에게
+    보였는지 다시 확인할 수 없다).
+
+    결정 기록은 정한 때의 객체 이름을 물음 · 고른 값 이름에 박아 두고, 정한 사람 말고도 그
+    항목의 부서 관리자가 본다 — 그 이름을 가릴지가 이것이다(`Provider.shown_decisions`, ADR
+    0112). 검토함은 가릴 것이 있을 수 있는 사람에게만 묻는다."""
+    wanted = set(ids)
+    if not wanted:
+        return set()
+    present: set[uuid.UUID] = set()
+    for part in chunks(sorted(wanted)):
+        present.update(
+            db.scalars(select(ObjectInstance.id).where(ObjectInstance.id.in_(part)))
+        )
+    return system.hidden_objects(db, viewer, present) | (wanted - present)

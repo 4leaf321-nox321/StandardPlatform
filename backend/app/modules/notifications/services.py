@@ -91,6 +91,54 @@ NOTICE_EVERY = timedelta(hours=20)
 하루에 한 번쯤이면 잊지 않게 하면서 종을 잡음으로 만들지 않는다(`files/gc.HALT_NOTICE_EVERY` 와
 같은 생각)."""
 
+#: 알림 칸의 길이(`Notification.title` · `link`). 넘친 한 통은 DB 가 거절하고, 그러면
+#: 같은 트랜잭션의 일과 함께 모은 다른 알림까지 사라진다 — 객체 이름 · 글 제목 · 행동
+#: 이름은 저마다 200자까지라 말을 붙이면 칸을 넘는다(2026-12-19 점검: 긴 제목 글의 댓글 ·
+#: 이름이 긴 객체의 행동 미리 보기가 500, 한 커밋의 지켜보기 알림이 모두 사라짐, 긴 한글
+#: 거르기 값의 분석 링크로 지표의 훑기가 거듭 실패). 그래서 저장하는 이 한 곳에서
+#: 맞춘다(`fit_title` · `fit_link`).
+TITLE_MAX = 200
+LINK_MAX = 300
+#: 넘친 제목을 줄일 때 끝에서 남기는 글자 수 — 우리말 제목은 끝(「…에 댓글을
+#: 작성했습니다」 · 「「단종 처리」 실행」 · 「새로 3건」)이 무슨 일인지 말하므로
+#: 가운데(이름 · 글 제목)를 줄인다.
+TITLE_TAIL = 50
+#: 「이름 — 무슨 일」 제목에서 이름과 무슨 일 사이(`titled`).
+TITLE_SEP = " — "
+#: `titled` 가 이름을 줄여도 남기는 글자 수 — 무슨 일까지 길 때(행동 이름도 200자까지).
+NAME_MIN = 20
+
+
+def fit_title(title: str) -> str:
+    """제목을 칸(`TITLE_MAX`)에 맞춘다 — 넘치면 **가운데를** 「…」 로 줄인다. 앞은 누가 ·
+    무엇이, 끝은 무슨 일인지 말한다."""
+    if len(title) <= TITLE_MAX:
+        return title
+    head = TITLE_MAX - 1 - TITLE_TAIL
+    return f"{title[:head]}…{title[-TITLE_TAIL:]}"
+
+
+def fit_link(link: str | None) -> str | None:
+    """링크를 칸(`LINK_MAX`)에 맞춘다 — **자르지 않는다**(잘린 주소는 깨지거나 다른 것을 연다).
+    넘치면 같은 화면의 주소(물음표 앞)로, 그것도 넘치면 링크 없이."""
+    if link is None or len(link) <= LINK_MAX:
+        return link
+    page = link.split("?", 1)[0].split("#", 1)[0]
+    return page if page and len(page) <= LINK_MAX else None
+
+
+def titled(name: str, what: str) -> str:
+    """「이름 — 무슨 일」 제목 — 넘치면 **이름을 먼저 줄여** 무슨 일이 남게 한다(지켜보기 ·
+    관계 알림). 무슨 일까지 길면 이름은 `NAME_MIN` 자까지만 줄이고 나머지는 `fit_title` 이
+    맞춘다."""
+    title = f"{name}{TITLE_SEP}{what}"
+    if len(title) <= TITLE_MAX:
+        return title
+    room = max(TITLE_MAX - len(TITLE_SEP) - len(what), NAME_MIN)
+    if len(name) > room:
+        name = f"{name[: room - 1]}…"
+    return fit_title(f"{name}{TITLE_SEP}{what}")
+
 
 def notify(
     db: Session,
@@ -102,8 +150,15 @@ def notify(
     link: str | None = None,
 ) -> Notification:
     """알림 하나. **부르는 쪽이 커밋한다** — 그 변경과 같은 트랜잭션에 있어야
-    "알림은 갔는데 변경은 롤백된" 상태가 안 생긴다."""
-    row = Notification(user_id=user_id, kind=kind, title=title, body=body, link=link)
+    "알림은 갔는데 변경은 롤백된" 상태가 안 생긴다. 제목 · 링크는 칸에 맞춘다(`fit_title` ·
+    `fit_link`) — 넘친 한 통이 그 트랜잭션의 일까지 되돌리지 않게."""
+    row = Notification(
+        user_id=user_id,
+        kind=kind,
+        title=fit_title(title),
+        body=body,
+        link=fit_link(link),
+    )
     db.add(row)
     return row
 
@@ -154,7 +209,9 @@ def notify_system_admins_once(
     때까지 차례마다 다시 선다 — 그때마다 알리면 1분에 하나씩 쌓이고, 사람은 그 종류를 통째로
     지운다. 무엇이 「같은 알림」 인지는 부르는 쪽이 제목 · 링크로 정한다(웹훅은 링크에 웹훅 id
     를 싣는다 — 이름은 겹칠 수 있다). 시각은 DB 에 남은 알림으로 본다 — 워커를 다시 띄워도, 두
-    서버의 워커가 함께 봐도 한 번이다."""
+    서버의 워커가 함께 봐도 한 번이다. 견주는 것은 **칸에 맞춘** 제목 · 링크다 — 저장된
+    그대로와 견줘야 이름이 긴 웹훅의 알림도 한 번이다."""
+    title, link = fit_title(title), fit_link(link)
     same = [
         Notification.kind == kind,
         Notification.title == title,

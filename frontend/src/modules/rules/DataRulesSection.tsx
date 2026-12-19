@@ -3,8 +3,9 @@
  * 근거 · 범위. 하나를 펼치면 위반 객체(처음 본 때)와 「목록에서 보기」 · 「지금 확인」 ·
  * 「알림 받기」.
  *
- * 위반 수는 **보는 사람의 눈으로** 다시 센 것이다 — 볼 수 없는 칸을 쓰는 규칙은 수가 없고(—),
- * 볼 수 없는 객체는 목록에 나오지 않는다. 규칙을 만들고 수정하는 것은 그 범위의 관리자다.
+ * 위반 수 · 「새 위반」 은 **보는 사람의 눈으로** 다시 센 것이다 — 볼 수 없는 칸을 쓰는 규칙은
+ * 나오지 않고, 볼 수 없는 객체는 목록에 나오지 않는다. 규칙을 만들고 수정하는 것은 그 범위의
+ * 관리자다.
  */
 
 import { useEffect, useState } from 'react'
@@ -12,7 +13,7 @@ import { Link, useLocation } from 'react-router-dom'
 import { Bell, BellOff, ChevronDown, ChevronRight, ShieldAlert } from 'lucide-react'
 
 import { ruleApi, runText } from '@/modules/rules/api'
-import type { DataRule, RuleSeverity } from '@/modules/rules/api'
+import type { DataRule, DataRuleCheck, RuleSeverity } from '@/modules/rules/api'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { Badge } from '@/shared/components/ui/badge'
 import { Button } from '@/shared/components/ui/button'
@@ -151,13 +152,13 @@ function RuleDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
     severity: RuleSeverity
   } | null>(null)
 
-  async function act(step: () => Promise<unknown>, after?: string) {
+  async function act(step: () => Promise<unknown>, after?: string | ((done: unknown) => string)) {
     setBusy(true)
     setError(null)
     setNote(null)
     try {
-      await step()
-      if (after) setNote(after)
+      const done = await step()
+      if (after) setNote(typeof after === 'function' ? after(done) : after)
       detail.reload()
       onChanged()
     } catch (caught) {
@@ -200,18 +201,28 @@ function RuleDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
           </Button>
         )}
         {rule.can_edit && rule.is_active && (
+          // 확인이 대기 중이면 비활성화 — 그 확인이 시작될 때의 조건으로 세므로 더 넣어도 같은
+          // 확인이 하나뿐인 워커에 줄을 설 뿐이다(서버도 더 넣지 않는다).
           <Button
             size="sm"
             variant="outline"
-            disabled={busy}
+            disabled={busy || rule.check_queued}
+            title={
+              rule.check_queued
+                ? '확인이 대기 중입니다 — 작업이 시작되면 다시 실행할 수 있습니다.'
+                : undefined
+            }
             onClick={() =>
               void act(
                 () => ruleApi.check(rule.id),
-                '확인을 시작했습니다 — 작업이 끝나면 수가 바뀝니다.',
+                (done) =>
+                  (done as DataRuleCheck | undefined)?.already
+                    ? '이미 대기 중인 확인이 있습니다 — 그 작업이 끝나면 수가 바뀝니다.'
+                    : '확인을 시작했습니다 — 작업이 끝나면 수가 바뀝니다.',
               )
             }
           >
-            지금 확인
+            {rule.check_queued ? '확인 대기 중' : '지금 확인'}
           </Button>
         )}
         {rule.can_edit && (
@@ -318,7 +329,9 @@ function RuleDetail({ id, onChanged }: { id: string; onChanged: () => void }) {
         {shownDateTime(rule.created_at)}
         {rule.via === 'mcp' && ' · AI 가 사람의 확인을 받고 저장'}
       </p>
-      {rule.last_run && rule.last_run.state !== 'ok' && rule.last_run.message && (
+      {/* 끝까지 센 확인의 말(넘었다가 내려와 기준선으로 다시 셈 · 알리지 못함)도 — 서버는 그 말을
+          모든 것을 보는 사람에게만 싣는다(밤의 전체 수에 따라 서는 말이다). */}
+      {rule.last_run?.message && (
         <p className="text-amber-700 dark:text-amber-400 text-xs">{rule.last_run.message}</p>
       )}
       {rule.hidden_note && <p className="text-muted-foreground text-xs">{rule.hidden_note}</p>}

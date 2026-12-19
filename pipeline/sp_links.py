@@ -557,9 +557,18 @@ def _bridge(
     fields: dict[str, Any] = {}
     texts: list[str] = []
     order = {one.name: index for index, one in enumerate(source.columns, start=1)}
+    # 엑셀 표시 형식(셀에는 숫자만) — 정의 초안과 같이 넘긴다. 안 넘기던 때는 「사용량(%)」
+    # % 서식 칸(셀 0.25)을 배율 없이 단위 % 로 초안해 0.25% 로 들어갔다(0.4.124 점검).
+    layout = source.table.layout
     for name in bridge["edge_fields"]:
         guess = sp_profile._guess(
-            name, values[name], show_values=show_values, enum_limit=sp_profile.ENUM_LIMIT
+            name,
+            values[name],
+            show_values=show_values,
+            enum_limit=sp_profile.ENUM_LIMIT,
+            format_unit=(layout.get("format_units") or {}).get(name, ""),
+            percent=name in (layout.get("percent") or []),
+            format_divisor=(layout.get("format_divisors") or {}).get(name, 1),
         )
         key = sp_profile.key_of(name, order[name])
         properties.append({"key": key, **guess})

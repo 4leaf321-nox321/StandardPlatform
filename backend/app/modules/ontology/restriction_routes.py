@@ -8,6 +8,7 @@
 from __future__ import annotations
 
 import uuid
+from collections.abc import Mapping
 
 from fastapi import APIRouter, Depends, Query, Response
 from sqlalchemy import select
@@ -16,7 +17,7 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.modules.accounts.models import User
 from app.modules.objects.services import properties_of
-from app.modules.ontology import restrictions
+from app.modules.ontology import restriction_workspaces, restrictions
 from app.modules.ontology.models import ObjectType, ViewRestriction
 from app.modules.ontology.schemas import (
     ViewRestrictionIn,
@@ -26,7 +27,7 @@ from app.modules.ontology.schemas import (
     ViewRestrictionWorkspaceOut,
 )
 from app.modules.semantic import services as semantic
-from app.modules.workspaces.models import Workspace, WorkspaceMember
+from app.modules.workspaces.models import WorkspaceMember
 from app.shared import viewlimits
 from app.shared.auth import current_user, require_system_admin
 
@@ -43,13 +44,11 @@ def _outs(db: Session, user: User, rows: list[ViewRestriction]) -> list[ViewRest
             select(ObjectType).where(ObjectType.id.in_({one.type_id for one in rows}))
         )
     }
-    workspace_ids = {
-        uuid.UUID(one) for row in rows for one in row.workspace_ids if _is_uuid(one)
-    }
-    workspaces = {
-        str(row.id): row
-        for row in db.scalars(select(Workspace).where(Workspace.id.in_(workspace_ids)))
-    }
+    # 부서마다 보관인가 · 구성원 몇 명 — 통폐합 · 보관 뒤 이름만 보이면 「볼 수 있는 부서:
+    # 구매팀」 이 멀쩡해 보여 원인을 못 찾는다(2026-12-19 점검).
+    states = restriction_workspaces.workspace_states(
+        db, {one for row in rows for one in row.workspace_ids}
+    )
     people = {
         one.id: (one.display_name or one.email)
         for one in db.scalars(
@@ -89,13 +88,12 @@ def _outs(db: Session, user: User, rows: list[ViewRestriction]) -> list[ViewRest
                 key_label=labels.get(row.type_id, {}).get(row.key, row.key),
                 values=list(row.values or []),
                 workspaces=[
-                    ViewRestrictionWorkspaceOut(slug=found.slug, name=found.name)
-                    if (found := workspaces.get(one)) is not None
-                    else ViewRestrictionWorkspaceOut(slug=None, name=GONE_WORKSPACE)
+                    _workspace_out(one, states, user.is_system_admin)
                     for one in row.workspace_ids
                 ],
                 note=row.note,
                 applies_to_me=not user.is_system_admin and not (mine & set(row.workspace_ids)),
+                stranded=restriction_workspaces.stranded(row, states),
                 created_by_label=people.get(row.created_by_id) if row.created_by_id else None,
                 created_at=row.created_at,
                 updated_at=row.updated_at,
@@ -104,12 +102,21 @@ def _outs(db: Session, user: User, rows: list[ViewRestriction]) -> list[ViewRest
     return out
 
 
-def _is_uuid(value: str) -> bool:
-    try:
-        uuid.UUID(value)
-    except ValueError:
-        return False
-    return True
+def _workspace_out(
+    one: str, states: Mapping[str, restriction_workspaces.WorkspaceState], admin: bool
+) -> ViewRestrictionWorkspaceOut:
+    """볼 수 있는 부서 하나 — 구성원 수는 시스템 관리자에게만(규칙을 고칠 사람이다)."""
+    found = states.get(one)
+    if found is None:
+        return ViewRestrictionWorkspaceOut(
+            slug=None, name=GONE_WORKSPACE, is_active=None, member_count=0 if admin else None
+        )
+    return ViewRestrictionWorkspaceOut(
+        slug=found.slug,
+        name=found.name,
+        is_active=found.is_active,
+        member_count=found.members if admin else None,
+    )
 
 
 def _resync(db: Session, user: User, row: ViewRestriction) -> None:
@@ -135,7 +142,21 @@ def view_restrictions(
             ObjectType.slug == type_slug
         )
     items = _outs(db, user, list(db.scalars(query)))
-    return ViewRestrictionsOut(items=items, total=len(items))
+    return ViewRestrictionsOut(
+        items=items, total=len(items), workspace_choices=_choices(db, user)
+    )
+
+
+def _choices(db: Session, user: User) -> list[ViewRestrictionWorkspaceOut] | None:
+    """규칙 창이 고를 부서마다 지금 — 규칙의 부서와 같은 셈(`workspace_states`). 규칙을 고칠
+    사람(시스템 관리자)에게만 — 다른 사람에게는 구성원 수를 주지 않는다(`_workspace_out`)."""
+    if not user.is_system_admin:
+        return None
+    states = restriction_workspaces.workspace_states(db)
+    return [
+        _workspace_out(one, states, True)
+        for one in sorted(states, key=lambda one: (states[one].name, states[one].slug))
+    ]
 
 
 @router.post("", response_model=ViewRestrictionOut, status_code=201)

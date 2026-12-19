@@ -358,3 +358,49 @@ def test_파일대로_맞춤이_끊은_선도_두_끝을_지켜보는_사람에�
     history = client.get(f"/api/objects/{part}/{two['id']}/history", headers=admin.headers)
     assert history.status_code == 200, history.text
     assert "파일대로 맞춤" in history.text, history.text
+
+
+def test_이름이_긴_객체도_알림이_오고_같은_저장의_다른_알림을_막지_않는다(
+    client: TestClient, admin: Signed, manager: Signed
+) -> None:
+    """이름은 200자까지인데(회의록 · 논문 제목) 알림 제목은 이름 뒤에 말을 붙인다 — 칸(200자)을
+    넘친 한 통 때문에 그 커밋의 지켜보기 알림이 짧은 이름 객체 것까지 모두 사라졌다(2026-12-19
+    점검). 이름을 먼저 줄여 무슨 일이 남게 한다 — 선의 일도 같다."""
+    part = _make_type(client, admin, label="회의록")
+    kind = _make_relation(client, admin, "refers", label="참조")
+    name = "2026년 12월 정기 품질 회의 결과 및 후속 조치 " + "가" * 200
+    name = name[:200]
+    long_one = _make_object(client, admin, part, label=name)
+    short_one = _make_object(client, admin, part, label="짧은 회의록")
+    for one in (long_one, short_one):
+        assert _watch(client, manager, part, one["id"], True).status_code == 200
+    before = len(notifications_of(client, manager, "object.changed"))
+
+    # 한 번의 저장(일괄 수정) — 그 커밋의 알림은 한 번에 모아 넣는다.
+    edited = client.post(
+        f"/api/objects/{part}/bulk-edit",
+        json={
+            "ids": [long_one["id"], short_one["id"]],
+            "field": "status",
+            "value": "deprecated",
+            "apply": True,
+        },
+        headers=admin.headers,
+    )
+    assert edited.status_code == 200, edited.text
+    got = notifications_of(client, manager, "object.changed")
+    assert len(got) == before + 2, [one["title"] for one in got[:2]]
+    titles = {one["title"] for one in got[:2]}
+    assert "짧은 회의록 — 값이 수정됐습니다" in titles
+    (shortened,) = titles - {"짧은 회의록 — 값이 수정됐습니다"}
+    assert len(shortened) == 200
+    assert shortened.startswith(name[:150]) and shortened.endswith("… — 값이 수정됐습니다")
+
+    made = _link(client, admin, part, long_one["id"], kind, short_one["id"])
+    assert made.status_code == 201, made.text
+    got = notifications_of(client, manager, "object.changed")
+    assert len(got) == before + 4
+    linked = {one["title"] for one in got[:2]}
+    assert "짧은 회의록 — 관계가 추가됐습니다" in linked
+    (shortened,) = linked - {"짧은 회의록 — 관계가 추가됐습니다"}
+    assert len(shortened) == 200 and shortened.endswith("… — 관계가 추가됐습니다")

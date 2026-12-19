@@ -336,10 +336,15 @@ def decision_record(
     reason: str = "",
     decided_by: str = "",
     confirms_ontology: bool = False,
+    columns: list[str] | None = None,
+    source: str = "",
 ) -> str:
     """**사람이 정한 것**을 결정기록에 적는다 — 미해결의 답, 버린 열, 정의 확정.
     `confirms_ontology=true` 는 사람이 **지금의 02-정의/ontology.json** 을 확정했다고
-    말했을 때만."""
+    말했을 때만. 대응에 안 쓴 열을 정했으면(버림 · 나중에) `columns` 에 그 열 이름을 **원천
+    머리글 그대로**, `source` 에 그 원천 파일 이름(`00-원천/` 안) — 작업 상태 · 변환 보고서는
+    이 이름과 정확히 견준다(결정 글에 이름을 적는 것만으로는 「결정기록에 있음」 이 되지
+    않는다)."""
     return sp_work.record(
         _work(work),
         topic=topic,
@@ -347,6 +352,8 @@ def decision_record(
         reason=reason,
         decided_by=decided_by,
         confirms_ontology=confirms_ontology,
+        columns=columns or (),
+        source=source,
     )
 
 
@@ -364,12 +371,14 @@ def source_profile(
     sheet: str = "",
 ) -> str:
     """원천 표(CSV · 엑셀 .xlsx) 조사를 **계산**한다 — 표 모양(두 줄 머리글 · 합친 칸 · 숨긴
-    행 · 소계 행 · 엑셀 표시 형식의 단위 — 있으면 「0. 표 모양」 을 먼저 사람에게) · 행 단위 ·
+    행 · 소계 행 · 수식 오류 값(빈칸으로 읽음) · 엑셀 표시 형식의 단위 · % · 끝 쉼표 — 있으면
+    「0. 표 모양」 을 먼저 사람에게) · 행 단위 ·
     몇 대 몇 · 갈리는 열 · 형식(섞인 단위) · 이름의 조각 · 고를 값 · 날짜 · 코어 대조. 결과는
     `01-조사/<이름>.profile.txt · .json` 에도 남는다. **정의 초안**(`<이름>.draft.json` —
-    식별자 · 이름 열, 칸마다 종류 · 단위 · 고를 값 · 근거 `_why` · 원천 열의 `help`, 단위
-    떼기 · 바꾸기 대응 `_number`, 사람에게 물을 제안 `_suggest`(pattern · unique), 잇는 표
-    후보 `_bridge`)도 함께 쓴다 — 정의(`ontology.json`)는 여기서 시작한다.
+    식별자 · 이름 열, 칸마다 종류(날짜와 시각 포함) · 단위 · 고를 값 · 근거 `_why` · 원천 열의
+    `help`, 단위 떼기 · 바꾸기 · 표시 형식의 배수(% · 끝 쉼표) 대응 `_number`, 사람에게 물을
+    제안 `_suggest`(pattern · unique), 잇는 표 후보 `_bridge`)도 함께 쓴다 — 정의
+    (`ontology.json`)는 여기서 시작한다.
 
     - `show_values=true` 면 고를 값 · 조각 값을 그대로 — 정의에 고를 값을 적을 때
     - `match=["열=<type_slug>"]` 플랫폼의 그 타입 식별자와 대조,
@@ -817,7 +826,9 @@ def run_compare(work: str, gold: str, run: str, record: bool = False) -> dict[st
     줄은 플랫폼 계획과 같은 규칙(id → 식별자 → 옛 식별자, 식별자 없는 행만 이름)으로 맞추고,
     타입마다 맞춘 · **빠진** · 더 생긴 행, 칸 일치율(틀린 칸 · 빠진 칸), 틀린 참조, 관계의 틀린
     연결, 미해결, **확신도 구간별 정답률**, 정의(타입 · 속성 · 관계 종류)를 낸다. 날짜는 표기가
-    달라도 같은 날이면 같다.
+    달라도 같은 날이면 같다. 식별자 · 관계 끝 · 참조는 플랫폼처럼 글자 그대로(앞뒤 빈칸만 뗀다)
+    맞추고, 대소문자만 다른 것은 맞춤이 아니라 「대소문자만 다름」 으로 따로 센다(플랫폼에서는
+    다른 객체가 된다).
 
     `summary` 를 사람에게 그대로 보인다. `record=true` 면 결정기록에 `record_line` 한 줄을
     남긴다 — 지시문 · 모델을 바꿔 표본을 다시 뽑았을 때(같은 모양으로 쌓여 추세가 보인다).

@@ -847,3 +847,29 @@ def test_지표_그림_자리는_올릴_파일로_보지_않는다(tmp_path: Pat
     assert sp_docpush.unconverted(body) == []
     (one,) = sp_docpush.prepare(tmp_path, [_item(_doc(tmp_path, "지표", body))])
     assert one.problems == [] and one.images == {}
+
+
+# --- 되돌릴 수 없는 판(2026-12-19 재점검) --------------------------------------------
+
+
+def test_되돌릴_수_없음의_까닭에_병합만_한_판도_든다(monkeypatch: pytest.MonkeyPatch) -> None:
+    """삭제 표식의 병합만 한 판(코어 구독 · `pull` 로 받은 허브 묶음)도 플랫폼이 `undoable` 을
+    거짓으로 주고 `runs` 가 「(되돌릴 수 없음)」 을 붙인다 — 병합은 되돌리지 않아 되돌릴
+    줄이 없다. README 의 `runs` 줄이 「이미 되돌렸거나 기록 보관 기간이 지난 것」 만 말해,
+    README 를 읽는 키트 쪽 AI 가 그 판을 「이미 되돌린 판」 · 「기록이 지워진 판」 으로
+    옮겼다(플랫폼 MCP 의 `bundle_runs` · GUIDE 와 같은 말로 고쳤다)."""
+    merged_only = {
+        "id": str(uuid.uuid4()),
+        "at": "2026-12-19T09:00:00+09:00",
+        "actor": "관리자",
+        "label": "코어 구독",
+        "undoable": False,
+        "undone_at": None,
+    }
+    monkeypatch.setattr(pipeline, "SEND", lambda *_args: (200, [merged_only]))
+    ok, text = pipeline.cmd_runs(server=SERVER, token=TOKEN)
+    assert ok and text.endswith("(되돌릴 수 없음)"), text
+    readme = (Path(__file__).resolve().parents[1] / "README.md").read_text(encoding="utf-8")
+    (row,) = [line for line in readme.splitlines() if line.startswith("| `runs` |")]
+    assert "병합만 한 판" in row, row
+    assert "이미 되돌렸" in row and "보관 기간" in row, row

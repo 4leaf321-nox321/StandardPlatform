@@ -198,6 +198,49 @@ def test_내_것은_나만_부서_것은_그_부서가_보고_부서_관리자�
     assert client.delete(f"{_path(slug)}/{team}", headers=manager.headers).status_code == 204
 
 
+def test_관리자가_남의_분석_이름을_만든_사람이_쓰는_이름으로_바꾸면_409(
+    client: TestClient, admin: Signed, manager: Signed, db: Session
+) -> None:
+    """부서 관리자 · 시스템 관리자는 남의 부서 공유 분석을 수정한다 — 이름이 겹치는지는 만든
+    사람(주인)의 이름 가운데서 본다(유일 제약이 지표 · 주인 · 이름). 수정하는 사람이 주인일
+    때만 그 사람의 이름 가운데서 보던 때는, 관리자가 바꾸면 검사 없이 커밋이 유일 제약에 걸려
+    409 대신 500 이 났다(2026-12-19 점검) — 주인의 그 분석이 개인 것이라 관리자에게 안 보여도
+    같다. 겹친다는 것만 말하고 그 분석이 개인 것인지는 말하지 않는다."""
+    w = _world(client, admin)
+    _, monthly = _monthly(client, admin, w)
+    slug = monthly["slug"]
+    team = db.query(Workspace).filter(Workspace.slug == manager.workspace).one()
+    second = _make_user(db, team, label="manager2", is_system_admin=False, role="manager")
+    other = Signed(email=second.email, token=_login(client, second.email), workspace=team.slug)
+
+    def save(who: Signed, name: str, **extra: Any) -> str:
+        made = _save(client, who, slug, "changes", {}, name=name, **extra)
+        assert made.status_code == 201, made.text
+        return str(made.json()["id"])
+
+    save(manager, "월간 요약", workspace_slug=manager.workspace)
+    weekly = save(manager, "주간 요약", workspace_slug=manager.workspace)
+    save(manager, "분기 검토")  # 만든 사람의 개인 것 — 관리자에게 안 보인다
+    save(other, "둘째 관리자 것")
+    assert "분기 검토" not in _names(client, other, slug)
+
+    target = f"{_path(slug)}/{weekly}"
+    for who in (other, admin):
+        for taken in ("월간 요약", "분기 검토"):
+            got = client.patch(target, json={"name": taken}, headers=who.headers)
+            assert _code(got, 409) == code("METRICS", 100), (who.email, taken)
+            message = got.json()["error"]["message"]
+            assert taken in message and "개인" not in message, message
+    # 수정하는 사람 자신의 이름과는 겹쳐도 된다 — 이름은 만든 사람마다 유일하다.
+    renamed = client.patch(target, json={"name": "둘째 관리자 것"}, headers=other.headers)
+    assert renamed.status_code == 200 and renamed.json()["name"] == "둘째 관리자 것"
+    # 이름을 그대로 두는 수정 · 만든 사람 자신의 수정은 전과 같다.
+    same = client.patch(target, json={"name": "둘째 관리자 것 "}, headers=admin.headers)
+    assert same.status_code == 200, same.text
+    own = client.patch(target, json={"name": "월간 요약"}, headers=manager.headers)
+    assert _code(own, 409) == code("METRICS", 100) and "내 저장한 분석" in own.text
+
+
 def test_지표_정의가_바뀌어_안_맞게_되면_말하고_주인에게_한_번_알린다(
     client: TestClient, admin: Signed, manager: Signed
 ) -> None:

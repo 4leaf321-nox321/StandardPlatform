@@ -1,17 +1,22 @@
 /**
  * 정의 · 지표의 검증 표시(ADR 0118) — **검증을 아무도 안 쓰는 설치에서는 아무것도 안 보이고,
- * 검증할 수 있는 사람에게는 늘 단추가 서며, 근거를 함께 남기고 해제할 수 있다.**
+ * 검증할 수 있는 사람에게는 늘 단추가 서며, 근거를 함께 남기고 해제할 수 있다.** 검증은 화면을
+ * 연 때 읽은 뜻의 지문을 함께 보내고, 그 사이 뜻이 바뀌어 거절되면 화면을 다시 불러오게 한다.
  */
 
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const client = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn(), delete: vi.fn() }))
-vi.mock('@/shared/api/client', () => ({ api: client }))
+vi.mock('@/shared/api/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/shared/api/client')>()),
+  api: client,
+}))
 
 import type { DefinitionCheckView } from '@/modules/checks/DefinitionCheckBadge'
 import { DefinitionCheckBadge } from '@/modules/checks/DefinitionCheckBadge'
+import { ApiError } from '@/shared/api/client'
 
 function view(extra: Partial<DefinitionCheckView> = {}): DefinitionCheckView {
   return {
@@ -24,6 +29,7 @@ function view(extra: Partial<DefinitionCheckView> = {}): DefinitionCheckView {
     note: '',
     can_check: false,
     listed: false,
+    fingerprint: 'f-1',
     ...extra,
   }
 }
@@ -33,6 +39,10 @@ describe('검증 표시', () => {
     client.get.mockReset()
     client.put.mockReset()
     client.delete.mockReset()
+  })
+
+  afterEach(() => {
+    vi.unstubAllGlobals()
   })
 
   it('검증을 안 쓰는 설치에서 검증할 수 없는 사람에게는 아무것도 안 보인다', async () => {
@@ -80,6 +90,7 @@ describe('검증 표시', () => {
 
     expect(client.put).toHaveBeenCalledWith('/definition-checks/type/defect', {
       note: '회의록 12-08',
+      expected_fingerprint: 'f-1',
     })
     await waitFor(() => expect(screen.getByTestId('definition-check')).toHaveTextContent('검증됨'))
   })
@@ -98,5 +109,38 @@ describe('검증 표시', () => {
 
     expect(client.delete).toHaveBeenCalledWith('/definition-checks/metric/defect-rate')
     await waitFor(() => expect(screen.getByTestId('definition-check')).toHaveTextContent('미검증'))
+  })
+
+  it('검증하는 사이 뜻이 바뀌어 거절되면 그 말과 「다시 불러오기」 를 보이고, 지문만 새로 받아 다시 보내지 않는다', async () => {
+    client.get.mockResolvedValue(view({ can_check: true }))
+    client.put.mockRejectedValue(
+      new ApiError(409, {
+        error: {
+          code: 'APP-CHECKS-0004',
+          message:
+            '그 사이 이 정의가 바뀌었습니다 — 바뀐 뜻을 다시 보고 검증하세요(검증하지 않았습니다).',
+        },
+      }),
+    )
+    const reload = vi.fn()
+    vi.stubGlobal('location', { ...window.location, reload })
+    render(<DefinitionCheckBadge kind="metric" slug="defect-rate" />)
+    const user = userEvent.setup()
+
+    await user.click(await screen.findByTestId('definition-check'))
+    await user.click(screen.getByRole('button', { name: '검증' }))
+
+    expect(client.put).toHaveBeenCalledWith('/definition-checks/metric/defect-rate', {
+      note: '',
+      expected_fingerprint: 'f-1',
+    })
+    expect(await screen.findByRole('alert')).toHaveTextContent('그 사이 이 정의가 바뀌었습니다')
+    // 이 창의 지문만 새로 받으면 화면에 보이는 정의는 옛것인 채 검증된다 — 다시 읽지 않는다.
+    expect(client.get).toHaveBeenCalledTimes(1)
+    expect(screen.getByRole('button', { name: '검증' })).toBeDisabled()
+    expect(screen.getByText('다시 불러오면 적은 근거는 사라집니다.')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '다시 불러오기' }))
+    expect(reload).toHaveBeenCalledTimes(1)
   })
 })

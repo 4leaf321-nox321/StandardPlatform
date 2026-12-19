@@ -5,6 +5,10 @@
  * 값 기록을 누르면 **그 시점의 값 전체**가 지금 값과 나란히 뜨고, 고칠 수 있는
  * 사람에게는 「이 값으로 복원」 가 선다 — 저장과 같은 검증을 거치므로, 그때
  * 가리키던 것이 지워졌으면 서버가 막고 이유를 말한다. 그 말은 창 안에 그대로 뜬다.
+ *
+ * **쪽으로 읽는다** — 공통 부품처럼 많이 이어진 객체는 관계 기록이 수만 건이라, 전부를 한 번에
+ * 받으면 열 때마다 수십 MB 다(2026-12-19 점검). 최근 것부터 한 쪽씩 받고, 값 기록 · 관계 기록이
+ * 둘 다 있으면 갈래를 골라 따로 넘긴다.
  */
 
 import { useMemo, useState } from 'react'
@@ -12,7 +16,13 @@ import { ChevronDown, ChevronRight, History, Layers, Loader2, RotateCcw } from '
 
 import { objectApi } from '@/modules/objects/api'
 import { BulkUndoDialog } from '@/modules/objects/BulkUndoDialog'
-import type { Evidence, HistoryEntry, Snapshot } from '@/modules/objects/api'
+import type {
+  Evidence,
+  HistoryEntry,
+  HistoryKind,
+  HistoryPage,
+  Snapshot,
+} from '@/modules/objects/api'
 import { hasPeriod, periodText } from '@/modules/objects/periods'
 import { isStaleEdit } from '@/modules/objects/staleEdit'
 import { propertyText } from '@/modules/objects/PropertyFields'
@@ -125,6 +135,22 @@ function relationValueText(field: RelationField, value: unknown): string {
 
 /** 처음에 보여 줄 줄 수. 그 위는 「더 보기」. */
 const FIRST_PAGE = 10
+/** 서버에서 한 번에 받는 줄 수 — 받은 것을 다 보였는데 더 있으면 다음 쪽을 받는다. */
+const PAGE = 50
+
+/** 갈래 단추 — 값 기록 · 관계 기록이 둘 다 있을 때만 선다. */
+const KIND_LABEL: [HistoryKind, string][] = [
+  ['all', '전체'],
+  ['object', '값 기록'],
+  ['relation', '관계 기록'],
+]
+
+/** 첫 쪽 뒤로 이어 받은 줄 — `base` 는 그때의 첫 쪽(다시 읽히면 버린다). */
+interface Tail {
+  base: HistoryPage
+  items: HistoryEntry[]
+  next: string | null
+}
 
 export function ObjectHistory({
   typeSlug,
@@ -137,11 +163,15 @@ export function ObjectHistory({
   onRestored,
   reloadKey,
 }: ObjectHistoryProps) {
+  const [kind, setKind] = useState<HistoryKind>('all')
   const history = useResource(
-    () => objectApi.history(typeSlug, objectId),
-    [typeSlug, objectId, reloadKey],
+    () => objectApi.history(typeSlug, objectId, { kind, limit: PAGE }),
+    [typeSlug, objectId, reloadKey, kind],
   )
   const [expanded, setExpanded] = useState(false)
+  const [tail, setTail] = useState<Tail | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [moreError, setMoreError] = useState<Error | null>(null)
   const [picked, setPicked] = useState<HistoryEntry | null>(null)
   const [undoBatch, setUndoBatch] = useState<string | null>(null)
   const byKey = useMemo(() => new Map(defs.map((def) => [def.key, def])), [defs])
@@ -168,16 +198,79 @@ export function ObjectHistory({
   }
 
   if (history.error) return <ErrorNotice error={history.error} />
-  const entries = history.data ?? []
+  const first = history.data
+  // 이어 받은 줄은 **그 첫 쪽에 붙은 것만** — 상세가 다시 읽혀 첫 쪽이 바뀌면(갈래를 바꿨거나 복원
+  // 뒤) 버린다. 그 사이에 온 늦은 응답도 여기서 버려진다.
+  const more = tail && tail.base === first ? tail : null
+  const entries = first ? [...first.items, ...(more?.items ?? [])] : []
+  const nextBefore = more ? more.next : (first?.next_before ?? null)
+  const total = first?.total ?? 0
+  const counts = first?.counts ?? {}
+  const byKind: Record<HistoryKind, number> = {
+    all: (counts.object ?? 0) + (counts.relation ?? 0),
+    object: counts.object ?? 0,
+    relation: counts.relation ?? 0,
+  }
   const shown = expanded ? entries : entries.slice(0, FIRST_PAGE)
+  // 받은 것을 다 보이고 있는데 서버에 더 있다 — 다음 쪽을 받는다.
+  const canLoad = nextBefore !== null && (expanded || entries.length <= FIRST_PAGE)
+
+  async function loadMore() {
+    if (!first || nextBefore === null) return
+    const base = first
+    setLoadingMore(true)
+    setMoreError(null)
+    try {
+      const page = await objectApi.history(typeSlug, objectId, {
+        kind,
+        before: nextBefore,
+        limit: PAGE,
+      })
+      setTail((was) => ({
+        base,
+        items: [...(was && was.base === base ? was.items : []), ...page.items],
+        next: page.next_before,
+      }))
+      setExpanded(true)
+    } catch (caught) {
+      setMoreError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
+    } finally {
+      setLoadingMore(false)
+    }
+  }
 
   return (
     <section className="space-y-2">
       <h2 className="flex items-center gap-2 text-sm font-medium">
         <History className="size-4" />
         변경 이력
-        <span className="text-muted-foreground font-normal">{entries.length}</span>
+        <span className="text-muted-foreground font-normal tabular-nums">
+          {byKind.all.toLocaleString()}
+        </span>
       </h2>
+      {/* 값 기록 · 관계 기록이 둘 다 있을 때 — 관계가 수만 건인 객체에서 값 기록이 묻히지 않게. */}
+      {((byKind.object > 0 && byKind.relation > 0) || kind !== 'all') && (
+        <div className="flex flex-wrap gap-1" role="group" aria-label="이력 갈래">
+          {KIND_LABEL.map(([value, label]) => (
+            <Button
+              key={value}
+              size="sm"
+              variant={kind === value ? 'secondary' : 'ghost'}
+              aria-pressed={kind === value}
+              onClick={() => {
+                setKind(value)
+                setExpanded(false)
+                setMoreError(null)
+              }}
+            >
+              {label}
+              <span className="text-muted-foreground ml-1 tabular-nums">
+                {byKind[value].toLocaleString()}
+              </span>
+            </Button>
+          ))}
+        </div>
+      )}
       {history.loading && entries.length === 0 && (
         <p className="text-muted-foreground text-sm">읽는 중…</p>
       )}
@@ -291,6 +384,22 @@ export function ObjectHistory({
           {entries.length - FIRST_PAGE}개 더 보기
         </Button>
       )}
+      {canLoad && (
+        <Button
+          size="sm"
+          variant="ghost"
+          disabled={loadingMore || history.loading}
+          onClick={() => void loadMore()}
+        >
+          {loadingMore ? (
+            <Loader2 className="mr-1 size-3.5 animate-spin" />
+          ) : (
+            <ChevronDown className="mr-1 size-3.5" />
+          )}
+          더 보기 · 남은 {Math.max(total - entries.length, 0).toLocaleString()}개
+        </Button>
+      )}
+      {moreError && <ErrorNotice error={moreError} />}
 
       {picked?.snapshot && (
         <SnapshotDialog

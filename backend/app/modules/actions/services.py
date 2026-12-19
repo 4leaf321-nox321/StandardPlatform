@@ -11,9 +11,14 @@
 - **미리 보기는 실제로 해 보고 전부 되돌린다.** 미리 보기와 실행이 같은 코드(`execute`)를
   지나서, 미리 본 것과 실행이 하는 것이 어긋날 틈이 없다.
 - **AI · 토큰의 실행은 사람이 대화에서 미리 보기를 확인한 뒤에만** — 미리 보기가 준 실행
-  표시(`confirm`)를 그대로 보내야 실행한다. 표시는 그 사람 · 그 행동 · 그 객체 · 입력 · 객체의
-  바뀐 때를 서명한 것이라, 미리 본 뒤 객체가 바뀌었으면(누가 고쳤거나 이미 한 번 실행했으면)
+  표시(`confirm`)를 그대로 보내야 실행한다. 표시는 그 사람 · 그 행동과 그 정의 · 그 객체 ·
+  입력 · 객체의 바뀐 때 · 해제할 선을 서명한 것이라, 미리 본 뒤 객체가 바뀌었거나(누가 고쳤거나
+  이미 한 번 실행했으면) 해제할 선이 달라졌거나 시스템 관리자가 행동의 정의를 수정했으면
   거절한다.
+- **값 지정이 유일 칸을 채우면 줄을 잠그기 전에 그 값을 잠근다**(`keylock`, ADR 0105) — 같은
+  값의 만들기 · 수정과 겹치지 않게.
+- **관계 상대의 이름은 보는 사람 기준으로 붙인다**(`Ends`) — 답 · 실행 기록 모두. 못 보는
+  상대는 「(볼 수 없는 객체)」 · 빈 id 이고, 실행 기록에는 상대의 id 만 남긴다.
 
 오류(APP-ACTIONS-…):
 
@@ -38,6 +43,7 @@ from typing import Any
 
 from sqlalchemy import delete, func, select
 from sqlalchemy.orm import Session
+from sqlalchemy.sql.elements import ColumnElement
 
 from app.config import get_settings
 from app.modules.accounts.models import User
@@ -50,22 +56,24 @@ from app.modules.actions.models import (
 )
 from app.modules.flows import services as flow_services
 from app.modules.notifications import services as notifications
-from app.modules.objects import access, conditions, edges, humanedits, system, watches
+from app.modules.objects import access, conditions, edges, humanedits, keylock, system, watches
 from app.modules.objects import relations as rel
 from app.modules.objects.models import OBJECT_STATUSES, ObjectInstance, ObjectRelation
 from app.modules.objects.services import (
     audit_state,
+    patched_properties,
     properties_of,
     require_refs_exist,
     require_unique_properties,
 )
 from app.modules.ontology import managed
 from app.modules.ontology.models import DETACHED_KINDS, ObjectType, PropertyDef, RelationType
-from app.modules.ontology.services import merge_properties, validate_properties
+from app.modules.ontology.services import validate_properties
 from app.modules.rules import services as rule_services
 from app.modules.rules.models import DataRule
 from app.modules.workspaces.models import WorkspaceMember
 from app.shared import audit, viewlimits
+from app.shared.batches import chunks
 from app.shared.errors import AppError, NotFound, code
 from app.shared.permissions import membership_of, sees_everything, visible_owner_clause
 from app.shared.request_context import get_actor_token
@@ -739,11 +747,13 @@ class Change:
 
 @dataclass
 class Link:
+    """추가 · 해제한 관계 하나 — 상대의 이름은 싣지 않는다. 밖으로 낼 때 보는 사람 기준으로
+    붙인다(`Ends.line`)."""
+
     relation: str
     label: str
     direction: str
     other_id: uuid.UUID
-    other_label: str
 
 
 @dataclass
@@ -816,6 +826,40 @@ def _value(
     return None
 
 
+def _patch(
+    action: ObjectAction, inputs: Mapping[str, Any], by_key: Mapping[str, PropertyDef]
+) -> dict[str, Any]:
+    """값 지정 효과가 쓸 속성 값(상태는 뺀다) — 실행과, 줄을 잠그기 전의 값 잠금
+    (`unique_values`)이 같은 것을 본다."""
+    return {
+        str(one["field"]): _value(one, inputs, by_key)
+        for one in action.effects or []
+        if one.get("kind") == "set" and one.get("field") != "status"
+    }
+
+
+def unique_values(
+    db: Session,
+    user: User,
+    action: ObjectAction,
+    defs: Sequence[PropertyDef],
+    raw_inputs: Mapping[str, Any],
+) -> dict[str, Any]:
+    """실행이 값 지정으로 **유일 칸**에 쓸 값(저장할 모양) — 줄을 잠그기 전에 그 값을 잠그려고
+    (`keylock`, ADR 0105). 유일 칸을 정하는 효과가 없으면 입력을 읽지도 않는다. 틀린 입력 ·
+    값은 뺀다 — 실행이 지금까지와 같은 차례 · 같은 말로 거절한다."""
+    unique = {one.key for one in defs if one.unique}
+    if not any(
+        one.get("kind") == "set" and one.get("field") in unique for one in action.effects or []
+    ):
+        return {}
+    try:
+        inputs = clean_run_inputs(db, user, action, raw_inputs)
+    except AppError:
+        return {}
+    return keylock.cleaned_unique(defs, _patch(action, inputs, {one.key: one for one in defs}))
+
+
 def execute(
     db: Session,
     user: User,
@@ -829,7 +873,8 @@ def execute(
     """효과를 차례대로 한다 — **커밋하지 않는다.** 실행은 부르는 쪽이 커밋하고, 미리 보기는
     되돌린다. 어느 효과든 실패하면 `AppError` 가 올라가 부르는 쪽이 되돌린다(전부 아니면 무).
 
-    `row` 는 잠근 줄이어야 한다(고치기와 같다 — 함께 온 저장이 서로의 칸을 지우지 않게)."""
+    `row` 는 잠근 줄이어야 한다(고치기와 같다 — 함께 온 저장이 서로의 칸을 지우지 않게).
+    실행이면 유일 칸에 쓸 값을 그 줄보다 먼저 잠갔어야 한다(`unique_values` → `keylock`)."""
     out = Outcome(action=action, row=row, inputs=dict(inputs))
     defs = properties_of(db, object_type.id)
     by_key = {one.key: one for one in defs}
@@ -837,18 +882,14 @@ def execute(
 
     # 1. 값 정하기 — 고치기와 같은 검사(값 · 참조 · 유일 · 열람 제한 · 상태 흐름).
     sets = [one for one in action.effects or [] if one.get("kind") == "set"]
-    patch = {
-        str(one["field"]): _value(one, inputs, by_key)
-        for one in sets
-        if one.get("field") != "status"
-    }
+    patch = _patch(action, inputs, by_key)
     status = next((one.get("value") for one in sets if one.get("field") == "status"), None)
     if patch or status is not None:
         managed.require_objects_editable(object_type, what="행동으로 수정하지")
     if patch:
         viewlimits.require_writable(user, object_type.id, patch.keys())
-        merged = merge_properties(row.properties or {}, patch)
-        cleaned = validate_properties(defs, merged)
+        # 지금 정의에 없는 저장값(지운 속성의 값)은 검사에서 빼고 그대로 남긴다(고치기와 같다).
+        cleaned = patched_properties(defs, row.properties, patch)
         require_refs_exist(db, defs, cleaned, row.properties or {}, user=user)
         require_unique_properties(
             db,
@@ -962,12 +1003,91 @@ def _jsonable(value: Any) -> Any:
 
 
 def _link_json(one: Link) -> dict[str, Any]:
+    """실행 기록의 관계 한 줄 — 상대는 id 만. 이름은 읽을 때 보는 사람 기준으로 붙인다(이름
+    변경 · 보는 범위의 변화를 따라간다)."""
     return {
         "relation": one.relation,
         "direction": one.direction,
         "other_id": str(one.other_id),
-        "other_label": one.other_label,
     }
+
+
+# ── 관계 상대의 이름 — 보는 사람 기준 ──────────────────────────────────────────────────
+
+
+#: 실행 기록의 상대가 영구 삭제돼(ADR 0008) 이름을 찾을 수 없을 때.
+GONE_LABEL = "(삭제된 객체)"
+
+
+def _uuid(raw: Any) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(str(raw))
+    except ValueError:
+        return None
+
+
+@dataclass
+class Ends:
+    """행동이 추가 · 해제한 관계의 상대 — **보는 사람 기준으로** 이름을 붙인다.
+
+    입력 없는 관계 해제는 그 종류의 선을 모두 해제해(ADR 0121 §11) 실행한 사람이 못 보는 상대도
+    든다. 관계 추가의 상대도 실행한 사람에게는 보였지만 실행 기록을 읽는 다른 사람에게는 안
+    보일 수 있다. 상세의 「관련 객체」 는 그 줄을 숨기고 객체 이력은 그 이름을 가리는데, 행동의
+    답 · 실행 기록에는 그 이름 · id 가 그대로 나갔다(2026-12-19 점검). 그래서 못 보는 상대는
+    이름을 「(볼 수 없는 객체)」 로, id 는 비운다."""
+
+    labels: dict[uuid.UUID, str] = field(default_factory=dict)
+    """보이는 상대의 지금 이름."""
+    hidden: set[uuid.UUID] = field(default_factory=set)
+    """보는 사람이 못 보는 상대."""
+
+    def line(self, one: Mapping[str, Any]) -> dict[str, Any]:
+        """관계 한 줄 — 상대의 지금 이름을 붙인다. 이름을 박아 둔 옛 실행 기록도 박힌 이름은
+        쓰지 않는다(그때 실행한 사람의 눈으로 적은 것이다)."""
+        out = dict(one)
+        other = _uuid(one.get("other_id"))
+        if other is None or other in self.hidden:
+            out.update(other_id=None, other_label=system.HIDDEN_LABEL)
+        else:
+            out.update(other_id=str(other), other_label=self.labels.get(other, GONE_LABEL))
+        return out
+
+    def value(self, raw: Any) -> Any:
+        """입력 값 — 못 보는 객체를 가리키면(관계 추가 · 해제의 상대) 그 id 대신
+        「(볼 수 없는 객체)」."""
+        found = _uuid(raw) if isinstance(raw, str) else None
+        return system.HIDDEN_LABEL if found is not None and found in self.hidden else raw
+
+
+def ends_of(db: Session, viewer: User, ids: Iterable[uuid.UUID]) -> Ends:
+    """이 객체들의 지금 이름과, 그중 보는 사람이 못 보는 것(부서 범위 · 열람 제한의 타입 · 값
+    규칙 — 목록과 같은 판정) — 한 번에, 나눠 묻는다."""
+    wanted = set(ids)
+    hidden = system.hidden_objects(db, viewer, wanted)
+    labels: dict[uuid.UUID, str] = {}
+    for part in chunks(sorted(wanted - hidden)):
+        for found_id, label in db.execute(
+            select(ObjectInstance.id, ObjectInstance.label).where(ObjectInstance.id.in_(part))
+        ):
+            labels[found_id] = label
+    return Ends(labels, hidden)
+
+
+def run_ends(db: Session, viewer: User, runs: Iterable[ObjectActionRun]) -> Ends:
+    """실행 기록들의 관계 상대와 입력이 가리키는 객체 — 한 번에."""
+    ids: set[uuid.UUID] = set()
+    for run in runs:
+        result = run.result or {}
+        for name in ("linked", "unlinked"):
+            for one in result.get(name) or []:
+                found = _uuid(one.get("other_id")) if isinstance(one, Mapping) else None
+                if found is not None:
+                    ids.add(found)
+        for value in (run.inputs or {}).values():
+            found = _uuid(value) if isinstance(value, str) else None
+            if found is not None:
+                ids.add(found)
+    return ends_of(db, viewer, ids)
 
 
 def _other(db: Session, user: User, raw: Any, allowed: list[str] | None) -> ObjectInstance:
@@ -1020,8 +1140,47 @@ def _link(
         _relation_label(db, kind.slug, "out" if outgoing else "in"),
         "out" if outgoing else "in",
         other.id,
-        other.label,
     )
+
+
+def _unlink_where(
+    row: ObjectInstance, relation: str, outgoing: bool, other_id: uuid.UUID | None
+) -> list[ColumnElement[bool]]:
+    """관계 해제가 해제할 선 — 이 객체 쪽 그 종류의 선, 상대를 정했으면 그 상대와의 선만.
+    해제(`_unlink`)와 실행 표시가 서명하는 해제 대상(`unlink_targets`)이 같은 고르기를 쓴다."""
+    mine = ObjectRelation.src_object_id if outgoing else ObjectRelation.dst_object_id
+    theirs = ObjectRelation.dst_object_id if outgoing else ObjectRelation.src_object_id
+    where = [mine == row.id, ObjectRelation.relation == relation]
+    if other_id is not None:
+        where.append(theirs == other_id)
+    return where
+
+
+def unlink_targets(
+    db: Session, row: ObjectInstance, action: ObjectAction, inputs: Mapping[str, Any]
+) -> list[uuid.UUID]:
+    """관계 해제 효과가 지금 해제할 선(id, 차례대로) — 실행 표시가 서명한다(`confirm_for` ·
+    `check_confirm`).
+
+    입력 없는 해제는 실행하는 그때 그 종류의 선을 모두 모으고, 관계 추가는 객체의 바뀐 때를
+    올리지 않는다. 그래서 바뀐 때만 서명하던 표시는 미리 본 뒤 남이 같은 종류의 선을 더 이으면
+    사람이 확인한 미리 보기에 없던 선까지 해제했다(2026-12-19 점검). 효과를 하기 **전에**
+    모은다 — 같은 실행의 관계 추가가 이을 선은 입력 · 정의로 정해져 이미 서명에 든다. 틀린
+    입력은 건너뛴다(실행이 같은 말로 거절한다)."""
+    found: set[uuid.UUID] = set()
+    for one in action.effects or []:
+        if one.get("kind") != "unlink":
+            continue
+        other_id: uuid.UUID | None = None
+        if one.get("input"):
+            other_id = _uuid(inputs.get(str(one["input"])))
+            if other_id is None:
+                continue
+        where = _unlink_where(
+            row, str(one.get("relation") or ""), one.get("direction") != "in", other_id
+        )
+        found.update(db.scalars(select(ObjectRelation.id).where(*where)))
+    return sorted(found)
 
 
 def _unlink(
@@ -1035,13 +1194,13 @@ def _unlink(
     kind = rel.relation_type(db, str(effect["relation"]))
     managed.require_relation_editable(kind)
     outgoing = effect.get("direction") != "in"
-    mine = ObjectRelation.src_object_id if outgoing else ObjectRelation.dst_object_id
-    theirs = ObjectRelation.dst_object_id if outgoing else ObjectRelation.src_object_id
-    stmt = select(ObjectRelation).where(mine == row.id, ObjectRelation.relation == kind.slug)
+    chosen: uuid.UUID | None = None
     target = effect.get("input")
     if target:
-        other = _other(db, user, inputs.get(str(target)), None)
-        stmt = stmt.where(theirs == other.id)
+        chosen = _other(db, user, inputs.get(str(target)), None).id
+    stmt = select(ObjectRelation).where(*_unlink_where(row, kind.slug, outgoing, chosen))
+    # 입력이 비면 그 종류의 이 객체 쪽 선 전부다 — 실행한 사람이 못 보는 상대와의 선도(ADR 0121
+    # §11). 그 상대의 이름은 답 · 실행 기록에 싣지 않는다(`Ends` 가 보는 사람 기준으로 가린다).
     out: list[Link] = []
     for edge in db.scalars(stmt):
         other_id = edge.dst_object_id if outgoing else edge.src_object_id
@@ -1068,7 +1227,6 @@ def _unlink(
                 _relation_label(db, kind.slug, "out" if outgoing else "in"),
                 "out" if outgoing else "in",
                 other_id,
-                other_label,
             )
         )
     return out
@@ -1215,16 +1373,45 @@ def _post_check(
 # ── 실행 표시(토큰) ─────────────────────────────────────────────────────────────────────
 
 
+def _definition_print(action: ObjectAction) -> str:
+    """행동 정의의 지문 — 실행할 사람 · 실행할 수 있을 때 · 입력 · 효과 · 실행 뒤 확인.
+
+    표시가 행동의 id 만 서명하던 때는 미리 본 뒤 시스템 관리자가 효과를 수정해도(「상태 =
+    폐기」 추가) 옛 표시가 바뀐 효과까지 실행했다(2026-12-19 점검). 지문을 서명하므로 정의를
+    수정하면 그 행동의 열린 표시가 모두 맞지 않게 된다. 이름 · 설명 · 차례 · 활성화는 실행이
+    하는 일이 아니라 넣지 않는다(비활성화하면 실행이 따로 거절한다)."""
+    body = json.dumps(
+        {
+            "run_by": action.run_by,
+            "conditions": action.conditions or [],
+            "inputs": action.inputs or [],
+            "effects": action.effects or [],
+            "check_rule_ids": action.check_rule_ids or [],
+        },
+        ensure_ascii=False,
+        sort_keys=True,
+        default=str,
+    )
+    return hashlib.sha256(body.encode()).hexdigest()
+
+
 def _digest(
-    user: User, action: ObjectAction, row: ObjectInstance, inputs: Mapping[str, Any]
+    user: User,
+    action: ObjectAction,
+    row: ObjectInstance,
+    inputs: Mapping[str, Any],
+    unlinks: Iterable[uuid.UUID],
 ) -> str:
+    edges = "\n".join(sorted({str(one) for one in unlinks}))
     body = json.dumps(
         {
             "user": str(user.id),
             "action": str(action.id),
+            "definition": _definition_print(action),
             "object": str(row.id),
             "inputs": _jsonable(inputs),
             "at": row.updated_at.isoformat() if row.updated_at else "",
+            "unlinks": hashlib.sha256(edges.encode()).hexdigest(),
         },
         ensure_ascii=False,
         sort_keys=True,
@@ -1243,10 +1430,12 @@ def confirm_for(
     row: ObjectInstance,
     inputs: Mapping[str, Any],
     *,
+    unlinks: Iterable[uuid.UUID],
     now: float | None = None,
 ) -> str:
+    """실행 표시 — `unlinks` 는 효과를 하기 전에 모은 해제 대상 선(`unlink_targets`)."""
     expires = int((now if now is not None else time.time()) + CONFIRM_SECONDS)
-    return f"{expires}.{_sign(f'{expires}.{_digest(user, action, row, inputs)}')}"
+    return f"{expires}.{_sign(f'{expires}.{_digest(user, action, row, inputs, unlinks)}')}"
 
 
 def check_confirm(
@@ -1256,9 +1445,11 @@ def check_confirm(
     inputs: Mapping[str, Any],
     token: str,
     *,
+    unlinks: Iterable[uuid.UUID],
     now: float | None = None,
 ) -> None:
-    """미리 본 그 사람 · 행동 · 객체 · 입력 · 객체의 바뀐 때 · 24시간 안인가."""
+    """미리 본 그 사람 · 행동과 그 정의 · 객체 · 입력 · 객체의 바뀐 때 · 해제할 선(`unlinks` —
+    지금 다시 모은 것) · 24시간 안인가."""
     expires_text, _, signature = token.partition(".")
     if not expires_text.isdigit() or not signature:
         raise refuse(
@@ -1268,13 +1459,12 @@ def check_confirm(
         raise refuse(
             9, "미리 본 지 24시간이 지났습니다 — 다시 미리 보고 사람에게 확인받으세요.", 409
         )
-    wanted = _sign(f"{expires_text}.{_digest(user, action, row, inputs)}")
+    wanted = _sign(f"{expires_text}.{_digest(user, action, row, inputs, unlinks)}")
     if not hmac.compare_digest(wanted, signature):
         raise refuse(
             10,
-            "미리 본 것과 다릅니다(입력이 다르거나, 미리 본 뒤 객체가 바뀌었습니다) — 다시 "
-            "미리 "
-            "보고 그 내용을 사람에게 확인받은 뒤 실행하세요.",
+            "미리 본 것과 다릅니다(입력이 다르거나, 미리 본 뒤 객체 · 해제할 관계 · 행동의 "
+            "정의가 바뀌었습니다) — 다시 미리 보고 그 내용을 사람에게 확인받은 뒤 실행하세요.",
             409,
         )
 
@@ -1317,13 +1507,25 @@ def masked_run(
     type_id: uuid.UUID,
     inputs: Mapping[str, Any],
     result: Mapping[str, Any],
+    ends: Ends,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
-    """실행 기록의 입력 · 결과에서 그 사람에게 가려진 칸(ADR 0112)의 값을 가린다 — 실행 기록이
-    그 값을 새지 않게. 행동이 삭제돼 어느 입력이 어느 칸으로 갔는지 모르면 입력을 모두
-    가린다."""
+    """실행 기록의 입력 · 결과를 그 사람에게 보일 모양으로 — 실행 기록이 못 보는 것을 새지
+    않게.
+
+    - 관계 추가 · 해제의 상대는 지금 이름을 붙이고, 그 사람이 못 보는 상대는 「(볼 수 없는
+      객체)」 · 빈 id(`ends` — `run_ends` 로 기록 여럿을 한 번에). 입력에 남은 그 상대의 id 도
+      가린다.
+    - 그 사람에게 가려진 칸(ADR 0112)의 값은 「(가려진 값)」. 행동이 삭제돼 어느 입력이 어느
+      칸으로 갔는지 모르면 입력을 모두 가린다."""
+    shown = dict(result)
+    for name in ("linked", "unlinked"):
+        if name in result:
+            shown[name] = [
+                ends.line(one) for one in result.get(name) or [] if isinstance(one, Mapping)
+            ]
     hidden = viewlimits.limits_of(user).masked_keys(type_id)
     if not hidden:
-        return dict(inputs), dict(result)
+        return {key: ends.value(value) for key, value in inputs.items()}, shown
     if action is None:
         secret = set(inputs)
     else:
@@ -1335,9 +1537,9 @@ def masked_run(
             and one.get("field") in hidden
         }
     shown_inputs = {
-        key: (HIDDEN_VALUE if key in secret else value) for key, value in inputs.items()
+        key: (HIDDEN_VALUE if key in secret else ends.value(value))
+        for key, value in inputs.items()
     }
-    shown = dict(result)
     shown["changes"] = [
         {**one, "before": HIDDEN_VALUE, "after": HIDDEN_VALUE}
         if isinstance(one, dict) and one.get("field") in hidden

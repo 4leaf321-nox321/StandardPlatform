@@ -1551,6 +1551,13 @@ sync_env_graphdb() {
 
 # 이미지의 기본 설정(/opt/neo4j/conf/neo4j.conf — JVM 옵션이 거기 있다) 위에 이 설치의 값을 덮는다.
 # 같은 키는 기본에서 뺀다(두 번 적으면 Neo4j 가 거절한다).
+# 바깥 주소는 사본 쪽에서도 모두 끊는다(internal.dbms.cypher_ip_blocklist — LOAD CSV · apoc.load.json 이
+# 부르는 주소를 IP 로 풀어 거른다). 앱의 금지어 검사가 주석 하나(LOAD/**/CSV)로 우회돼 사본이 사내망 ·
+# 루프백 · 메타데이터 주소를 읽어 돌려줄 수 있었다(2026-12-19 점검). 사본은 밤에 파일로 싣고
+# (neo4j-admin import) 바깥 주소를 부를 일이 없다. 공개 이름(dbms.cypher.ip_blocklist)은 없다 — 모르는
+# 키를 적으면 Neo4j 가 아예 안 뜬다(server.config.strict_validation.enabled, 2026.10.1 의 설정 클래스로 확인).
+# 그래서 Neo4j 판(apptainer.def 의 NEO4J_VERSION)을 올릴 때는 새 판의 GraphDatabaseInternalSettings 에 이 키가
+# 아직 있는지 먼저 본다 — 판이 바뀌면 시험(test_deploy)이 멈춰 알린다.
 graphdb_conf() {
     local conf="$GRAPHDB_HOST_DIR/conf/neo4j.conf" ours keys
     ours="server.directories.data=/data/graphdb/active
@@ -1572,6 +1579,7 @@ dbms.memory.transaction.total.max=2g
 db.transaction.timeout=120s
 dbms.security.auth_enabled=true
 dbms.security.allow_csv_import_from_file_urls=false
+internal.dbms.cypher_ip_blocklist=0.0.0.0/0,::/0
 dbms.security.procedures.allowlist=$GRAPHDB_ALLOWLIST
 dbms.usage_report.enabled=false"
     keys="$(printf '%s\n' "$ours" | sed -n 's/^\([a-z][a-z0-9_.]*\)=.*/\1/p' | sed 's/\./\\./g' | paste -sd'|')"

@@ -44,7 +44,9 @@ HEADER = "Idempotency-Key"
 REPLAYED_HEADER = "Idempotent-Replayed"
 #: 이만큼 남긴다(시간). 다시 보내기는 몇 분 안의 일이다.
 KEEP_HOURS = 24
-#: 키의 모양 — 공백 없는 보이는 ASCII 1~200자(uuid · `기록-2026-12-05-1` 같은 것).
+#: 키의 모양 — 공백 없는 보이는 ASCII 1~200자(uuid · `record-2026-12-05-1` 같은 것 — 한글은
+#: HTTP 머리에 실리지도 않는다). MCP `object_create` 가 같은 모양으로 보내기 전에 본다
+#: (`_IDEMPOTENCY_KEY_SHAPE`, 시험이 둘을 견준다).
 _KEY_SHAPE = re.compile(r"[\x21-\x7e]{1,200}")
 #: 한 번에 지우는 줄 수(`purge`) — 큰 DELETE 하나로 표를 오래 잠그지 않는다.
 _PURGE_BATCH = 5_000

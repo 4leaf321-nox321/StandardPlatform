@@ -5,10 +5,14 @@ ENOVIA·Teamcenter 같은 PLM 은 v4 로 낸다(`value` + `@odata.nextLink`). SA
 
 읽기만 한다. 페이지를 끝까지 따라가되 **상한이 있다** — 상한 없이 따라가면 잘못 적은
 `$filter` 하나가 표 전체를 끌어온다.
+
+**등록한 주소의 origin(scheme · 호스트 · 포트) 밖으로는 요청하지 않는다**(`stay_within` ·
+`next_page`) — 다른 종류(REST · 파일 URL · 형제 코어 · RA)의 받기도 같은 규칙을 쓴다.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -22,6 +26,106 @@ TIMEOUT_SECONDS = 60.0
 MAX_ROWS = 50_000
 #: 따라가는 페이지 수 상한 — nextLink 가 자기 자신을 가리키는 서버가 실제로 있다.
 MAX_PAGES = 1_000
+
+
+# --- 등록한 곳 밖으로 나가지 않는다 ------------------------------------------------
+#
+# 원천이 준 다음 쪽 주소(OData `@odata.nextLink` · `__next`, REST 커서의 주소)와 넘김
+# (redirect)을 그대로 따라가던 때는, 소스의 인증 비밀(Bearer · `X-API-Key` 같은 이름 붙은
+# 머리글 · Basic — 클라이언트에 실려 요청마다 간다)이 원천이 가리킨 아무 주소로 나갔다.
+# 프록시 뒤의 ERP 가 다음 쪽 주소를 `http://erp-internal:8080/…` 로 주면 둘째 쪽부터 사내망에
+# 평문으로, 털린 원천이 `http://169.254.169.254/…` 를 주면 그 주소로(SSRF) — 그리고 그 응답이
+# 행으로 들어왔다. httpx 의 넘김은 다른 곳으로 갈 때 `Authorization` 만 벗기고 이름 붙은
+# 머리글은 그대로 실었다(2026-12-19 점검 C4). 정제 키트의 `_SameOriginRedirects`(ADR 0103 §8)와
+# 같은 규칙이다.
+
+#: scheme 마다의 기본 포트 — `https://x` 와 `https://x:443` 은 같은 곳이다.
+_DEFAULT_PORTS = {"http": 80, "https": 443}
+
+Origin = tuple[str, str, int | None]
+
+
+def origin(url: str | httpx.URL) -> Origin:
+    """주소의 origin — (scheme, 호스트, 포트). 포트를 안 적었으면 그 scheme 의 기본 포트."""
+    parsed = httpx.URL(url)
+    scheme = parsed.scheme.lower()
+    return scheme, parsed.host.lower(), parsed.port or _DEFAULT_PORTS.get(scheme)
+
+
+def _allowed(first_url: str) -> frozenset[Origin]:
+    """따라가도 되는 곳 — 등록한 주소의 origin, 그리고 그것이 http(기본 포트)면 **같은
+    호스트의 https(기본 포트)**. 올리는 것은 비밀이 같은 곳으로 암호화되어 갈 뿐이다(httpx 도
+    이때만 `Authorization` 을 지킨다). https 에서 http 로 내리는 것 · 호스트나 포트가 다른 것은
+    안 된다."""
+    here = origin(first_url)
+    scheme, host, port = here
+    if scheme == "http" and port == _DEFAULT_PORTS["http"]:
+        return frozenset({here, ("https", host, _DEFAULT_PORTS["https"])})
+    return frozenset({here})
+
+
+def _shown(url: str | httpx.URL) -> str:
+    """오류 문구에 싣는 자리 — scheme 과 호스트(포트)만. 경로 · 질의(토큰이 실릴 수 있다)와
+    사용자 정보는 싣지 않는다."""
+    parsed = httpx.URL(url)
+    return f"{parsed.scheme}://{parsed.netloc.decode('ascii')}"
+
+
+def _elsewhere(first_url: str, there: str | httpx.URL, *, page: bool) -> AppError:
+    """원천이 등록한 곳 밖을 가리켰다 — 다시 해도 같으므로 주소 · 응답 오류(사람 몫)다."""
+    if page:
+        what = f"원천이 준 다음 쪽 주소가 등록한 주소 밖({_shown(there)})이라 멈췄습니다"
+        hint = (
+            "원천이 프록시 뒤에 있으면 다음 쪽 주소를 안쪽 주소로 줄 수 있습니다 — 원천이 "
+            "바깥에 알리는 주소 설정을 확인하세요."
+        )
+    else:
+        what = f"원천이 등록한 주소 밖({_shown(there)})으로 넘겨 멈췄습니다"
+        hint = (
+            "포털 · SSO 의 로그인 화면으로 넘겼을 수 있습니다. 그 주소가 원천의 실제 주소라면 "
+            "등록한 주소를 그것으로 수정하세요(http · https · 포트까지)."
+        )
+    # 데이터 소스 · 코어 구독(허브 주소) · RA 가 함께 쓰는 문구라 「등록한 주소」 로 말한다.
+    return AppError(
+        code("DATASOURCES", 67),
+        f"{what} — 인증 비밀은 그 주소로 보내지 않았습니다. 등록한 주소"
+        f"({_shown(first_url)})와 scheme · 호스트 · 포트가 같은 곳만 따라갑니다. {hint}",
+        status=502,
+    )
+
+
+def stay_within(first_url: str) -> Callable[[httpx.Request], None]:
+    """**등록한 주소의 origin 밖으로는 요청하지 않는다** — 받기 클라이언트의 요청 훅
+    (`event_hooks={"request": [...]}`).
+
+    httpx 는 넘김(redirect)으로 만든 요청에도 **보내기 전에** 이 훅을 부른다 — 넘김이 다른 곳을
+    가리키면 아무것도 보내지 않고 멈춘다. 다음 쪽 주소는 부르는 쪽이 `next_page` 로 먼저 본다
+    (무엇이 가리켰는지 말하려고). 이 훅은 그 밖의 모든 요청을 지킨다."""
+    allowed = _allowed(first_url)
+
+    def guard(request: httpx.Request) -> None:
+        if origin(request.url) not in allowed:
+            raise _elsewhere(first_url, request.url, page=False)
+
+    return guard
+
+
+def next_page(first_url: str, base: str, link: object) -> str:
+    """원천이 준 다음 쪽 주소 — 상대 경로(`//호스트/…` 포함)면 `base` 기준으로 풀고, **등록한
+    곳 안인지** 본다. 절대 주소는 받은 글자 그대로 돌려준다(예전과 같은 요청)."""
+    text = str(link)
+    try:
+        parsed = httpx.URL(text)
+        target = parsed if parsed.is_absolute_url else httpx.URL(base).join(parsed)
+    except httpx.InvalidURL:
+        raise AppError(
+            code("DATASOURCES", 10),
+            "원천이 준 다음 쪽 주소를 읽을 수 없습니다(주소 꼴이 아닙니다).",
+            status=502,
+        ) from None
+    if origin(target) not in _allowed(first_url):
+        raise _elsewhere(first_url, target, page=True)
+    return text if parsed.is_absolute_url else str(target)
 
 
 @dataclass
@@ -135,6 +239,7 @@ def fetch(
             headers=headers,
             auth=auth.basic() if auth else None,
             follow_redirects=True,
+            event_hooks={"request": [stay_within(url)]},
         ) as client:
             while next_url and out.pages < MAX_PAGES:
                 # 잠깐의 연결 오류 · 503 은 그 쪽만 다시 묻는다(`retry`).
@@ -171,7 +276,9 @@ def fetch(
                     # 서버가 쪽을 넘긴다(server-driven paging). nextLink 는 이미 쿼리를 담고
                     # 있다 — 다시 붙이면 `$top` 이 두 번 간다.
                     server_paged = True
-                    next_url = next_link
+                    # 상대 경로면 서비스 루트(`base_url`) 기준으로 푼다 — OData 의 상대 주소는
+                    # 서비스 루트에 걸린다. 등록한 곳 밖이면 비밀을 싣기 전에 멈춘다.
+                    next_url = next_page(url, f"{base_url.rstrip('/')}/", next_link)
                     next_params = None
                 elif len(rows) >= page and not server_paged:
                     # ⚠️ 서버가 nextLink 로 넘기던 중이면 여기 오지 않는다 — 마지막 쪽이 꽉

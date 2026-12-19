@@ -272,6 +272,12 @@ def _number(field: str, raw: str) -> float:
 #: 「1년 넘게 점검하지 않은 설비」 는 날짜를 적어서는 규칙이 되지 않는다. 전에는 날짜가
 #: 아니라고 거절하던 값이라, 받기 시작해도 옛 주소 · 옛 저장된 뷰의 뜻은 그대로다.
 RELATIVE_DATE = re.compile(r"^today(?:([+-])([0-9]{1,4})([dmy]))?$")
+#: 오늘 기준 날짜가 옮길 수 있는 햇수 — 달 · 날도 이만큼(달 2,400 · 날은 정규식이 넉 자리까지).
+#: 넉 자리 햇수(`today-2100y` · `today+7973y`)는 날짜로 적을 수 있는 범위(1 ~ 9999년)를
+#: 넘어 500 이었고, 해가 바뀌면 넘치는 값(2026년의 `today+7973y`)은 저장된 규칙 하나로 정의
+#: 스키마까지 500 을 냈다(2026-12-19 점검). 그런 규칙은 이제 「그 사람에게 없는 규칙」 으로
+#: 빠진다(AppError).
+RELATIVE_MAX_YEARS = 200
 _FIXED_DATES: ContextVar[bool] = ContextVar("conditions_fixed_dates", default=False)
 
 
@@ -306,9 +312,23 @@ def relative_date(raw: str) -> date | None:
     if sign is None:
         return base
     count = int(amount) * (1 if sign == "+" else -1)
-    if unit == "d":
-        return base + timedelta(days=count)
-    return _months_later(base, count if unit == "m" else count * 12)
+    months = count if unit == "m" else count * 12
+    if unit != "d" and abs(months) > RELATIVE_MAX_YEARS * 12:
+        raise InvalidValue(
+            code("OBJECTS", 71),
+            f"오늘 기준 날짜는 {RELATIVE_MAX_YEARS}년(달로는 {RELATIVE_MAX_YEARS * 12:,}) "
+            f"안쪽만 받습니다: {raw.strip()} — 날짜(YYYY-MM-DD)를 적으세요.",
+        )
+    try:
+        if unit == "d":
+            return base + timedelta(days=count)
+        return _months_later(base, months)
+    except (OverflowError, ValueError):
+        # 범위 안의 햇수라도 「오늘」 이 달력 끝 근처면(시험이 바꿔 끼운 날) 넘칠 수 있다.
+        raise InvalidValue(
+            code("OBJECTS", 71),
+            f"오늘 기준 날짜가 날짜로 적을 수 있는 범위(1 ~ 9999년)를 넘습니다: {raw.strip()}",
+        ) from None
 
 
 def has_relative_date(raw: str) -> bool:
@@ -1255,6 +1275,9 @@ def of(one: Any) -> Condition:
     )
 
 
-def to_query(conditions: list[Condition]) -> dict[str, str]:
-    """저장된 뷰 → 쿼리 파라미터. `parse` 의 역."""
-    return {key_of(c): c.value for c in conditions}
+def to_query(conditions: list[Condition]) -> list[tuple[str, str]]:
+    """저장된 뷰 → 쿼리 파라미터 (키, 값) 짝들. `parse` 의 역 — 같은 키가 여럿이면 여럿
+    그대로 싣는다(`urlencode` 가 받는다). dict 로 담던 때는 같은 칸 · 같은 연산의 조건
+    (「단계 ≠ 단종」 · 「단계 ≠ 폐기」)이 마지막 하나로 줄어, 데이터 규칙의 「목록에서 보기」
+    가 규칙보다 넓은 목록을 열었다(2026-12-19 점검)."""
+    return [(key_of(c), c.value) for c in conditions]

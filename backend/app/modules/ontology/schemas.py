@@ -846,6 +846,11 @@ class RenameOptionOut(BaseModel):
     objects_with_value: int
     """함께 바뀌는(바뀐) 저장값의 수."""
     errors: list[str]
+    restrictions: int = 0
+    """함께 바뀌는(바뀐) 열람 제한 값 규칙의 수(ADR 0112) — 규칙은 값을 글자로 견주므로 그 값도
+    새 이름이 된다."""
+    fingerprint: str = ""
+    """이 계획의 지문 — 작업(`…/rename-option/job`)의 적용이 미리 본 것과 견준다."""
 
 
 class PromoteRequest(BaseModel):
@@ -875,6 +880,8 @@ class PromoteOut(BaseModel):
     errors: list[str]
     warnings: list[str]
     snapshot_id: uuid.UUID | None
+    fingerprint: str = ""
+    """이 계획의 지문 — 작업(`…/promote/job`)의 적용이 미리 본 것과 견준다."""
 
 
 # --- 종류 변경 -------------------------------------------------------------------
@@ -1145,6 +1152,14 @@ class ViewRestrictionWorkspaceOut(BaseModel):
     slug: str | None
     """지워진 부서면 None."""
     name: str
+    is_active: bool | None = None
+    """보관한 부서면 false — 지워진 부서면 None."""
+    member_count: int | None = None
+    """구성원 수 — 시스템 관리자에게만(다른 사람에게는 None). **시스템 관리자와 삭제된 계정은
+    세지 않는다** — 시스템 관리자는 규칙과 상관없이 늘 보고, 삭제된 계정은 로그인할 수 없다.
+    그래서 부서 화면의 구성원 수(`WorkspaceOut.member_count`)와 다를 수 있다. 0 이면 그
+    부서로는 아무도 못 본다(통폐합으로 멤버를 옮긴 원본 부서 · 화면으로 만들어 만든 시스템
+    관리자만 남은 부서)."""
 
 
 class ViewRestrictionOut(BaseModel):
@@ -1160,6 +1175,10 @@ class ViewRestrictionOut(BaseModel):
     note: str
     applies_to_me: bool
     """이 규칙이 묻는 사람에게 걸리나 — 걸리면 그 사람(과 그 사람의 AI)에게 가려진다."""
+    stranded: bool = False
+    """볼 수 있는 부서가 모두 보관됐거나 구성원이 없다(지워진 부서 포함) — 시스템 관리자
+    말고는 아무에게도 안 맞거나 없어진 조직에만 남은 규칙. 부서를 통폐합 · 보관했다면 받은
+    부서를 추가한다."""
     created_by_label: str | None
     created_at: datetime
     updated_at: datetime
@@ -1168,3 +1187,8 @@ class ViewRestrictionOut(BaseModel):
 class ViewRestrictionsOut(BaseModel):
     items: list[ViewRestrictionOut]
     total: int
+    workspace_choices: list[ViewRestrictionWorkspaceOut] | None = None
+    """볼 수 있는 부서로 고를 수 있는 부서 전부(보관 포함, 이름 차례)와 그 지금 — 시스템
+    관리자에게만(다른 사람에게는 None). 규칙의 부서(`workspaces`)와 **같은 셈**이라 규칙 창이
+    목록과 같은 구성원 수 · 경고를 보인다 — 부서 목록의 구성원 수는 시스템 관리자까지 세어 같은
+    부서가 목록과 창에서 다르게 보였다(2026-12-19 검토)."""

@@ -59,7 +59,12 @@ from app.modules.objects.models import (
 from app.modules.objects.scope import find as find_scope
 from app.modules.ontology import interfaces
 from app.modules.ontology.models import DETACHED_KINDS, ObjectType, PropertyDef, RelationType
-from app.shared.permissions import visible_owner_clause
+from app.shared.permissions import (
+    UNSEEN_DEPARTMENT,
+    UNSEEN_RESTRICTION,
+    unseen_causes,
+    visible_owner_clause,
+)
 
 #: 크기를 어림할 때 훑는 몫의 역수 — id 가 이 몫 안인 행만 센다(0.1%).
 PROBE_FRACTION = 1000
@@ -81,6 +86,17 @@ W_VIEW = 1
 W_ONE = 2
 W_TREE = 2
 USE_CAP = 3
+
+#: 객체가 있는데 안 보이는 까닭(`permissions.unseen_causes`) — 「…안 보이는 타입」 의 앞말.
+#: 늘 「부서 밖」 이라고 하던 때는 열람 제한도 부서 일로 읽혔다(2026-12-19 점검 A25).
+_UNSEEN_SAID = {
+    (UNSEEN_DEPARTMENT,): "부서 밖이라 ",
+    (UNSEEN_RESTRICTION,): "시스템 관리자가 정한 열람 제한으로 ",
+    (
+        UNSEEN_DEPARTMENT,
+        UNSEEN_RESTRICTION,
+    ): "부서 밖이거나 시스템 관리자가 정한 열람 제한으로 ",
+}
 
 #: 주소의 걸음 머리 — `paths.HOP_KINDS` 와 같다.
 _HOPS = ("ref", "out", "in")
@@ -494,7 +510,7 @@ def report(
         )
     }
     sampled: list[str] = []
-    hidden: list[str] = []
+    hidden: dict[str, list[str]] = {}
     for object_type in targets:
         fill = _count(
             db,
@@ -515,8 +531,9 @@ def report(
             )
         out_of_sight = fill.objects == 0 and _exists(db, object_type)
         if out_of_sight:
-            hidden.append(object_type.label)
-            fill.uses.append("부서 밖이라 안 보임")
+            why = _UNSEEN_SAID.get(tuple(unseen_causes(user, [object_type.id])), "")
+            hidden.setdefault(why, []).append(object_type.label)
+            fill.uses.append(f"{why}안 보임")
         out.types.append(fill)
         out.priorities += _priorities(object_type, fill, uses, hidden=out_of_sight)
 
@@ -528,10 +545,10 @@ def report(
             + " · ".join(sampled)
             + "."
         )
-    if hidden:
+    for why, labels in hidden.items():
         out.notes.append(
-            "객체가 있지만 부서 밖이라 안 보이는 타입: "
-            + ", ".join(hidden)
+            f"객체가 있지만 {why}안 보이는 타입: "
+            + ", ".join(labels)
             + " — 비어 있는 것이 아니라 볼 권한이 없는 것입니다."
         )
     out.notes.append(

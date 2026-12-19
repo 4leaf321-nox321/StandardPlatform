@@ -10,12 +10,26 @@
 
 from __future__ import annotations
 
+import threading
+import uuid
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
+from app.database import SessionLocal
+from app.modules.accounts.models import User
+from app.modules.objects import documents
+from app.modules.objects.models import ObjectInstance
+from app.shared import querycap
 from app.shared.errors import code
-from tests.api.conftest import Signed
+from tests.api.conftest import Signed, finish_job
+from tests.api.test_document_push import _doc as _push_doc
+from tests.api.test_document_push import _push
+from tests.api.test_document_push import _world as _push_world
+from tests.api.test_object_concurrency import _wait_until_blocked
 from tests.api.test_ontology import _make_object, _make_property, _make_type
 
 
@@ -65,6 +79,100 @@ def test_판이_오르고_그사이_바뀌었으면_덮지_않는다(client: Tes
     assert [(one["revision"], one["note"]) for one in revisions] == [(2, "수치"), (1, "처음")]
     old = client.get(f"{url}/revisions/1", headers=admin.headers).json()
     assert old["body"] == "# 힌지\n\n내구 시험 조건"
+
+
+def test_빈_문서에_함께_처음_저장해도_늦은_쪽은_먼저_수정함을_받는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """빈 문서에는 잠글 행이 없어, 함께 처음 저장하면 둘 다 판 0 을 보고 둘 다 새 행을 넣었다 —
+    늦은 쪽은 409 대신 기본 키 충돌로 500 을 받았다(2026-12-19 점검 F10). 이제 객체 행을 잠그고
+    기다렸다가 앞사람의 판을 본다."""
+    slug = _doc_type(client, admin)
+    paper = _make_object(client, admin, slug, label="동시 저장 백서")
+    url = _url(slug, paper["id"])
+
+    other = SessionLocal()
+    got: list[Any] = []
+    failed: list[BaseException] = []
+
+    def late() -> None:
+        try:
+            got.append(_put(client, admin, url, "AI 가 쓴 본문", 0))
+        except BaseException as caught:  # 고치기 전에는 기본 키 충돌이 여기로 올라왔다
+            failed.append(caught)
+
+    try:
+        # 다른 사람의 첫 저장 — 써 두고 커밋하기 직전.
+        writer = other.scalars(select(User).where(User.email == admin.email)).one()
+        row = other.get(ObjectInstance, uuid.UUID(paper["id"]))
+        assert row is not None
+        documents.write_body(other, writer, row, "body", "사람이 쓴 본문")
+        other.flush()
+        worker = threading.Thread(target=late)
+        worker.start()
+        _wait_until_blocked(db)
+        other.commit()
+        worker.join(timeout=30)
+        assert not worker.is_alive(), "요청이 끝나지 않았다"
+    finally:
+        other.rollback()
+        other.close()
+    assert not failed, failed
+    assert got, "요청이 답을 못 받았다"
+    answer = got[0]
+    assert answer.status_code == 409, answer.text
+    assert answer.json()["error"]["code"] == code("OBJECTS", 149)
+    assert answer.json()["error"]["details"]["revision"] == 1
+    now = client.get(url, headers=admin.headers).json()
+    assert (now["body"], now["revision"]) == ("사람이 쓴 본문", 1)
+
+
+def test_문서_올리기의_적용도_빈_문서의_첫_저장과_겹치면_먼저_수정함으로_끝난다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """정제 키트의 문서 올리기(`documents_push`) 적용도 같은 경쟁이다 — 계획은 판 0 을 봤는데
+    그 사이 사람이 빈 문서에 처음 저장하는 중이면, 늦은 적용은 기본 키 충돌로 실패했다(F10).
+    이제 객체 행을 잠그고 기다렸다가 「먼저 수정함」(OBJECTS-149)으로 끝나고 아무것도 쓰지
+    않는다 — 사람의 첫 판을 말없이 덮지도 않는다."""
+    slug, oid = _push_world(client, admin)
+    planned = _push(client, admin, [_push_doc(slug, oid, "a.md")], {"a.md": "# 키트 본문\n"})
+    assert planned["result"]["counts"]["create"] == 1, planned
+    applying = client.post(f"/api/jobs/{planned['id']}/apply", headers=admin.headers)
+    assert applying.status_code == 202, applying.text
+
+    other = SessionLocal()
+    got: list[dict[str, Any]] = []
+    failed: list[BaseException] = []
+
+    def late() -> None:
+        try:
+            got.append(finish_job(client, admin, applying.json()))
+        except BaseException as caught:  # 워커가 놓친 예외 — 시험이 말하게
+            failed.append(caught)
+
+    try:
+        # 사람의 첫 저장 — 써 두고 커밋하기 직전.
+        writer = other.scalars(select(User).where(User.email == admin.email)).one()
+        row = other.get(ObjectInstance, uuid.UUID(oid))
+        assert row is not None
+        documents.write_body(other, writer, row, "paper", "사람이 쓴 본문")
+        other.flush()
+        worker = threading.Thread(target=late)
+        worker.start()
+        _wait_until_blocked(db)
+        other.commit()
+        worker.join(timeout=60)
+        assert not worker.is_alive(), "적용이 끝나지 않았다"
+    finally:
+        other.rollback()
+        other.close()
+    assert not failed, failed
+    assert got, "적용이 답을 못 받았다"
+    done = got[0]
+    assert done["status"] == "failed", done
+    assert code("OBJECTS", 149) in (done["error"] or ""), done
+    now = client.get(_url(slug, oid, "paper"), headers=admin.headers).json()
+    assert (now["body"], now["revision"]) == ("사람이 쓴 본문", 1)
 
 
 def test_본문은_속성_칸으로_못_넣는다(client: TestClient, admin: Signed) -> None:
@@ -173,6 +281,42 @@ def test_본문의_링크가_가리킨_객체에_언급으로_모인다(
         client.get(f"/api/objects/{part}/{hinge['id']}/mentions", headers=admin.headers).json()
         == []
     )
+
+
+def test_문서_속성을_지우면_옛_언급_경로에도_안_서고_질의에_시간_상한이_걸린다(
+    client: TestClient, admin: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """화면 · MCP 가 쓰는 새 경로(`/api/mentions/objects/{id}`)는 문서 속성을 지운 문서를
+    거르고 질의에 시간 상한을 걸었다(I2 · I5). 그런데 옛 경로는 열 수 없는 그 문서
+    (OBJECTS-0148)를 키 이름 그대로 계속 실었고 상한도 없었다. 본문 · 링크는 남으므로 같은
+    키로 다시 만들면 돌아온다."""
+    slug = _doc_type(client, admin)
+    part = _make_type(client, admin, label="부품")
+    hinge = _make_object(client, admin, part, label="힌지")
+    paper = _make_object(client, admin, slug, label="힌지 내구 백서")
+    _put(client, admin, _url(slug, paper["id"]), f"[힌지](/o/{part}/{hinge['id']})", 0)
+    capped: list[Session] = []
+    real_cap = querycap.cap
+
+    def cap(session: Session) -> None:
+        capped.append(session)
+        real_cap(session)
+
+    monkeypatch.setattr(querycap, "cap", cap)
+
+    def listed() -> list[tuple[str, str]]:
+        got = client.get(f"/api/objects/{part}/{hinge['id']}/mentions", headers=admin.headers)
+        assert got.status_code == 200, got.text
+        return [(one["object_id"], one["property_label"]) for one in got.json()]
+
+    assert listed() == [(paper["id"], "본문")]
+    assert len(capped) == 1
+    gone = client.delete(f"/api/ontology/types/{slug}/properties/body", headers=admin.headers)
+    assert gone.status_code == 204, gone.text
+    assert client.get(_url(slug, paper["id"]), headers=admin.headers).status_code == 404
+    assert listed() == []
+    _make_property(client, admin, slug, key="body", label="본문", data_type="document")
+    assert listed() == [(paper["id"], "본문")]
 
 
 def test_문서는_공통_속성_종류_변경_조건이_되지_않는다(

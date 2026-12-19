@@ -1,6 +1,7 @@
 """이관 꾸러미(`sp-migration/1`, ADR 0104)의 **모양** — zip 하나를 흘려 쓰고 흘려 읽는다.
 
     manifest.json             형식 · 원천 · 고른 묶음 · 절마다 건수 · 항목마다 sha256 · 크기
+                              · 내보내기의 경고 · 꾸러미 타입의 열람 제한(타입 · 종류 · 칸)
     definitions.json          정의 — 정의 가져오기(`ontology/import`)와 같은 모양
     workspaces.json           객체가 쓰는 소유 부서의 slug · 이름
     objects/<타입>-NNNN.jsonl  객체 한 줄 하나(참조 칸은 상대의 id)
@@ -33,6 +34,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import IO, Any, BinaryIO, cast
 
+from app.modules.ontology.models import VIEW_RESTRICTION_KINDS
 from app.shared.errors import Conflict, code
 
 FORMAT = "sp-migration/1"
@@ -58,6 +60,11 @@ JSON_MAX_BYTES = 64 * 1024 * 1024
 DEFINITIONS_MAX_BYTES = 64 * 1024 * 1024
 #: 줄 하나의 상한 — 문서 본문 상한(100만 자, UTF-8 최대 4MB)에 속성 · 별칭을 더해도 넉넉하다.
 LINE_MAX_BYTES = 16 * 1024 * 1024
+#: 목록의 내보내기 경고 · 열람 제한을 읽는 상한(올라온 꾸러미를 믿지 않는다) — 경고는 줄 수 ·
+#: 줄 길이, 열람 제한은 규칙 수와 칸마다의 길이(`ontology.schemas.ViewRestrictionIn` 과 같다).
+WARNINGS_MAX = 200
+WARNING_MAX_CHARS = 2_000
+RESTRICTIONS_MAX = 2_000
 #: 파일 항목의 이름 — `files/<sha256>` 꼴만.
 SHA256 = re.compile(r"^[0-9a-f]{64}$")
 #: 줄 파일의 이름 조각(타입 slug)에 쓸 수 있는 글자.
@@ -276,6 +283,54 @@ class Manifest:
     extras: list[str]
     counts: dict[str, Any]
     entries: dict[str, dict[str, Any]] = field(default_factory=dict)
+    #: 내보내기의 경고(안 담은 것) — 받는 쪽 계획이 「내보낸 인스턴스」 의 말로 다시 보인다.
+    #: 옛 꾸러미에는 없다(빈 목록).
+    warnings: list[str] = field(default_factory=list)
+    #: 꾸러미 타입의 열람 제한(ADR 0112) — `{type, kind, key, key_label, values, workspaces,
+    #: note}`. 규칙은 옮기지 않는다 — 받는 쪽 계획이 자기 설치의 제한과 견준다.
+    view_restrictions: list[dict[str, Any]] = field(default_factory=list)
+
+
+def _text(value: Any, limit: int) -> str:
+    return value[:limit] if isinstance(value, str) else ""
+
+
+def _texts(value: Any, count: int, limit: int) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [one[:limit] for one in value if isinstance(one, str)][:count]
+
+
+def read_warnings(raw: Any) -> list[str]:
+    """목록의 `warnings` — 글자만, 상한까지."""
+    return _texts(raw, WARNINGS_MAX, WARNING_MAX_CHARS)
+
+
+def read_restrictions(raw: Any) -> list[dict[str, Any]]:
+    """목록의 `view_restrictions` — 모양이 맞는 규칙만, 칸마다 상한까지. 모르는 종류 · 타입이
+    빈 줄은 뺀다(경고 말고는 아무것도 바꾸지 않는 칸이다)."""
+    out: list[dict[str, Any]] = []
+    for one in raw if isinstance(raw, list) else []:
+        if len(out) >= RESTRICTIONS_MAX:
+            break
+        if not isinstance(one, dict) or one.get("kind") not in VIEW_RESTRICTION_KINDS:
+            continue
+        slug = _text(one.get("type"), 64)
+        if not slug:
+            continue
+        key = _text(one.get("key"), 48)
+        out.append(
+            {
+                "type": slug,
+                "kind": str(one["kind"]),
+                "key": key,
+                "key_label": _text(one.get("key_label"), 200) or key,
+                "values": _texts(one.get("values"), 50, 200),
+                "workspaces": _texts(one.get("workspaces"), 20, 64),
+                "note": _text(one.get("note"), 300),
+            }
+        )
+    return out
 
 
 class Reader:
@@ -306,6 +361,8 @@ class Reader:
             extras=[str(one) for one in raw.get("extras") or []],
             counts=dict(raw.get("counts") or {}),
             entries=dict(entries) if isinstance(entries, dict) else {},
+            warnings=read_warnings(raw.get("warnings")),
+            view_restrictions=read_restrictions(raw.get("view_restrictions")),
         )
 
     def close(self) -> None:

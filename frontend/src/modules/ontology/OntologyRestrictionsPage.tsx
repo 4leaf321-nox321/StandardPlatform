@@ -14,6 +14,13 @@ import { EyeOff, Plus } from 'lucide-react'
 import type { ObjectType, PropertyDef } from '@/modules/ontology/api'
 import { useOntology } from '@/modules/ontology/OntologyLayout'
 import {
+  choicesOf,
+  IdleChoiceNote,
+  RuleWorkspaces,
+  WorkspaceNote,
+} from '@/modules/ontology/RestrictionWorkspaces'
+import type { WorkspaceChoice } from '@/modules/ontology/RestrictionWorkspaces'
+import {
   KIND_LABELS,
   MASKABLE_KINDS,
   ROW_KINDS,
@@ -54,6 +61,13 @@ export function nameKeys(type: TypeWithProperties): Set<string> {
   return found
 }
 
+/** 값 목록이 같은가 — 차례와 겹침은 보지 않는다(서버가 겹침을 걷어 저장한다). */
+function sameValues(left: string[], right: string[]): boolean {
+  const a = new Set(left)
+  const b = new Set(right)
+  return a.size === b.size && [...a].every((one) => b.has(one))
+}
+
 /** 규칙이 무엇을 가리나 — 한 줄 말. */
 function whatOf(rule: ViewRestriction): string {
   if (rule.kind === 'type') return '이 타입의 객체 전부'
@@ -87,7 +101,7 @@ export default function OntologyRestrictionsPage() {
           </p>
           <p className="text-muted-foreground">
             객체를 가진 부서의 구성원은 자기 부서 객체를 늘 봅니다(타입 · 값 규칙). 볼 수 없는
-            칸으로는 거르거나 묶을 수 없고, 값을 넣을 수도 없습니다.
+            칸으로는 거르거나 묶을 수 없고, 값을 입력할 수도 없습니다.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -142,7 +156,9 @@ export default function OntologyRestrictionsPage() {
                       <span>{whatOf(rule)}</span>
                     </div>
                   </td>
-                  <td className="px-3 py-2">{rule.workspaces.map((one) => one.name).join(', ')}</td>
+                  <td className="px-3 py-2">
+                    <RuleWorkspaces rule={rule} />
+                  </td>
                   <td className="text-muted-foreground px-3 py-2">{rule.note || '—'}</td>
                   <td className="text-muted-foreground px-3 py-2 text-xs whitespace-nowrap">
                     {rule.created_by_label || '(알 수 없음)'}
@@ -168,7 +184,7 @@ export default function OntologyRestrictionsPage() {
         <RestrictionDialog
           rule={editing === 'new' ? null : editing}
           types={types}
-          workspaces={(workspaces.data ?? []).map((one) => ({ slug: one.slug, name: one.name }))}
+          workspaces={choicesOf(workspaces.data ?? [], found.data?.workspace_choices)}
           onClose={() => setEditing(null)}
           onSaved={() => {
             setEditing(null)
@@ -203,7 +219,7 @@ interface DialogProps {
   /** 비었으면 새 규칙 — 있으면 값 · 부서 · 까닭만 고친다(종류 · 타입 · 칸은 삭제하고 새로). */
   rule: ViewRestriction | null
   types: TypeWithProperties[]
-  workspaces: { slug: string; name: string }[]
+  workspaces: WorkspaceChoice[]
   onClose: () => void
   onSaved: () => void
 }
@@ -234,11 +250,19 @@ export function RestrictionDialog({ rule, types, workspaces, onClose, onSaved }:
       : property?.data_type === 'bool'
         ? ['true', 'false']
         : null
+  // **규칙에 든 값 중 지금 선택지에 없는 것도 체크된 줄로 보인다.** 속성 수정으로 선택지에서 뺀
+  // 값은 그 값을 가진 객체에 옛 값으로 남아 이 규칙이 계속 가린다 — 전에는 그 값을 줄에서 감추고
+  // 저장 때 빼서, 부서만 바꿔도 그 객체가 모두에게 보였다. 빼려면 사람이 직접 해제한다.
+  const stale =
+    options && rule?.kind === 'row' && rule.key === key
+      ? rule.values.filter((one) => !options.includes(one))
+      : []
+  const choices = options ? [...options, ...stale] : null
   const ruleValues =
     kind !== 'row'
       ? []
-      : options
-        ? values.filter((one) => options.includes(one))
+      : choices
+        ? values.filter((one) => choices.includes(one))
         : typed
             .split('\n')
             .map((one) => one.trim())
@@ -260,8 +284,11 @@ export function RestrictionDialog({ rule, types, workspaces, onClose, onSaved }:
     setSaving(true)
     try {
       if (rule) {
+        // 값을 바꾸지 않았으면 values 를 싣지 않는다 — 서버는 안 보낸 값을 그대로 둔다.
         await viewRestrictionsApi.update(rule.id, {
-          ...(rule.kind === 'row' ? { values: ruleValues } : {}),
+          ...(rule.kind === 'row' && !sameValues(ruleValues, rule.values)
+            ? { values: ruleValues }
+            : {}),
           workspaces: chosen,
           note,
         })
@@ -310,7 +337,7 @@ export function RestrictionDialog({ rule, types, workspaces, onClose, onSaved }:
                   setValues([])
                 }}
               >
-                <option value="">고르세요</option>
+                <option value="">선택하세요</option>
                 {types.map((one) => (
                   <option key={one.slug} value={one.slug}>
                     {one.label}
@@ -353,7 +380,7 @@ export function RestrictionDialog({ rule, types, workspaces, onClose, onSaved }:
                   setValues([])
                 }}
               >
-                <option value="">고르세요</option>
+                <option value="">선택하세요</option>
                 {candidates.map((one) => (
                   <option
                     key={one.key}
@@ -367,7 +394,7 @@ export function RestrictionDialog({ rule, types, workspaces, onClose, onSaved }:
               </select>
               <p className="text-muted-foreground text-xs">
                 {kind === 'row'
-                  ? '글 · 고르기 · 예/아니요 칸만 견줍니다.'
+                  ? '글 · 선택 · 예/아니요 칸만 견줍니다.'
                   : '이름(이름 틀 · 앞머리 · 개정 칸)에 쓰이는 칸과 파일 · 문서 · 참조 칸은 가릴 수 없습니다 — 그 값은 다른 길로 보입니다.'}
               </p>
             </div>
@@ -376,9 +403,9 @@ export function RestrictionDialog({ rule, types, workspaces, onClose, onSaved }:
           {kind === 'row' && property && (
             <div className="space-y-1.5">
               <Label htmlFor="restriction-dialog-values">이 값이면 가린다</Label>
-              {options ? (
+              {choices ? (
                 <div id="restriction-dialog-values" className="flex flex-wrap gap-3">
-                  {options.map((one) => (
+                  {choices.map((one) => (
                     <label key={one} className="flex items-center gap-1.5 text-sm">
                       <input
                         type="checkbox"
@@ -386,8 +413,17 @@ export function RestrictionDialog({ rule, types, workspaces, onClose, onSaved }:
                         onChange={() => setValues((list) => toggle(list, one))}
                       />
                       {one === 'true' ? '예' : one === 'false' ? '아니요' : one}
+                      {stale.includes(one) && (
+                        <span className="text-muted-foreground text-xs">(지금 선택지에 없음)</span>
+                      )}
                     </label>
                   ))}
+                  {stale.length > 0 && (
+                    <p className="text-muted-foreground w-full text-xs">
+                      지금 선택지에 없는 값도 그 값이 남은 객체를 계속 가립니다 — 규칙에서
+                      제외하려면 선택을 해제하세요.
+                    </p>
+                  )}
                 </div>
               ) : (
                 <Textarea
@@ -403,6 +439,7 @@ export function RestrictionDialog({ rule, types, workspaces, onClose, onSaved }:
 
           <div className="space-y-1.5">
             <Label>볼 수 있는 부서</Label>
+            <IdleChoiceNote chosen={chosen} workspaces={workspaces} />
             <div className="max-h-40 space-y-1 overflow-y-auto rounded-md border p-2">
               {workspaces.map((one) => (
                 <label key={one.slug} className="flex items-center gap-2 text-sm">
@@ -413,11 +450,12 @@ export function RestrictionDialog({ rule, types, workspaces, onClose, onSaved }:
                   />
                   {one.name}
                   <span className="text-muted-foreground font-mono text-xs">{one.slug}</span>
+                  <WorkspaceNote one={one} />
                 </label>
               ))}
             </div>
             <p className="text-muted-foreground text-xs">
-              고른 부서의 구성원과 시스템 관리자만 봅니다.
+              선택한 부서의 구성원과 시스템 관리자만 봅니다.
             </p>
           </div>
 

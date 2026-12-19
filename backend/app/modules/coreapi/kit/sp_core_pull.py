@@ -21,6 +21,8 @@
     · renamed_from · previous_keys 가 오면 가진 행과 선을 새 key 로 옮긴다
     · 모르는 칸은 무시한다(공개 측이 칸을 추가해도 깨지지 않는다)
     · 처음부터 받았으면(--full · reset · 정의 판 변경) 끝까지 받은 뒤 안 온 것을 정리한다
+    · 기준 시각을 비우는 것(정의 판 변경 · 되살림)은 받기 전에 곧바로 저장한다 — 받다 끊겨도
+      다음 실행이 처음부터 받는다(옮기는 것만 끝까지 받은 뒤에)
     · 404 는 두 가지다 — 공개 안 된 타입은 건너뛰고 알리고, 커서를 못 읽으면 다시 받는다
     · 카탈로그의 타입에 moved_at 이 있으면(공개 측이 그 타입의 객체를 다른 타입으로 옮겼다)
       그때 앞의 행을 moved_to 로 옮겨 놓는다 — 「전부 안 옴」 으로 멈추지 않는다(아래)
@@ -65,7 +67,7 @@ from typing import Any, Iterator
 import requests
 
 #: 이 키트의 판 — 바뀐 것은 CHANGES.md 에 같은 이름으로 적는다.
-KIT_VERSION = "2026-12-06"
+KIT_VERSION = "2026-12-19"
 
 ENVELOPE = (
     "key",
@@ -183,6 +185,13 @@ def remember_catalog(cfg: dict[str, Any], catalog: dict[str, Any]) -> list[str]:
     """카탈로그를 `out/catalog.json` 에 둔다 — 정의 판이 바뀌었으면 **무엇이 달라졌나**를 돌려준다.
 
     직전 것은 `catalog.prev.json` 으로 남긴다. 처음이면(직전 것이 없으면) 빈 목록이다.
+
+    **판이 바뀌었으면 새 판을 적기 전에 모든 흐름의 기준 시각을 비워 저장한다**(state.json) —
+    처음부터 다시 받기는 큰 타입이면 몇 시간이고, 그사이 끊길 수 있다(연결 오류 · 5xx · Ctrl+C ·
+    절전). 비운 것을 메모리에만 두었더니, 첫 타입을 받다 끊긴 뒤 state.json 에는 옛 시각이 남고
+    catalog.json 은 이미 새 판이라 다음 실행이 판이 같다고 보고 증분만 받았다 — 새로 공개된 칸의
+    기존 값과 새로 열린 관계의 예전 선이 그 행이 다시 바뀔 때까지 안 왔고, 아무 말도 없었다
+    (2026-12-19 점검). 새 판을 먼저 적으면 둘 사이에서 끊겼을 때 같은 일이 난다.
     """
     path = cfg["out_dir"] / "catalog.json"
     lines: list[str] = []
@@ -193,6 +202,7 @@ def remember_catalog(cfg: dict[str, Any], catalog: dict[str, Any]) -> list[str]:
                 f"정의 판이 바뀌었습니다: {before.get('revision')} → {catalog.get('revision')}"
             )
             lines.extend(diff_catalog(before, catalog))
+            save_state(cfg, {})
             path.replace(cfg["out_dir"] / "catalog.prev.json")
     path.write_text(json.dumps(catalog, ensure_ascii=False, indent=1), encoding="utf-8")
     return lines
@@ -823,7 +833,9 @@ def pull_type(
         # 자기 DB 로 고친 save_rows 가 아무것도 돌려주지 않아도 돈다(옛 키트에서 옮겨 온 것).
         done = save_rows(cfg, type_slug, items) or {}
         counts["renamed"] += done.get("renamed", 0)
-        counts["revived"] += done.get("revived", 0)
+        if done.get("revived", 0):
+            counts["revived"] += done["revived"]
+            restart_relations(cfg, state)
         counts["rows"] += len(items)
         counts["deleted"] += sum(1 for one in items if one.get("deleted"))
         seen.update(str(one["key"]) for one in items if not one.get("deleted"))
@@ -838,6 +850,18 @@ def pull_type(
     if last.get("as_of"):
         state[type_slug] = str(last["as_of"])
     return counts
+
+
+def restart_relations(cfg: dict[str, Any], state: dict[str, str]) -> None:
+    """선 흐름을 모두 처음부터 받게 기준 시각을 비우고 **곧바로** 저장한다 — 되살아난 객체(지웠던
+    key 가 deleted=false 로 다시 옴)의 선은 바뀐 것이 아니라서 증분으로 다시 오지 않는다.
+
+    끝에 한 번에 비우면, 되살린 행을 저장한 뒤 객체나 선을 받다 끊겼을 때 비운 것이 사라진다 —
+    다음 실행에서는 그 객체가 이미 살아 있어 「되살아남」 이 없으니 선을 증분으로만 받고, 그 선은
+    영영 안 온다. 객체 흐름의 시각은 건드리지 않는다(그 흐름은 끝까지 받은 뒤에만 옮긴다)."""
+    for mark in [one for one in state if one.endswith("#relations")]:
+        state.pop(mark)
+    save_state(cfg, state)
 
 
 def alive_wins(items: list[dict[str, Any]], seen: set[str]) -> list[dict[str, Any]]:
@@ -953,9 +977,16 @@ def main(argv: list[str] | None = None) -> int:
     notice = kit_notice(catalog)
     if notice:
         print(notice)
+    # 기준 시각은 카탈로그보다 **먼저** 읽는다 — 판이 바뀌었으면 remember_catalog 가 state.json 을
+    # 비워 저장한다(받다 끊겨도 다음 실행이 처음부터 받게).
+    state: dict[str, str] = {} if args.full else load_state(cfg)
     changed = remember_catalog(cfg, catalog)
     for line in changed:
         print(line)
+    if changed and state:
+        # 새로 열린 칸 · 관계의 기존 값은 바뀐 것이 아니라서 증분으로 오지 않는다.
+        print("정의가 바뀌어 전부 처음부터 다시 받습니다")
+        state = {}
 
     problems: list[str] = []
     wanted = cfg["types"] or opened
@@ -971,11 +1002,6 @@ def main(argv: list[str] | None = None) -> int:
     # 다른 타입으로 옮긴 타입은 **간 곳을 먼저** 받는다 — 그래야 옮겨 놓을 행이 그 표에 있다.
     moved = moved_types(catalog)
     wanted = sorted(wanted, key=lambda slug: slug in moved)
-    state: dict[str, str] = {} if args.full else load_state(cfg)
-    if changed and state:
-        # 새로 열린 칸 · 관계의 기존 값은 바뀐 것이 아니라서 증분으로 오지 않는다.
-        print("정의가 바뀌어 전부 처음부터 다시 받습니다")
-        state = {}
 
     def held(label: str, counts: dict[str, int]) -> None:
         if counts["held_back"]:
@@ -1017,10 +1043,9 @@ def main(argv: list[str] | None = None) -> int:
         save_state(cfg, state)
 
     if revived:
-        # 되살아난 객체의 선은 바뀐 것이 아니라서 증분으로 다시 오지 않는다.
+        # 되살아난 객체의 선은 바뀐 것이 아니라서 증분으로 다시 오지 않는다 — 선의 기준 시각은
+        # 되살린 행을 저장할 때 이미 비워 남겼다(restart_relations).
         print("  되살아난 객체가 있어 선을 처음부터 다시 받습니다")
-        for mark in [one for one in state if one.endswith("#relations")]:
-            state.pop(mark)
 
     for type_slug in pulled:
         if not has_relations.get(type_slug):

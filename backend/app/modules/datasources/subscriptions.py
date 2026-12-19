@@ -32,6 +32,9 @@
 
 - **이 설치가 만든 같은 slug 의 정의**(관리 이름이 구독의 것이 아닌 타입 · 관계 종류 ·
   인터페이스) — 허브에 같은 이름이 있다고 남의 정의를 빼앗지 않는다. 까닭을 적고 건너뛴다.
+- **이 설치에 원래 있던 같은 slug 의 사이드바 묶음** — 이름 · 보이는 대상 · 순서 · 상위 묶음 ·
+  색 · 활성은 이 설치의 값을 둔다(허브의 타입은 그 묶음에 들어간다). 허브를 따라가는 것은
+  구독이 만든 묶음뿐이다(`followed_groups`).
 - **허브에서 빠진 칸 · 타입의 정의와 값** — 가져오기는 지우지 않는다(`importer` 머리말). 칸
   대응에서만 빼서, 허브가 그 칸을 안 보낸다고 이쪽 값을 비우지 않게 한다(형제 코어는
   거울이다).
@@ -69,7 +72,13 @@ from app.modules.datasources.schemas import (
 from app.modules.objects import aliases
 from app.modules.objects.models import ObjectAlias, ObjectInstance
 from app.modules.ontology import importer, managed
-from app.modules.ontology.models import ObjectInterface, ObjectType, PropertyDef, RelationType
+from app.modules.ontology.models import (
+    NavGroup,
+    ObjectInterface,
+    ObjectType,
+    PropertyDef,
+    RelationType,
+)
 from app.modules.ontology.services import RESERVED_PROPERTY_KEYS
 from app.shared import audit, singleton
 from app.shared.errors import AppError, Conflict, NotFound, code
@@ -636,6 +645,88 @@ def localize(
 # --- 정의 -----------------------------------------------------------------------
 
 
+#: `state` 의 칸 — **구독이 만든** 사이드바 묶음의 slug. 이 묶음만 허브를 따라간다
+#: (`followed_groups`). 구독을 만들 때 빈 목록으로 둔다 — 이 칸이 없는 구독은 이 판 전에 만든
+#: 것이다.
+MADE_GROUPS = "made_groups"
+
+#: 사이드바 묶음의 칸 → 화면의 이름(정의 › 사이드바 묶음의 「수정」 창과 같은 말).
+_GROUP_FIELD_LABELS = {
+    "label": "이름",
+    "icon": "아이콘",
+    "audience": "보이는 대상",
+    "sort_order": "순서",
+    "parent_slug": "상위 묶음",
+    "color": "그래프 색",
+    "is_active": "활성",
+}
+
+
+def followed_groups(db: Session, row: CoreSubscription, ontology: dict[str, Any]) -> set[str]:
+    """허브를 따라갈 사이드바 묶음 — 이 구독이 만든 것(`MADE_GROUPS`) 중 지금 이 설치에 있는
+    것.
+
+    같은 slug 라고 허브가 묶음을 다 가져가면, 이 설치가 만든 묶음(이 설치의 타입이 든)도 허브를
+    따라 이름이 바뀌고 · 시스템 관리자 전용이 되고 · 비활성이 되어 그 안의 타입이 일반 사용자의
+    사이드바에서 통째로 빠졌다 — 정의 검토 대기에도 안 남았다(2026-12-19 점검). 받는 쪽
+    관리자가 고친 이름도 허브의 정의가 바뀔 때마다 되돌아갔다.
+
+    그 칸이 없는 구독은 이 판 전에 만든 것이라 무엇을 만들었는지 적혀 있지 않다. 그때는 허브가
+    보내는 묶음 가운데 **이 구독이 관리하지 않는 타입이 그 묶음에도 하위 묶음에도 없는** 것을
+    구독이 만든 것으로 본다 — 허브에서 받은 묶음에는 허브의 타입만 들고, 이 설치가 만든
+    묶음에는 이 설치의 타입이 든다(상위 묶음은 타입을 직접 담지 않아 하위 묶음으로 본다).
+    그렇게 본 것을 적어 두고(`_reconcile`), 그 뒤로는 적힌 것만 따른다."""
+    have = {one.slug: one for one in db.scalars(select(NavGroup))}
+    state = row.state or {}
+    if MADE_GROUPS in state:
+        return {str(slug) for slug in state.get(MADE_GROUPS) or [] if str(slug) in have}
+    candidates = {
+        have[slug].id: slug
+        for slug in (
+            str(one.get("slug") or "")
+            for one in ontology.get("groups") or []
+            if isinstance(one, dict)
+        )
+        if slug in have
+    }
+    if not candidates:
+        return set()
+    by_id = {one.id: one for one in have.values()}
+    mixed: set[uuid.UUID] = set()
+    for one in db.scalars(select(ObjectType).where(ObjectType.nav_group_id.is_not(None))):
+        if managed.owner_of(one) == row.source_name:
+            continue
+        at = by_id.get(one.nav_group_id) if one.nav_group_id else None
+        while at is not None and at.id not in mixed:
+            mixed.add(at.id)
+            at = by_id.get(at.parent_id) if at.parent_id else None
+    return {slug for group_id, slug in candidates.items() if group_id not in mixed}
+
+
+def _standing_groups(db: Session, slugs: set[str]) -> set[str]:
+    """그중 지금 이 설치에 있는 묶음 — 적용이 세운 것."""
+    if not slugs:
+        return set()
+    return set(db.scalars(select(NavGroup.slug).where(NavGroup.slug.in_(sorted(slugs)))))
+
+
+def _group_differences(have: NavGroup, one: dict[str, Any]) -> list[str]:
+    """허브의 묶음이 이 설치의 같은 slug 묶음과 다른 칸 — 화면의 이름으로."""
+    out: list[str] = []
+    for name, label in _GROUP_FIELD_LABELS.items():
+        if name not in one:
+            continue
+        mine: Any = getattr(have, name)
+        theirs: Any = one[name]
+        if name == "color":
+            mine, theirs = str(mine or "").lower(), str(theirs or "").lower()
+        elif name in ("icon", "parent_slug"):
+            mine, theirs = mine or "", theirs or ""
+        if mine != theirs:
+            out.append(label)
+    return out
+
+
 @dataclass
 class Prepared:
     """허브의 정의를 **이 설치에 세울 수 있는 만큼** 다듬은 것."""
@@ -644,14 +735,26 @@ class Prepared:
     skipped: dict[str, str] = field(default_factory=dict)
     """받지 않는 타입 → 까닭(이 설치가 만든 같은 slug 의 정의)."""
     notes: list[str] = field(default_factory=list)
+    fresh_groups: set[str] = field(default_factory=set)
+    """이 설치에 없어 적용하면 새로 서는 사이드바 묶음 — 서면 구독이 만든 것으로 적는다."""
 
 
-def prepare(db: Session, ontology: dict[str, Any], source_name: str) -> Prepared:
+def prepare(
+    db: Session,
+    ontology: dict[str, Any],
+    source_name: str,
+    *,
+    followed: set[str] | frozenset[str] = frozenset(),
+) -> Prepared:
     """허브의 정의에서 **남의 것과 못 세울 것**을 뺀다.
 
     - 이 설치에 같은 slug 의 정의가 있고 그 관리 이름이 구독의 것이 아니면 뺀다 — 가져오기는
       그것을 허브 관리로 넘긴다(그 뒤로 이 설치에서 못 고친다). 남의 정의를 이름이 같다고
       빼앗지 않는다.
+    - 이 설치에 같은 slug 의 사이드바 묶음이 있고 구독이 만든 것(`followed`)이 아니면 뺀다 —
+      그 묶음의 이름 · 보이는 대상 · 순서 · 상위 묶음 · 색 · 활성은 이 설치의 값으로 남고,
+      허브의 타입은 slug 로 그 묶음에 들어간다. 묶음에는 관리 이름이 없어 누구 것인지를
+      구독이 적어 둔다(`followed_groups`).
     - 참조 칸이 이 설치에 없는 타입을 가리키면(허브의 비공개 타입) 그 칸을 빼고 세운다 — 그
       값은 허브가 코어로 내보내지 않는다(`withheld_references`). 그 타입의 화면 모양도 이쪽
       것을 둔다(뺀 칸을 가리킬 수 있다).
@@ -660,11 +763,28 @@ def prepare(db: Session, ontology: dict[str, Any], source_name: str) -> Prepared
     types = {one.slug: one for one in db.scalars(select(ObjectType))}
     kinds = {one.slug: one for one in db.scalars(select(RelationType))}
     ifaces = {one.slug: one for one in db.scalars(select(ObjectInterface))}
+    groups = {one.slug: one for one in db.scalars(select(NavGroup))}
     out = Prepared(payload={})
 
     def ours(row: ObjectType | RelationType | ObjectInterface | None) -> bool:
         return row is None or managed.owner_of(row) == source_name
 
+    kept_groups = []
+    for one in ontology.get("groups") or []:
+        slug = str(one.get("slug") or "")
+        have = groups.get(slug)
+        if have is None or slug in followed:
+            kept_groups.append(copy.deepcopy(one))
+            if have is None and slug:
+                out.fresh_groups.add(slug)
+            continue
+        differ = _group_differences(have, one)
+        if differ:
+            out.notes.append(
+                f"사이드바 묶음 {slug}: 이 설치에 원래 있던 같은 이름의 묶음이라 허브의 "
+                f"{' · '.join(differ)} 은(는) 받지 않고 이 설치의 값을 둡니다(허브의 타입은 "
+                "이 묶음에 들어갑니다)."
+            )
     kept_ifaces = []
     for one in ontology.get("interfaces") or []:
         if ours(ifaces.get(str(one.get("slug")))):
@@ -737,7 +857,7 @@ def prepare(db: Session, ontology: dict[str, Any], source_name: str) -> Prepared
             trim(kept, "관계 종류")
             kept_kinds.append(kept)
     out.payload = {
-        "groups": copy.deepcopy(ontology.get("groups") or []),
+        "groups": kept_groups,
         "interfaces": kept_ifaces,
         "types": kept_types,
         "relation_types": kept_kinds,
@@ -1121,7 +1241,6 @@ def _scope(
     if not row.groups:
         return None
     from app.modules.bundles.export import types_in
-    from app.modules.ontology.models import NavGroup
 
     groups = list(db.scalars(select(NavGroup).where(NavGroup.slug.in_(row.groups))))
     return {one.slug for one in types_in(db, groups)}
@@ -1721,6 +1840,7 @@ def _reconcile(
             )
         definitions = _definitions(row.base_url, auth, list(row.groups or []), known)
         prepared: Prepared | None = None
+        made_groups: set[str] | None = None
         added: dict[str, str] = dict((row.state or {}).get("added") or {})
         if definitions is None:
             out.notes.append(NO_DEFINITIONS)
@@ -1738,7 +1858,8 @@ def _reconcile(
             )
             localized, clashed, said = localize(definitions.get("ontology") or {}, names)
             out.notes.extend(said)
-            prepared = prepare(db, localized, row.source_name)
+            followed = followed_groups(db, row, localized)
+            prepared = prepare(db, localized, row.source_name, followed=followed)
             # 받지 않는 타입은 허브의 이름으로 기억한다 — 소스는 허브의 이름으로 맞춘다.
             prepared.skipped = {
                 names.hub("types", slug): why for slug, why in prepared.skipped.items()
@@ -1761,6 +1882,15 @@ def _reconcile(
                 out.applied = settled.applied
                 out.held = settled.held
                 out.notes.extend(settled.notes)
+            made_groups = followed | _standing_groups(db, prepared.fresh_groups)
+            if made_groups - followed:
+                # 따로 연 연결이 이미 세운 묶음 — 이 확인이 뒤에서 실패해 물려도 구독이 만든
+                # 것으로 남긴다. 안 남기면 다음 확인이 그 묶음을 「원래 있던 것」 으로 보아
+                # 더는 허브를 따라가지 않는다.
+                state = dict(row.state or {})
+                state[MADE_GROUPS] = sorted(made_groups)
+                row.state = state
+                db.commit()
             row.definitions_mark = str(definitions.get("mark") or "")
             row.held = {"mark": row.definitions_mark, "lines": out.held} if out.held else {}
         else:
@@ -1770,6 +1900,8 @@ def _reconcile(
         if definitions is not None and definitions.get("changed"):
             state["scope"] = sorted(scope or [])
             state["added"] = added
+        if made_groups is not None:
+            state[MADE_GROUPS] = sorted(made_groups)
         if names.dump():
             state["names"] = names.dump()
         else:
@@ -1960,7 +2092,6 @@ def plan(
         out.notes.append(NO_DEFINITIONS)
         if groups:
             from app.modules.bundles.export import types_in
-            from app.modules.ontology.models import NavGroup
 
             rows = list(db.scalars(select(NavGroup).where(NavGroup.slug.in_(groups))))
             scope = {one.slug for one in types_in(db, rows)}
@@ -2075,6 +2206,9 @@ def create(
         groups=[one.strip() for one in payload.groups if one.strip()],
         interval_minutes=payload.interval_minutes,
         is_active=True,
+        # 구독이 만들 사이드바 묶음을 처음부터 적는다 — 이 칸이 없으면 이 판 전의 구독으로
+        # 읽는다(`followed_groups`).
+        state={MADE_GROUPS: []},
         created_by_id=user.id,
     )
     db.add(row)

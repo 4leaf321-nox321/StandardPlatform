@@ -11,7 +11,6 @@ from itertools import islice
 from typing import Any
 
 from fastapi import APIRouter, Depends, Query, Request, Response
-from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 from rdflib import RDF, RDFS, Graph, Literal, URIRef, Variable
 from rdflib.plugins.sparql.algebra import translateQuery
@@ -27,7 +26,7 @@ from app.modules.rdf import check, export, store
 from app.shared import cut_questions
 from app.shared.auth import current_user
 from app.shared.errors import AppError, Conflict, Forbidden, code
-from app.shared.permissions import sees_everything
+from app.shared.permissions import sees_everything, unseen_reason
 
 router = APIRouter(prefix="/rdf", tags=["rdf"])
 
@@ -45,15 +44,26 @@ def _names(request: Request) -> export.Names:
     return export.Names(str(request.base_url))
 
 
-def _require_size(db: Session, types: list[str] | None, user: User) -> None:
-    """그래프를 **세우기 전에** 크기를 본다 — 세운 뒤에 거절하면 이미 메모리를 다 쓴 뒤다."""
+#: 범위를 좁히라는 말 — **길마다 인자 이름이 다르다.** 내려받기(`GET /data` · `/inferred`)는
+#: 주소의 `type`(여러 번), 질의(`POST /query`)는 몸통의 `types` 다. 예전에는 둘 다 `types` 로
+#: 안내해, 내려받기에서 안내대로 `?types=` 를 붙이면 모르는 인자라 조용히 버려지고 같은 409 를
+#: 되풀이해 받았다(2026-12-19 점검).
+_NARROW_DOWNLOAD = (
+    "주소에 `?type=<타입>` 을 추가해 범위를 좁히세요(여러 타입이면 `type` 을 여러 번 — "
+    "`?type=a&type=b`)"
+)
+_NARROW_QUERY = "`types` 로 범위를 좁히세요"
+
+
+def _require_size(db: Session, types: list[str] | None, user: User, *, narrow: str) -> None:
+    """그래프를 **세우기 전에** 크기를 본다 — 세운 뒤에 거절하면 이미 메모리를 다 쓴 뒤다.
+    `narrow` 는 그 길에서 범위를 좁히는 말이다(`_NARROW_DOWNLOAD` · `_NARROW_QUERY`)."""
     count = export.size_of(db, types, user=user)
     if count > export.MAX_OBJECTS:
         raise Conflict(
             code("RDF", 5),
             f"그래프로 올리기에는 큽니다(객체 {count:,}건, 상한 {export.MAX_OBJECTS:,}). "
-            "`types` 로 범위를 좁히세요 — 한 타입 안의 세기 · 거르기는 목록 · 통계가 "
-            "빠릅니다.",
+            f"{narrow} — 한 타입 안의 세기 · 거르기는 목록 · 통계가 빠릅니다.",
             details={"objects": count, "limit": export.MAX_OBJECTS},
         )
 
@@ -92,14 +102,19 @@ def data(
     db: Session = Depends(get_db),
 ) -> Response:
     """데이터(객체 · 값 · 관계) → RDF. 정의는 `/schema` 와 합쳐 쓴다. **목록과 같은 것만**."""
-    _require_size(db, type, user)
+    _require_size(db, type, user, narrow=_NARROW_DOWNLOAD)
     return _respond(
         export.data_graph(db, _names(request), type, user=user), _fmt(format), "data"
     )
 
 
+#: 질의 글자 수 상한 — `/query` 와 바깥 창구(`/sparql`)가 같다. rdflib 의 파싱(순수 파이썬)은
+#: 글자 수에 따라 길어진다 — VALUES 2만 줄(28만 자) 하나에 9.8초였다(2026-12-19 점검).
+MAX_QUERY = 20_000
+
+
 class QueryRequest(BaseModel):
-    query: str = Field(min_length=1, max_length=20_000)
+    query: str = Field(min_length=1, max_length=MAX_QUERY)
     """SPARQL — `SELECT` 또는 `ASK` 만. 쓰기(INSERT · DELETE)와 바깥 호출(SERVICE)은 막는다."""
     types: list[str] | None = None
     """이 타입들만 그래프에 올린다. **안 주면 기록 타입(`usage="log"`)은 빠진다**(ADR
@@ -483,7 +498,7 @@ def query(
                 )
 
     try:
-        _require_size(db, types, user)
+        _require_size(db, types, user, narrow=_NARROW_QUERY)
     except Conflict as refused:
         # 끊긴 질문으로 남긴다 — 트리플 스토어가 정말 필요한지를 실제 물음으로 가른다
         # (ADR 0031).
@@ -657,18 +672,26 @@ def _from_copy(
 
 def _sparql_text(request_query: str | None, body: bytes, content_type: str) -> str:
     """SPARQL 1.1 Protocol 의 세 모양 — `GET ?query=` · `POST` 폼(`query=`) · `POST`
-    `application/sparql-query`(몸통이 질의)."""
+    `application/sparql-query`(몸통이 질의). 몸통은 UTF-8 이다 — 아닌 바이트(0xff …)는
+    409(예전에는 디코드 오류가 그대로 500 이었다)."""
     if request_query:
         return request_query
     kind = content_type.split(";", 1)[0].strip().lower()
-    if kind == "application/sparql-query":
-        return body.decode("utf-8")
-    if kind == "application/x-www-form-urlencoded":
-        from urllib.parse import parse_qs
+    try:
+        if kind == "application/sparql-query":
+            return body.decode("utf-8")
+        if kind == "application/x-www-form-urlencoded":
+            from urllib.parse import parse_qs
 
-        found = parse_qs(body.decode("utf-8")).get("query")
-        if found:
-            return found[0]
+            found = parse_qs(body.decode("utf-8")).get("query")
+            if found:
+                return found[0]
+    except UnicodeDecodeError as failure:
+        raise Conflict(
+            code("RDF", 13),
+            f"몸통을 UTF-8 로 읽지 못했습니다({failure.start + 1}번째 바이트) — 질의는 "
+            "UTF-8 로 보냅니다.",
+        ) from failure
     raise Conflict(
         code("RDF", 13),
         "질의가 없습니다 — `?query=` 또는 POST(`application/sparql-query` 몸통 · 폼의 "
@@ -676,24 +699,65 @@ def _sparql_text(request_query: str | None, body: bytes, content_type: str) -> s
     )
 
 
+#: 바깥 창구 몸통의 상한(바이트) — 글자 상한(`MAX_QUERY`)을 넘는 것이 확실한 몸통은 다
+#: 받지 않고 끊는다(UTF-8 한 글자가 4바이트까지, 폼은 퍼센트 인코딩으로 그 3배). 앱에는
+#: 몸통 크기 상한이 따로 없다(이중화 nginx 는 512MB 까지 들인다).
+_MAX_BODY = MAX_QUERY * 4 * 3
+
+
+def _too_long(size: str, **details: int) -> AppError:
+    """질의가 글자 상한을 넘었다 — **파싱하기 전에** 413(`/query` 의 같은 상한은 422 검증
+    오류다)."""
+    return AppError(
+        code("RDF", 16),
+        f"질의가 너무 깁니다({size}) — 한 번에 {MAX_QUERY:,}자까지 묻습니다. `VALUES` 에 값을 "
+        "많이 담았으면 나눠 묻습니다.",
+        status=413,
+        details={"max_chars": MAX_QUERY, **details},
+    )
+
+
+async def _protocol_body(request: Request) -> bytes:
+    """바깥 창구의 몸통 — **상한까지만** 받는다(다 받고 나서 재지 않는다). 밝힌 크기
+    (`Content-Length`)가 넘으면 받기 전에, 안 밝혔으면 받다가 넘는 순간 413."""
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > _MAX_BODY:
+        raise _too_long(f"몸통 {int(declared):,}바이트", body_bytes=int(declared))
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > _MAX_BODY:
+            raise _too_long(f"몸통 {len(body):,}바이트 이상", body_bytes=len(body))
+    return bytes(body)
+
+
 # GET · POST 를 따로 단다 — 한 `api_route` 에 둘을 주면 메서드가 집합이라 operationId 가
 # 프로세스마다 `_get` · `_post` 로 흔들린다(openapi.json 최신성 검사가 CI 에서만 깨졌다).
+#
+# **동기 `def` 다 — 스레드 풀에서 돈다.** 검사(정규식 + rdflib 파싱)는 질의에 따라 수 초가
+# 걸리는데(2만 자 안에서도 `+` 를 잇댄 식 하나에 6초), `async def` 이던 때는 그것을 이벤트
+# 루프에서 돌려 그동안 그 웹 프로세스의 모든 요청이 멈췄다(2026-12-19 점검: 길이 상한도 없어
+# VALUES 2만 줄 하나에 9.8초). 이벤트 루프에서 하는 일은 몸통을 상한까지 받는 것
+# (`_protocol_body`)뿐이다 — 인자 차례가 의존성의 차례라 로그인(`user`)을 먼저 보고 받는다.
 @router.get("/sparql", operation_id="sparql_protocol_get")
 @router.post("/sparql", operation_id="sparql_protocol_post")
-async def sparql_protocol(
+def sparql_protocol(
     request: Request,
     query: str | None = Query(default=None, description="SPARQL(SELECT · ASK) — GET 일 때"),
     user: User = Depends(current_user),
+    raw: bytes = Depends(_protocol_body),
 ) -> Response:
     """**바깥 시스템용 표준 SPARQL 창구**(SPARQL 1.1 Protocol, ADR 0070) — 답은
     `application/sparql-results+json`. 밤에 세운 사본에 묻는다(기록까지 전부).
 
     토큰(Bearer)으로 인증한다 — SPARQL 도구(Jena · SPARQLWrapper · …)에 머리
-    `Authorization: Bearer <토큰>` 을 넣는다. 읽기만(SELECT · ASK), 시간 · 줄 상한이 있다
-    (`RDF_QUERY_SECONDS` · `RDF_ROWS` — 잘리면 머리 `X-SP-Truncated: true`). 머리
-    `X-SP-Copied-At` 이 언제 실은 사본인지다. 부서로 좁힌 설치에서는 모든 부서를 보는
-    사람만."""
-    text = _sparql_text(query, await request.body(), request.headers.get("content-type", ""))
+    `Authorization: Bearer <토큰>` 을 넣는다. 읽기만(SELECT · ASK), 상한이 있다 — 질의는
+    2만 자까지(넘으면 413), 시간은 `RDF_QUERY_SECONDS`, 줄은 `RDF_ROWS`(잘리면 머리
+    `X-SP-Truncated: true`). 머리 `X-SP-Copied-At` 이 언제 실은 사본인지다. 부서로 좁힌
+    설치에서는 모든 부서를 보는 사람만."""
+    text = _sparql_text(query, raw, request.headers.get("content-type", ""))
+    if len(text) > MAX_QUERY:
+        raise _too_long(f"{len(text):,}자", chars=len(text))
     copy = store.available()
     if copy is None:
         raise AppError(
@@ -703,21 +767,19 @@ async def sparql_protocol(
             status=503,
         )
     if not sees_everything(user):
+        # 까닭을 갈라 말한다(`unseen_reason`) — 열람 제한을 부서 범위라고 하면 권한 없는 부서
+        # 관리자에게 요청이 간다(2026-12-19 점검 A25).
         raise Forbidden(
             code("RDF", 15),
-            "SPARQL 사본은 모든 부서를 보는 사람만 묻습니다 — 사본에는 부서 구분이 없습니다"
-            "(조회가 부서로 좁혀진 설치). `POST /api/rdf/query` 는 보이는 것만으로 답한다.",
+            "SPARQL 사본은 모든 부서의 모든 객체 · 칸을 보는 사람만 묻습니다 — 사본에는 부서 "
+            f"구분도 열람 제한도 없습니다({unseen_reason(user)}). `POST /api/rdf/query` 는 "
+            "보이는 것만으로 답한다.",
         )
     names = _names(request)
     _check(text, names)
     settings = get_settings()
-    out = await run_in_threadpool(
-        store.run,
-        copy,
-        text,
-        base=names.base,
-        prefixes=_prefixes(names),
-        limit=settings.rdf_rows,
+    out = store.run(
+        copy, text, base=names.base, prefixes=_prefixes(names), limit=settings.rdf_rows
     )
     headers = {"X-SP-Copied-At": copy.copied_at or "", "Cache-Control": "no-store"}
     if out["kind"] == "ask":
@@ -799,7 +861,7 @@ def inferred(
     플랫폼 안에서 돌리므로 별도 추론 서버가 없어도 「추론하면 무엇이 더 나오나」 를 본다.
     규모가 커지면 `/schema` + `/data` 를 트리플 스토어에 넣고 거기서 돌린다."""
     names = _names(request)
-    _require_size(db, type, user)
+    _require_size(db, type, user, narrow=_NARROW_DOWNLOAD)
     graph = export.inferred(
         export.schema_graph(db, names), export.data_graph(db, names, type, user=user)
     )

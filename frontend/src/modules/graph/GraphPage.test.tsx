@@ -573,6 +573,23 @@ describe('지식 그래프', () => {
     expect(graphApi.neighborhood).toHaveBeenCalledWith(expect.objectContaining({ focus: 'hub' }))
   })
 
+  it('시작점 찾기는 두 글자부터 묻고, 한 글자면 「맞는 것이 없습니다」 대신 그 까닭을 말한다', async () => {
+    // 서버는 두 글자 미만에 빈 결과를 준다 — 그것을 「없다」 로 적으면 있는 것을 없는 줄 안다.
+    graphApi.overview.mockResolvedValue(OVERVIEW)
+    graphApi.search.mockResolvedValue([])
+    await mount()
+    await userEvent.click(screen.getByRole('tab', { name: '탐색' }))
+    const box = await screen.findByPlaceholderText('이름·식별자로 검색')
+    await userEvent.type(box, '볼')
+    expect(await screen.findByText('2글자 이상 입력하면 검색합니다.')).toBeInTheDocument()
+    expect(screen.queryByText('맞는 것이 없습니다.')).not.toBeInTheDocument()
+    await new Promise((resolve) => setTimeout(resolve, 300))
+    expect(graphApi.search).not.toHaveBeenCalled()
+    await userEvent.type(box, '트')
+    await waitFor(() => expect(graphApi.search).toHaveBeenCalledWith('볼트'))
+    expect(await screen.findByText('맞는 것이 없습니다.')).toBeInTheDocument()
+  })
+
   it('타입을 여럿 선택하면 한 그림에 전부 그린다', async () => {
     graphApi.overview.mockResolvedValue(OVERVIEW)
     graphApi.subgraph.mockResolvedValue({ ...SUBGRAPH, total: 9 })
@@ -796,7 +813,7 @@ describe('두 객체 사이의 길', () => {
     await mount('/graph?focus=hub')
     await waitFor(() => expect(screen.getByText(/노드 3 · 관계 2/)).toBeInTheDocument())
     await userEvent.click(screen.getByRole('button', { name: /^연결 경로$/ }))
-    await userEvent.type(screen.getByLabelText('연결 경로의 상대 검색'), '먼')
+    await userEvent.type(screen.getByLabelText('연결 경로의 상대 검색'), '먼 부')
     await userEvent.click(await screen.findByRole('button', { name: /먼 부품/ }))
     await waitFor(() =>
       expect(graphApi.path).toHaveBeenCalledWith(

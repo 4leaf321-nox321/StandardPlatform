@@ -30,7 +30,12 @@ from app.modules.accounts.models import User
 from app.modules.actions.models import ObjectAction, ObjectActionRun
 from app.modules.aiexamples.models import CallExample
 from app.modules.audit.models import AccessLog, AuditEntry, CutQuestion, RequestTiming
-from app.modules.auth.models import PersonalAccessToken, PortalLaunchJti, RefreshToken
+from app.modules.auth.models import (
+    LoginThrottle,
+    PersonalAccessToken,
+    PortalLaunchJti,
+    RefreshToken,
+)
 from app.modules.board.models import BoardComment, BoardPost
 from app.modules.bundles.models import BundleRun, BundleUndoEntry
 from app.modules.checks.models import DefinitionCheck
@@ -146,6 +151,7 @@ __all__ = [
     "JvMeeting",
     "JvPresence",
     "JvRow",
+    "LoginThrottle",
     "MapCount",
     "MapCounted",
     "MapFrozen",

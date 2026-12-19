@@ -237,6 +237,8 @@ def require_free(
     for value in values:
         holder = taken.get(compare_key(value))
         if holder is not None and holder != exclude_id:
+            # 이 말의 모양은 objects/review._CANDIDATE_NAMED 가 읽어 결정 기록의 이름을
+            # 가린다 — 말을 바꾸면 정규식도 함께.
             raise InvalidValue(
                 code("OBJECTS", 80),
                 f"「{value}」 은 이미 {holder_name(db, holder, viewer)}의 별칭입니다. "
@@ -486,6 +488,7 @@ def review(
             )
         except AppError as denied:
             # **그 줄만 막는다** — 하나가 막혀 나머지가 안 되면 사람은 목록을 다시 안 본다.
+            # 앞머리 「…」: 는 objects/review._ALIAS_REFUSED 가 뗀다 — 바꾸면 함께.
             refused.append(f"「{alias_row.value}」: {denied.message}")
             continue
         if approve:

@@ -252,17 +252,33 @@ def marks_of(facts: list[extensions.ProfileFact]) -> dict[str, str]:
 
 
 def stale_reasons(
-    row: PlatformProfile | None, facts: list[extensions.ProfileFact]
+    row: PlatformProfile | None,
+    facts: list[extensions.ProfileFact],
+    hidden: set[str] | frozenset[str] = frozenset(),
 ) -> list[str]:
     """사람이 쓴 뒤 **달라진 것** — 생긴 타입 · 데이터 소스, 없어진 것, 정본이 바뀐 것. 소개가
-    아직 없으면 그것이 한 줄이다."""
+    아직 없으면 그것이 한 줄이다.
+
+    `hidden` 은 보는 사람에게 가려진 것(열람 제한, ADR 0112)의 표시다 — 낡았는지 · 몇 건인지는
+    설치 전체 그대로 세되, 그 이름은 싣지 않고 「생김: 볼 수 없는 것 N개」 처럼 수만 싣는다.
+    안 그러면 「담긴 것」 에서 뺀 타입과 그 소스의 이름이 이 줄로 그 사람의 안내문에 실린다."""
     if row is None or not row.summary.strip():
         return ["자기소개를 아직 안 적었다"]
     now = marks_of(facts)
     seen = dict(row.facts_seen or {})
-    born = [f"생김: {now[key]}" for key in sorted(now) if key not in seen]
-    gone = [f"없어짐: {seen[key]}" for key in sorted(seen) if key not in now]
-    return born + gone
+    born = [key for key in sorted(now) if key not in seen]
+    gone = [key for key in sorted(seen) if key not in now]
+    return _changes("생김", born, now, hidden) + _changes("없어짐", gone, seen, hidden)
+
+
+def _changes(
+    word: str, keys: list[str], names: dict[str, str], hidden: set[str] | frozenset[str]
+) -> list[str]:
+    lines = [f"{word}: {names[key]}" for key in keys if key not in hidden]
+    unseen = sum(1 for key in keys if key in hidden)
+    if unseen:
+        lines.append(f"{word}: 볼 수 없는 것 {unseen}개")
+    return lines
 
 
 def maintenance(db: Session, viewer: User) -> list[extensions.MaintenanceItem]:

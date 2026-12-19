@@ -99,6 +99,52 @@ describe('남긴 결과', () => {
     expect(screen.getByRole('group', { name: '남긴 결과' })).toBeDisabled()
   })
 
+  it('열 수 없어도 내가 삭제할 수 있는 것은 본문 없이 따로 보이고 삭제한다', async () => {
+    // 덜 제한된 사람이 남긴 것 · 새 규칙 전에 내가 남긴 것 — 열 수는 없지만 상한이 차면 비울
+    // 길이 있어야 한다(열어야만 지울 수 있던 때는 「삭제한 뒤 남기세요」 라면서 길이 없었다).
+    metricsApi.keptResults.mockResolvedValue({
+      items: [],
+      hidden: 3,
+      hidden_deletable: [
+        {
+          id: 'k9',
+          created_by_label: '품질 김',
+          mine: true,
+          note: '규칙 전',
+          created_at: '2026-11-20T01:00:00Z',
+        },
+        {
+          id: 'k8',
+          created_by_label: '관리자',
+          mine: false,
+          note: '',
+          created_at: '2026-11-19T01:00:00Z',
+        },
+      ],
+      limit: 100,
+    })
+    metricsApi.removeKeptResult.mockResolvedValue(undefined)
+    const changed = vi.fn()
+    render(
+      <MemoryRouter>
+        <KeptResultsDialog metric={METRIC} saved={SAVED} onClose={() => {}} onChanged={changed} />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText(/열 수 없는 결과가 3개/)).toBeInTheDocument()
+    expect(screen.getByText(/2개는 열지 않고 삭제할 수 있습니다/)).toBeInTheDocument()
+    const closed = screen.getByRole('list', { name: '열 수 없는 남긴 결과 목록' })
+    expect(closed).toHaveTextContent('규칙 전')
+    expect(closed).toHaveTextContent('(열 수 없는 결과)')
+    expect(screen.queryByRole('button', { name: '열기' })).toBeNull()
+
+    const remove = screen.getAllByRole('button', { name: /남긴 결과 삭제/ })
+    expect(remove).toHaveLength(2)
+    await userEvent.click(remove[1])
+    await userEvent.click(await screen.findByRole('button', { name: '삭제' }))
+    expect(metricsApi.removeKeptResult).toHaveBeenCalledWith('cases', 's1', 'k8')
+    await vi.waitFor(() => expect(changed).toHaveBeenCalled())
+  })
+
   it('남기기 — 메모와 함께 서버가 세고, 실패하면 그 까닭을 보인다', async () => {
     metricsApi.keepResult.mockRejectedValue(new Error('결과가 너무 커서 남기지 못합니다'))
     const kept = vi.fn()

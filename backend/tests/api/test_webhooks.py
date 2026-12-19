@@ -613,3 +613,107 @@ def test_보내기를_도중에_취소해도_이미_포기한_전송은_알린�
     shown = notifications_of(client, admin, "webhook.failed")
     assert len(shown) == before + 1 and "취소된 바퀴" in shown[0]["title"]
     assert _attempts(db, dead) == [("failed", services.MAX_ATTEMPTS), ("pending", 2)]
+
+
+# --- 한 바퀴는 보낼 차례인 것만 읽는다(2026-12-19 점검) --------------------------------------
+#
+# 예전에는 바퀴(1분)마다 pending 전부를 본문째 읽고는 죽은 받는 쪽에 한 건만 떠 보고 나머지를
+# 남겼다. 받는 쪽이 주말 이틀 멈추면 쌓인 몇만 건을 1분마다 다시 읽었고, 쌓일수록 읽는 양도
+# 함께 커졌다.
+
+
+@pytest.fixture
+def loaded() -> Iterator[list[WebhookDelivery]]:
+    """이 시험 동안 DB 에서 읽어 들인 전송(ORM 의 `load`) — 읽은 차례대로."""
+    from sqlalchemy import event
+
+    seen: list[WebhookDelivery] = []
+
+    def on_load(target: WebhookDelivery, _context: Any) -> None:
+        seen.append(target)
+
+    event.listen(WebhookDelivery, "load", on_load)
+    try:
+        yield seen
+    finally:
+        event.remove(WebhookDelivery, "load", on_load)
+
+
+def test_받는_쪽이_멈춰_쌓여도_한_바퀴는_보낼_차례인_것만_읽는다(
+    client: TestClient,
+    admin: Signed,
+    inbox: list[httpx.Request],
+    db: Session,
+    loaded: list[WebhookDelivery],
+) -> None:
+    from sqlalchemy import inspect
+
+    # 주말 내내 죽어 있던 곳 — 지난 시도가 실패였다. 쌓인 40건 중 한 건만 떠 본다.
+    dead = _hook(client, admin, name="죽은 곳", url="http://receiver.local/fail")
+    # 방금 실패한 곳 — 재시도만 쌓여 있으니 이번 바퀴에는 하나도 안 보낸다.
+    cool = _hook(client, admin, name="식는 곳", url="http://receiver.local/c/fail")
+    for hook, ago in ((dead, timedelta(hours=40)), (cool, timedelta(seconds=5))):
+        db.execute(
+            update(Webhook)
+            .where(Webhook.id == uuid.UUID(hook["id"]))
+            .values(last_status="failed", last_at=datetime.now(UTC) - ago)
+        )
+    db.commit()
+    _pending(db, dead, 40, attempts=1)
+    _pending(db, cool, 10, attempts=1)
+    # 이번 바퀴에 막 죽은 곳 — 세 번 잇달아 실패하면 나머지 셋은 읽었어도 본문을 안 읽는다.
+    dying = _hook(client, admin, name="막 죽은 곳", url="http://receiver.local/d/fail")
+    _pending(db, dying, 6)
+    alive = _hook(client, admin, name="사는 곳")
+    _pending(db, alive, 3)
+    inbox.clear()
+
+    left = services.dispatcher.deliver_pending()
+
+    sent = [one.url.path for one in inbox]
+    assert sent.count("/fail") == services.PROBE_FAILURES == 1
+    assert "/c/fail" not in sent
+    assert sent.count("/d/fail") == services.BREAKER_FAILURES
+    assert sent.count("/hook") == 3
+    # 읽은 것 — 죽은 곳은 떠 본 한 건, 식는 곳은 0건, 막 죽은 곳은 한 쪽(6건), 사는 곳 3건.
+    by_hook: dict[str, int] = {}
+    for one in loaded:
+        by_hook[str(one.webhook_id)] = by_hook.get(str(one.webhook_id), 0) + 1
+    assert by_hook == {dead["id"]: 1, dying["id"]: 6, alive["id"]: 3}
+    # 본문은 보낸 것만 읽었다.
+    tried = {one.headers["X-Delivery-Id"] for one in inbox}
+    assert {str(one.id) for one in loaded if "payload" not in inspect(one).unloaded} == tried
+    assert left == 40 + 10 + 6
+    assert _attempts(db, dead) == [("pending", 1)] * 39 + [("pending", 2)]
+    assert _attempts(db, cool) == [("pending", 1)] * 10
+
+
+def test_보낼_것은_쪽_단위로_이어_읽고_실패해_남은_것을_같은_바퀴에_다시_집지_않는다(
+    client: TestClient,
+    admin: Signed,
+    inbox: list[httpx.Request],
+    db: Session,
+    loaded: list[WebhookDelivery],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(services, "PAGE_SIZE", 2, raising=False)
+    hook = _hook(client, admin)
+    _pending(db, hook, 5)
+    inbox.clear()
+    seen: list[int] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        inbox.append(request)
+        seen.append(len(loaded))  # 보내는 때에 읽어 들인 전송 수
+        # 처음 둘은 실패 — 끊개(3번)에 못 미쳐 그 바퀴의 나머지는 그대로 간다.
+        return httpx.Response(500 if len(inbox) <= 2 else 204, text="boom")
+
+    monkeypatch.setattr(services.dispatcher, "transport", httpx.MockTransport(respond))
+    left = services.dispatcher.deliver_pending()
+
+    # 두 건씩 읽는다 — 처음부터 다섯을 다 읽지 않는다.
+    assert seen == [2, 2, 4, 4, 5]
+    # 첫 쪽에서 실패해 pending 으로 남은 둘은 다음 쪽이 다시 집지 않는다(다섯 번만 보냈다).
+    assert len({one.headers["X-Delivery-Id"] for one in inbox}) == len(inbox) == 5
+    assert _attempts(db, hook) == [("ok", 1)] * 3 + [("pending", 1)] * 2
+    assert left == 2

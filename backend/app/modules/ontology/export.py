@@ -46,6 +46,7 @@ from app.modules.ontology.models import (
     RelationType,
 )
 from app.modules.workspaces.models import Workspace
+from app.shared import viewlimits
 from app.shared.errors import AppError
 from app.shared.permissions import visible_owner_clause
 from app.shared.sheets import Page
@@ -460,8 +461,10 @@ def data_pages(db: Session, user: User, *, progress: Progress = None) -> list[Pa
     total = len(types)
     cut: list[str] = []
     skipped: list[str] = []
+    masked: list[str] = []
     relations: list[dict[str, Any]] = []
     rows_total = 0
+    limits = viewlimits.limits_of(user)
 
     for done, object_type in enumerate(types, start=1):
         _tick(progress, "읽기", done, total)
@@ -471,7 +474,16 @@ def data_pages(db: Session, user: User, *, progress: Progress = None) -> list[Pa
             cut.append(f"{object_type.label}: 앞 {MAX_DATA_ROWS:,}행만")
             found = found[:MAX_DATA_ROWS]
         rows_total += len(found)
-        columns = bulk.export_columns(defs)
+        # 보는 사람에게 가려진 칸(열람 제한, ADR 0112)은 **열째** 뺀다 — 객체 내보내기 ·
+        # 템플릿과 같다. 열을 두고 값만 비우던 때는 그 칸이 「미입력」 으로 읽혔고, 그 시트를
+        # 그대로 붙여 넣으면 「볼 수 없는 칸」 으로 거절됐다(2026-12-19 점검). 뺀 칸은 개요가
+        # 말한다.
+        hidden = limits.masked_keys(object_type.id)
+        shown = [one for one in defs if one.key not in hidden]
+        if len(shown) < len(defs):
+            names = ", ".join(one.label for one in defs if one.key in hidden)
+            masked.append(f"{object_type.label}: {names}")
+        columns = bulk.export_columns(shown)
         records = bulk.export_rows(db, defs, found, viewer=user)
         out.append(
             Page(
@@ -512,6 +524,16 @@ def data_pages(db: Session, user: User, *, progress: Progress = None) -> list[Pa
         overview.rows.append(["잘린 타입", "; ".join(cut)])
     if skipped:
         overview.rows.append(["관계를 못 읽은 타입", "; ".join(skipped)])
+    if masked:
+        # 「없다」 가 아니라 「볼 수 없다」 — 말 안 하면 열이 없는 것을 그 칸이 없는 것으로
+        # 읽는다.
+        overview.rows.append(
+            [
+                "볼 수 없는 칸",
+                "; ".join(masked)
+                + " — 열람 제한으로 그 열을 싣지 않았습니다(값이 비어 있는 것이 아닙니다)",
+            ]
+        )
     return out
 
 

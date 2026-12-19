@@ -410,6 +410,134 @@ describe('데이터 이관 — 가져오기', () => {
     expect(migrationApi.apply).not.toHaveBeenCalled()
   })
 
+  it('이 설치에 없는 열람 제한이 있으면 확인 창이 목록을 보이고, 모두에게 보이는 것을 확인해야 적용한다', async () => {
+    migrationApi.importPackage.mockResolvedValue(job('p1', 'migration_plan'))
+    migrationApi.apply.mockResolvedValue(job('a1', 'migration_apply', { status: 'queued' }))
+    jobsApi.waitFor.mockImplementation(async (id: string) =>
+      id === 'p1'
+        ? job('p1', 'migration_plan', {
+            result: plan({
+              missing_restrictions: [
+                {
+                  type: 'review',
+                  type_label: '인사 평가',
+                  kind: 'type',
+                  kind_label: '타입 전부',
+                  key: '',
+                  key_label: '',
+                  values: [],
+                  workspaces: ['hr'],
+                  note: '개인정보',
+                  new_type: true,
+                },
+                {
+                  type: 'paper',
+                  type_label: '논문',
+                  kind: 'row',
+                  kind_label: '값이 맞는 객체',
+                  key: 'grade',
+                  key_label: '보안등급',
+                  values: ['대외비', '극비'],
+                  workspaces: [],
+                  note: '',
+                  new_type: false,
+                },
+                // 모양이 틀린 줄은 뺀다.
+                { type: 'paper', kind: 'secret', key: 'grade' },
+              ],
+            }),
+          })
+        : job('a1', 'migration_apply', { result: { applied: true, counts: {}, warnings: [] } }),
+    )
+    const user = userEvent.setup()
+    await mount()
+    await uploadAndPreview(user)
+
+    await user.click(screen.getByRole('button', { name: '적용' }))
+    let dialog = await screen.findByRole('dialog')
+    const gaps = within(dialog).getByLabelText('이 설치에 없는 열람 제한')
+    expect(gaps).toHaveTextContent('이 설치에 없는 열람 제한 2개')
+    expect(gaps).toHaveTextContent(
+      '인사 평가 — 타입 전부 (볼 수 있던 부서: hr) — 이 설치에 아직 없는 타입',
+    )
+    expect(gaps).toHaveTextContent('논문 — 값이 맞는 객체 보안등급 = 대외비 · 극비')
+    expect(within(gaps).getAllByRole('listitem')).toHaveLength(2)
+    expect(within(dialog).getByRole('button', { name: '적용' })).toBeDisabled()
+
+    // 확인을 선택했다가 취소하면, 다시 열 때 다시 묻는다.
+    const accept = /열람 제한 없이 적용합니다/
+    await user.click(within(dialog).getByRole('checkbox', { name: accept }))
+    expect(within(dialog).getByRole('button', { name: '적용' })).toBeEnabled()
+    await user.click(within(dialog).getByRole('button', { name: '취소' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    await user.click(screen.getByRole('button', { name: '적용' }))
+    dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByRole('checkbox', { name: accept })).not.toBeChecked()
+    expect(within(dialog).getByRole('button', { name: '적용' })).toBeDisabled()
+    expect(migrationApi.apply).not.toHaveBeenCalled()
+
+    await user.click(within(dialog).getByRole('checkbox', { name: accept }))
+    await user.click(within(dialog).getByRole('button', { name: '적용' }))
+    expect(migrationApi.apply).toHaveBeenCalledWith('p1', {
+      workspace_map: {},
+      fingerprint: 'fp1',
+    })
+  })
+
+  it('부서만 다른 값 규칙 둘도 두 줄로 보이고 같은 key 경고를 내지 않는다', async () => {
+    // 값 규칙은 같은 칸 · 같은 값으로 부서만 다르게 여럿 둘 수 있다 — 규칙의 칸으로 지은 key 가
+    // 겹쳐 React 가 같은 key 경고를 냈고, 다시 그릴 때 줄이 섞일 수 있었다(2026-12-19 재점검).
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      const gap = (workspaces: string[]) => ({
+        type: 'paper',
+        type_label: '논문',
+        kind: 'row',
+        kind_label: '값이 맞는 객체',
+        key: 'grade',
+        key_label: '보안등급',
+        values: ['대외비'],
+        workspaces,
+        note: '',
+        new_type: false,
+      })
+      migrationApi.importPackage.mockResolvedValue(job('p1', 'migration_plan'))
+      jobsApi.waitFor.mockResolvedValue(
+        job('p1', 'migration_plan', {
+          result: plan({ missing_restrictions: [gap(['hr']), gap(['legal'])] }),
+        }),
+      )
+      const user = userEvent.setup()
+      await mount()
+      await uploadAndPreview(user)
+
+      await user.click(screen.getByRole('button', { name: '적용' }))
+      const dialog = await screen.findByRole('dialog')
+      const gaps = within(dialog).getByLabelText('이 설치에 없는 열람 제한')
+      const rows = within(gaps).getAllByRole('listitem')
+      expect(rows).toHaveLength(2)
+      expect(rows[0]).toHaveTextContent('(볼 수 있던 부서: hr)')
+      expect(rows[1]).toHaveTextContent('(볼 수 있던 부서: legal)')
+      expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key/)
+    } finally {
+      errors.mockRestore()
+    }
+  })
+
+  it('이 설치에 없는 열람 제한이 없으면(옛 계획 포함) 확인 창이 따로 묻지 않는다', async () => {
+    migrationApi.importPackage.mockResolvedValue(job('p1', 'migration_plan'))
+    jobsApi.waitFor.mockResolvedValue(job('p1', 'migration_plan', { result: plan() }))
+    const user = userEvent.setup()
+    await mount()
+    await uploadAndPreview(user)
+
+    await user.click(screen.getByRole('button', { name: '적용' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).queryByLabelText('이 설치에 없는 열람 제한')).not.toBeInTheDocument()
+    expect(within(dialog).queryByRole('checkbox')).not.toBeInTheDocument()
+    expect(within(dialog).getByRole('button', { name: '적용' })).toBeEnabled()
+  })
+
   it('지문이 다르면(409 MIGRATION-0012) 적용하지 않고 「다시 미리 보기」 로 새 계획을 세운다', async () => {
     migrationApi.importPackage
       .mockResolvedValueOnce(job('p1', 'migration_plan'))

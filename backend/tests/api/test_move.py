@@ -187,6 +187,53 @@ def test_옮기면_칸_참조_관계_별칭이_따라오고_원_타입은_비고
     assert {one["properties"].get("weight") for one in snapshots} >= {3, 4}
 
 
+def test_원_타입에서_키를_바꾸기_전_시점으로_복원하면_그때_값을_지금_키로_되살린다(
+    client: TestClient, admin: Signed
+) -> None:
+    """옮기기 전 기록은 원 타입에서 키를 바꾸기 전(memo0 → memo)이면 옛 키로 적혀 있다 — 칸
+    대응(옮길 때의 키)에 맞추기 전에 원 타입의 키 변경을 거쳐 지금 키로 읽는다
+    (`history.KeyReader`). 거치지 않던 때는 지금 값에서 거꾸로 되짚다 그 기록을 지나며 그
+    시점이 정의에 없는 옛 키로 읽혀, 복원하면 그 칸이 비었다(2026-12-19 점검)."""
+    old = _make_type(client, admin, label=f"평가_구 {_hex()}", key_policy="optional")
+    _make_property(client, admin, old, key="memo0", label="메모", data_type="text")
+    new = _make_type(client, admin, label=f"평가 {_hex()}", key_policy="optional")
+    _make_property(client, admin, new, key="memo", label="메모", data_type="text")
+    made = _make_object(client, admin, old, label="평가", properties={"memo0": "처음 값"})
+    # 키를 바꾸기 전에 한 번 고친다 — 옛 키(memo0)로 남는 값 기록.
+    edited = client.patch(
+        f"/api/objects/{old}/{made['id']}",
+        json={"properties": {"memo0": "고친 값"}},
+        headers=admin.headers,
+    )
+    assert edited.status_code == 200, edited.text
+    renamed = client.post(
+        f"/api/ontology/types/{old}/properties/memo0/rename-key",
+        json={"to": "memo", "apply": True},
+        headers=admin.headers,
+    )
+    assert renamed.status_code == 200 and renamed.json()["applied"] is True, renamed.text
+    done = _move(client, admin, old, new, apply=True)
+    assert done.status_code == 200 and done.json()["applied"] is True, done.text
+    patched = client.patch(
+        f"/api/objects/{new}/{made['id']}",
+        json={"properties": {"memo": "지금 값"}},
+        headers=admin.headers,
+    )
+    assert patched.status_code == 200, patched.text
+
+    lines = client.get(f"/api/objects/{new}/{made['id']}/history", headers=admin.headers)
+    assert lines.status_code == 200, lines.text
+    first = next(one for one in lines.json() if one["action"] == "object.create")
+    assert first["snapshot"]["properties"] == {"memo": "처음 값"}, first
+    restored = client.post(
+        f"/api/objects/{new}/{made['id']}/restore",
+        json={"entry_id": first["id"]},
+        headers=admin.headers,
+    )
+    assert restored.status_code == 200, restored.text
+    assert restored.json()["properties"] == {"memo": "처음 값"}
+
+
 def test_막는_것과_버림(client: TestClient, admin: Signed) -> None:
     w = _world(client, admin)
     vendor = w["vendor"]

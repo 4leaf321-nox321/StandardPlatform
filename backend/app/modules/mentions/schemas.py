@@ -63,6 +63,9 @@ class DocumentNamesOut(BaseModel):
     can_scan: bool
     """「지금 찾기」 를 할 수 있나 — 이 문서를 수정할 수 있는 사람."""
     rows: list[NameLinkOut]
+    notes: list[str] = Field(default_factory=list)
+    """목록에 대한 안내 — 보이는 확인 전이 한 편의 상한(가리킨 객체의 소유 부서 · 타입마다 처음
+    나온 차례로 500개)에 닿았으면 그 말."""
 
 
 class MentionOut(BaseModel):
@@ -87,9 +90,16 @@ class MentionOut(BaseModel):
 
 class ObjectMentionsOut(BaseModel):
     mentions: list[MentionOut]
-    """본문의 링크와 연결한 이름 — 문서 이름 순."""
+    """본문의 링크와 연결한 이름 — 최근에 고친 문서부터 한 쪽(`offset` · `limit`)."""
+    mentions_total: int = 0
+    """언급한 문서의 전체 수(링크 + 연결한 이름) — `offset + len(mentions)` 보다 크면 다음 쪽이
+    있다(`?offset=`)."""
+    offset: int = 0
+    """`mentions` 의 시작 자리."""
+    limit: int = 0
+    """`mentions` 한 쪽의 수 — 100까지(`?limit=`)."""
     unconfirmed: list[MentionOut]
-    """이 객체의 이름이 적힌 문서 중 아직 확인 전인 것."""
+    """이 객체의 이름이 적힌 문서 중 아직 확인 전인 것 — 최근에 고친 문서부터 50건까지."""
     unconfirmed_total: int
     notes: list[str] = Field(default_factory=list)
 
@@ -152,12 +162,22 @@ class ScanJobOut(BaseModel):
     error: str | None = None
 
 
+class DocumentScanOut(DocumentNamesOut):
+    """「지금 찾기」 의 답 — 지금의 「본문에서 찾은 이름」 과 그 문서를 찾는 작업. 찾기는 요청
+    안에서 하지 않는다 — 작업이 끝나면 「본문에서 찾은 이름」 을 다시 읽는다."""
+
+    job: ScanJobOut | None = None
+    """넣은 작업(`mention_scan_document` — `GET /api/jobs/{id}` 로 끝을 본다). 같은 문서로 넣은
+    작업이 아직 기다리면 그 작업. 아직 쓴 적 없는 문서(판 0)나 문서 속성을 지운 문서면 찾을
+    것이 없어 비어 있다."""
+
+
 class TargetsOut(BaseModel):
     """서버 화면의 「문서 속 이름 찾기」."""
 
     types: list[TargetStateOut]
     documents: int
-    """문서 수(지우지 않은 객체의 것)."""
+    """문서 수(지우지 않은 객체의, 문서 속성이 아직 있는 것)."""
     pending: int
     """찾을 차례인 문서 수 — 안 본 것 · 판이 바뀐 것 · 「전부」 를 아직 못 다 본 것."""
     running: ScanJobOut | None = None

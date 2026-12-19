@@ -212,6 +212,16 @@ export default function ReviewPage() {
         : reviewApi.items(filters, { group, offset, limit: PAGE }),
     [filters, group, offset, allView],
   )
+  // 처리한 뒤 다시 읽는 사이 전체가 줄어 보던 쪽이 끝을 넘었으면 마지막 쪽으로 — 그대로 두면
+  // 목록이 비고, 남은 것이 한 쪽에 들면 쪽 넘기기도 사라져 종류를 다시 골라야 풀렸다.
+  const pageTotal = page.data?.total ?? null
+  const past =
+    !allView && pageTotal !== null && !page.stale && offset > 0 && offset >= pageTotal
+      ? Math.max(0, Math.ceil(pageTotal / PAGE) - 1) * PAGE
+      : null
+  useEffect(() => {
+    if (past !== null) setOffset(past)
+  }, [past])
 
   /** 「전체」 — 종류마다 따로 받아 먼저 온 것부터 그린다(ADR 0075). 종류만 볼 때는 앞의 답을
    * 든 채다(칩의 수). */

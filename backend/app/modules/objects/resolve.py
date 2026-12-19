@@ -23,8 +23,12 @@
 셋을 갈라 말한다:
 
     empty_type   이 타입에 객체가 하나도 없다 — 채울 때다
-    not_visible  있지만 내 부서 밖이라 안 보인다 — 권한 문제지 데이터 문제가 아니다
+    not_visible  있지만 안 보인다(내 부서 밖 · 열람 제한) — 권한 문제지 데이터 문제가 아니다
     filters      조건이 좁다 — **어느 조건을 빼면 몇 건인지**까지 말한다
+
+안 보이는 까닭은 갈라 말한다(`hidden_by`) — 부서 범위는 그 부서의 관리자가, 열람 제한은
+시스템 관리자가 정한다. 늘 「내 부서 밖」 이라고 말하던 때는 열람 제한에 걸린 사람의 AI 가
+권한 없는 부서 관리자에게 요청하라고 안내했다(2026-12-19 점검 A25).
 
 조건마다 「이것만 빼면 n 건」 과 함께 **「그 칸이 비어 있어 빠진 것 k 건」** 을 센다.
 조건에 안 맞아 빠진 것과 값이 없어서 빠진 것은 다른 일이고, 그 둘을 한 덩어리로
@@ -40,7 +44,7 @@ import uuid
 from dataclasses import dataclass, field
 from typing import Any
 
-from sqlalchemy import String, func, literal_column, select
+from sqlalchemy import String, func, literal_column, select, true
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
@@ -54,7 +58,14 @@ from app.modules.objects.services import (
     word_patterns,
 )
 from app.modules.ontology.models import ObjectType, PropertyDef
-from app.shared.permissions import sees_everything, visible_owner_clause
+from app.shared import viewlimits
+from app.shared.permissions import (
+    UNSEEN_DEPARTMENT,
+    UNSEEN_RESTRICTION,
+    sees_everything,
+    unseen_causes,
+    visible_owner_clause,
+)
 from app.shared.text import clean, compare_key
 
 CANDIDATE_CAP = 20
@@ -430,8 +441,8 @@ class Diagnosis:
     """조건을 다 뺐을 때, 내게 보이는 이 타입의 객체 수. 가벼운 진단에서 부서로 좁힌 사람이면
     세지 않았다(None — 0 이 아니라 모른다)."""
     hidden: int | None
-    """있지만 내 부서 밖이라 안 보이는 수. 가벼운 진단에서 보이는 것이 있으면 None(세지
-    않았다)."""
+    """있지만 안 보이는 수(내 부서 밖 · 열람 제한 — 까닭은 `hidden_by`). 가벼운 진단에서 보이는
+    것이 있으면 None(세지 않았다)."""
     filters: list[FilterEffect] = field(default_factory=list)
     next_steps: list[str] = field(default_factory=list)
     values: list[ValueMiss] = field(default_factory=list)
@@ -439,6 +450,76 @@ class Diagnosis:
     mode: str = "full"
     """`full`(조건마다 빼고 다시 센다) · `light`(다시 세지 않는다 — 계수표 · 「있나」 만,
     ADR 0081)."""
+    hidden_by: list[str] = field(default_factory=list)
+    """안 보이는 것의 까닭(`permissions.UNSEEN_*`) — `department`(내 부서 밖) ·
+    `view_restriction`(시스템 관리자가 정한 열람 제한). 안 보이는 것이 없으면 비고, 세지
+    않았으면(가벼운 진단 · 둘 다 걸릴 수 있음) 걸릴 수 있는 까닭이다."""
+
+
+#: 「있지만 안 보인다」 의 다음 걸음 — 까닭마다 요청할 사람이 다르다(A25).
+_ASK_MANAGER = "그 부서의 관리자에게 열람 권한을 요청한다."
+_ASK_ADMIN = (
+    "열람 제한은 시스템 관리자가 정한다 — 볼 필요가 있으면 시스템 관리자에게 요청한다(부서 "
+    "관리자는 바꿀 수 없다). 무엇이 가려졌는지는 GET /api/ontology/view-restrictions 의 "
+    "applies_to_me 가 말한다."
+)
+_NOT_YOURS = "없는 것이 아니라 권한이 없는 것입니다."
+
+
+def _hidden_by(user: User, scope: Scope) -> list[str]:
+    """이 사람에게 이 범위의 객체를 가릴 수 있는 까닭 — 부서 범위 · 열람 제한(타입 · 값
+    규칙)."""
+    return unseen_causes(user, [one.id for one in scope.types])
+
+
+def _hidden_split(
+    user: User, scope: Scope, hidden: int, alive: Any, count: Any
+) -> tuple[list[str], tuple[int, int] | None]:
+    """(까닭들, (내 부서 밖이라서만, 열람 제한에 걸린) 수). 둘 다 걸릴 수 있을 때만 열람 제한에
+    걸린 수를 한 번 더 센다 — 하나뿐이면 안 보이는 것이 다 그 까닭이다."""
+    if not hidden:
+        return [], None
+    causes = _hidden_by(user, scope)
+    if len(causes) < 2:
+        return causes, None
+    kept = viewlimits.limits_of(user).object_clause(ObjectInstance)
+    # `IS NOT true` — 소유 부서가 NULL(전역)이면 `owner IN (…) OR …` 이 NULL 이 된다.
+    restricted = count(alive.where(kept.is_not(true()))) if kept is not None else 0
+    split = (max(hidden - restricted, 0), min(restricted, hidden))
+    named = (UNSEEN_DEPARTMENT, UNSEEN_RESTRICTION)
+    return [name for name, many in zip(named, split, strict=True) if many], split
+
+
+def _not_visible(
+    label: str, many: int, causes: list[str], split: tuple[int, int] | None
+) -> tuple[str, list[str]]:
+    """「있지만 안 보인다」 의 말과 다음 걸음 — 까닭을 갈라 말한다."""
+    head = f"{label}에 {many:,}건이 있지만"
+    if causes == [UNSEEN_DEPARTMENT]:
+        return f"{head} **내 부서 밖이라 안 보입니다** — {_NOT_YOURS}", [_ASK_MANAGER]
+    if causes == [UNSEEN_RESTRICTION]:
+        return (
+            f"{head} **시스템 관리자가 정한 열람 제한으로 안 보입니다** — {_NOT_YOURS}",
+            [_ASK_ADMIN],
+        )
+    if causes:
+        why = (
+            f"{split[0]:,}건은 내 부서 밖이고, {split[1]:,}건은 시스템 관리자가 정한 열람 "
+            "제한에 걸립니다"
+            if split is not None
+            else "내 부서 밖이거나 시스템 관리자가 정한 열람 제한에 걸린 것입니다(가벼운 "
+            "진단이라 어느 쪽인지 세지 않았습니다 — 세려면 diagnose=full)"
+        )
+        return (
+            f"{head} **안 보입니다** — {why}. {_NOT_YOURS}",
+            [f"내 부서 밖의 것은 {_ASK_MANAGER}", f"열람 제한에 걸린 것은 — {_ASK_ADMIN}"],
+        )
+    # 가려진 것이 없는데 보이는 것도 없다 — 계수표가 방금 삭제된 것을 아직 센다.
+    return (
+        f"{label}에 {many:,}건이 있다고 세어 두었지만 지금 보이는 것이 없습니다 — 방금 "
+        "삭제되어 수가 아직 따라오지 않았을 수 있습니다.",
+        ["diagnose=full 로 다시 센다."],
+    )
 
 
 def _diagnose_light(
@@ -461,6 +542,8 @@ def _diagnose_light(
         visible_total, hidden = None, None
     else:
         visible_total, hidden = 0, type_rows
+    # 세지 않으므로 걸릴 수 있는 까닭이다(안 보이는 것이 없으면 빈다).
+    causes = _hidden_by(user, scope) if hidden != 0 else []
     if total > 0:
         return Diagnosis(
             total=total,
@@ -469,6 +552,7 @@ def _diagnose_light(
             type_total=visible_total,
             hidden=hidden,
             mode="light",
+            hidden_by=causes,
         )
     if scope.is_interface and not scope.types:
         return Diagnosis(
@@ -496,15 +580,16 @@ def _diagnose_light(
             mode="light",
         )
     if visible_total == 0:
+        message, steps = _not_visible(label, type_rows, causes, None)
         return Diagnosis(
             total=0,
             reason="not_visible",
-            message=f"{label}에 {type_rows:,}건이 있지만 **내 부서 밖이라 안 보입니다** — "
-            "없는 것이 아니라 권한이 없는 것입니다.",
+            message=message,
             type_total=0,
             hidden=hidden,
-            next_steps=["그 부서의 관리자에게 열람 권한을 요청한다."],
+            next_steps=steps,
             mode="light",
+            hidden_by=causes,
         )
     seen = f"{visible_total:,}건" if visible_total is not None else "객체"
     return Diagnosis(
@@ -516,6 +601,7 @@ def _diagnose_light(
         "필요하면 diagnose=full 로 다시 부릅니다(조건마다 다시 세므로 오래 걸릴 수 있습니다).",
         type_total=visible_total,
         hidden=hidden,
+        hidden_by=causes,
         values=values,
         next_steps=[
             *(
@@ -597,10 +683,10 @@ def diagnose(
         )
 
     visible_total = count(_visible(user, scope))
-    everything = count(
-        select(ObjectInstance).where(scope.clause(), ObjectInstance.deleted_at.is_(None))
-    )
+    alive = select(ObjectInstance).where(scope.clause(), ObjectInstance.deleted_at.is_(None))
+    everything = count(alive)
     hidden = max(everything - visible_total, 0)
+    causes, split = _hidden_split(user, scope, hidden, alive, count)
 
     if total > 0:
         return Diagnosis(
@@ -609,6 +695,7 @@ def diagnose(
             message=f"{total}건입니다.",
             type_total=visible_total,
             hidden=hidden,
+            hidden_by=causes,
         )
 
     if visible_total == 0 and hidden == 0:
@@ -626,14 +713,15 @@ def diagnose(
         )
 
     if visible_total == 0:
+        message, steps = _not_visible(label, hidden, causes, split)
         return Diagnosis(
             total=0,
             reason="not_visible",
-            message=f"{label}에 {hidden}건이 있지만 **내 부서 밖이라 "
-            "안 보입니다** — 없는 것이 아니라 권한이 없는 것입니다.",
+            message=message,
             type_total=0,
             hidden=hidden,
-            next_steps=["그 부서의 관리자에게 열람 권한을 요청한다."],
+            next_steps=steps,
+            hidden_by=causes,
         )
 
     effects = [
@@ -651,6 +739,7 @@ def diagnose(
             message="조건이 없는데 0건입니다 — 다시 불러 보세요.",
             type_total=visible_total,
             hidden=hidden,
+            hidden_by=causes,
         )
 
     misses = values or []
@@ -669,6 +758,7 @@ def diagnose(
         f"0건이 됐습니다. 「{top.label}」 하나만 빼면 {top.remaining}건입니다.{tail}",
         type_total=visible_total,
         hidden=hidden,
+        hidden_by=causes,
         filters=effects,
         values=misses,
         next_steps=[

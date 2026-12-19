@@ -98,7 +98,11 @@ def my_events(
 
     `metric` 을 주면 **그 지표의 것만 세어** `limit` 개 — 전부의 최근 `limit` 개를 받아
     거르면 다른 지표가 자주 울릴 때 이 지표의 발생이 밀려나 0건이 된다(MCP `metric_alerts`
-    가 그랬다)."""
+    가 그랬다).
+
+    **그 사람에게 가려진 지표**(열람 제한, ADR 0112)의 발생은 없다 — 지표를 주면 지표의 문이
+    404 로, 안 주면 세기 전에 뺀다(`limit` 개가 가려진 것에 밀리지 않게). 빼지 않던 때는 지표
+    화면은 404 인데 이 목록에 그 지표의 결론 제목 · 값이 그대로 나왔다(2026-12-19 점검)."""
     stmt = (
         select(MetricAlertEvent, MetricAlert, MetricDef)
         .join(MetricAlert, MetricAlert.id == MetricAlertEvent.alert_id)
@@ -109,6 +113,10 @@ def my_events(
     )
     if metric_slug is not None:
         stmt = stmt.where(MetricAlert.metric_id == services.get(db, metric_slug, user).id)
+    else:
+        hidden = alerts.hidden_metrics(db, user)
+        if hidden:
+            stmt = stmt.where(MetricAlert.metric_id.notin_(hidden))
     if not baseline:
         stmt = stmt.where(MetricAlertEvent.baseline.is_(False))
     return [_event_out(row, alert, metric) for row, alert, metric in db.execute(stmt).tuples()]

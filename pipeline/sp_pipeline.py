@@ -36,7 +36,7 @@ import urllib.request
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from pathlib import Path
 from typing import Any
 
@@ -323,9 +323,29 @@ def work_platform(run: Path) -> str:
 
 #: 플랫폼이 한 번에 받는 행 수(파일로 넣기와 같다).
 MAX_ROWS = 5000
-RELATION_FIELDS = ("src", "relation", "dst", "evidence_note", "properties")
-"""관계 한 줄의 칸. `properties` 는 **그 관계 종류의 속성**이다(인과 관계의 근거 건수처럼) —
-모양은 플랫폼이 관계 종류의 정의로 본다."""
+RELATION_FIELDS = (
+    "src",
+    "relation",
+    "dst",
+    "evidence_note",
+    "valid_from",
+    "valid_to",
+    "pinned_revision",
+    "pinned_at",
+    "pinned_stale",
+    "properties",
+    "dst_type",
+)
+"""관계 한 줄의 칸 — 플랫폼 묶음 입력이 관계 행에서 받는 칸(`objects/bulk.RELATION_RESERVED`)과
+**같은 목록**이다(시험이 견준다). `properties` 는 **그 관계 종류의 속성**이다(인과 관계의 근거
+건수처럼) — 모양은 플랫폼이 관계 종류의 정의로 본다. `valid_from` · `valid_to` 는 유효 기간(ADR
+0039 — 시작일 포함 · 끝날 제외, `YYYY-MM-DD`), `pinned_revision` · `pinned_at` ·
+`pinned_stale` 은 계보 선의 고정(ADR 0041 — 허브 묶음이 싣는다), `dst_type` 은 도착점을 찾을
+타입이다.
+
+⚠️ 다섯 칸(`src` … `properties`)만 받던 때는 허브의 plm 묶음에 시작일이 적힌 선이나 고정된 계보
+   선이 하나라도 있으면 받기 → 검사가 「관계 행에 없는 칸 valid_from」 으로 멈췄다 — 미리
+   보기 · 적용도 같은 검사에서 막혀 쌍둥이 받기가 통째로 안 됐다(0.4.124 점검)."""
 #: 이보다 낮은 확신도의 행은 넣지 않는다 — 모델링 규약 5장. unresolved.json 으로 간다.
 LOW_CONFIDENCE = 0.7
 ONTOLOGY_KEYS = {"groups", "interfaces", "types", "relation_types"}
@@ -1039,19 +1059,46 @@ def remember_sources(run_path: Path, rows: list[Any]) -> list[str]:
     return added
 
 
-def source_lock(body: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """보낼 몸통의 근거를 원천 파일마다 — `{"sha256", "objects", "relations"}`(행 수)."""
+def source_lock(
+    body: dict[str, Any], manifest: dict[str, Any] | None = None
+) -> dict[str, dict[str, Any]]:
+    """보낼 몸통의 근거를 원천 파일마다 — `{"sha256", "objects", "relations"}`(행 수).
+
+    근거가 없어도 **실행이 적어 둔 원천**(`manifest` 의 `sources` 중 지문이 있는 것 — 표 변환이
+    적는다)은 적는다. 묶음에 근거가 하나도 없고 그 원천이 하나뿐이면 행은 모두 그 원천에서 왔다
+    (표 변환은 원천 하나에서 한 실행을 만든다) — 그 수를 그 원천의 것으로 센다.
+
+    ⚠️ 근거에서만 세던 때는 관계만 담은 표 변환(BOM 잇는 표 — 관계 줄에 출처가 없었다)의
+       잠금이 비어 미리 보기가 `sources.lock.json` 을 남기지 않았고, 다음 달 BOM 새 판이
+       들어와도 작업 상태가 「원천이 바뀜」 을 영영 내지 않았다(0.4.124 점검)."""
     files: dict[str, dict[str, Any]] = {}
+    loose = {"objects": 0, "relations": 0}
     for kind in ("objects", "relations"):
         for batch in body.get(kind) or []:
-            for one in batch.get("sources") or []:
-                name = source_name((one or {}).get("file"))
+            proofs = batch.get("sources") or []
+            for index in range(len(batch.get("rows") or [])):
+                one = proofs[index] if index < len(proofs) else None
+                one = one if isinstance(one, dict) else {}
+                name = source_name(one.get("file"))
                 if not name:
+                    loose[kind] += 1
                     continue
                 entry = files.setdefault(name, {"sha256": None, "objects": 0, "relations": 0})
                 entry[kind] += 1
                 if not entry["sha256"] and one.get("sha256"):
                     entry["sha256"] = one["sha256"]
+    listed: dict[str, str] = {}
+    for one in (manifest or {}).get("sources") or []:
+        name = source_name(one.get("name")) if isinstance(one, dict) else ""
+        if name and isinstance(one.get("sha256"), str) and one["sha256"]:
+            listed.setdefault(name, one["sha256"])
+    if not files and len(listed) == 1:
+        name, sha = next(iter(listed.items()))
+        return {name: {"sha256": sha, **loose}}
+    for name, sha in listed.items():
+        entry = files.setdefault(name, {"sha256": None, "objects": 0, "relations": 0})
+        if not entry["sha256"]:
+            entry["sha256"] = sha
     return files
 
 
@@ -1259,6 +1306,7 @@ def validate(
     for batch in run.relations:
         _check_rows(batch, report, max_rows=MAX_ROWS, received=received)
         no_evidence = 0
+        loose_hints: list[int] = []
         for index, row in enumerate(batch.rows, start=1):
             if not isinstance(row, dict):
                 continue
@@ -1281,12 +1329,26 @@ def validate(
                 report.errors.append(
                     f"{batch.file} {index}행: properties 는 {{키: 값}} 이어야 합니다"
                 )
+            report.errors.extend(
+                f"{batch.file} {index}행: {one}" for one in _edge_problems(row)
+            )
+            if _dst_hint(row) is None:
+                loose_hints.append(index)
             if not row.get("evidence_note"):
                 no_evidence += 1
         if no_evidence and not received:
             report.warnings.append(
                 f"{batch.file}: 근거(evidence_note)가 없는 관계 {no_evidence}줄"
                 " — 왜 이었는지 남지 않습니다"
+            )
+        if loose_hints:
+            # 플랫폼은 그 설치에 없는 타입 이름을 버리고 끝 전체에서 찾는다
+            # (`bulk._dst_allowed`) — 그 줄은 들어가므로 막지 않는다. 막던 때는 플랫폼이 받는
+            # 묶음이 미리 보기 · 적용 전에 멈췄다.
+            report.warnings.append(
+                f"{batch.file}: dst_type 이 타입 slug 꼴이 아닌 줄 {len(loose_hints)}개"
+                f"({_rows(loose_hints)}행) — 플랫폼은 그 값을 버리고 관계 종류의 도착 타입 "
+                "전부에서 찾습니다. 도착 타입을 좁히려던 것이면 타입의 slug 로 적습니다"
             )
 
     _check_documents(run, report)
@@ -1296,6 +1358,90 @@ def validate(
         message = f"{UNRESOLVED}: 미해결 {len(run.unresolved)}건 — 사람이 판단한 뒤 비우세요"
         (report.warnings if allow_unresolved else report.errors).append(message)
     return report
+
+
+def _dst_hint(row: dict[str, Any]) -> str | None:
+    """줄이 적은 도착 타입(`dst_type`) — 플랫폼 `bulk._dst_hint` 처럼 글로 바꿔 앞뒤 공백을
+    뗀다. 적지 않았으면 빈 글자, 타입 slug 꼴이 아니면 None — 그런 타입은 어느 설치에도 없어
+    플랫폼이 그 말을 버린다(`bulk._dst_allowed`)."""
+    hint = str(row.get("dst_type") or "").strip()
+    if hint and not SLUG_RE.fullmatch(hint):
+        return None
+    return hint
+
+
+def _period_day(text: str) -> date | None:
+    """유효 기간 칸의 글 → 그날. 플랫폼 `bulk._row_period` 가 받는 꼴을 받는다 — ISO 날짜,
+    날짜 칸과 같은 표기(「2026.3.1」 · 「2026년 3월 1일」 · 연월 — `sp_table.date_notation`),
+    0시인 날짜와 시각(시간대 없이). 못 읽으면 None.
+
+    ⚠️ ISO 날짜만 받던 때는 플랫폼이 받는 「2026.3.1」 을 막아, 그 줄이 든 묶음이 미리 보기 ·
+       적용 전에 멈췄다."""
+    try:
+        return date.fromisoformat(text)
+    except ValueError:
+        pass
+    import sp_table  # 표 변환이 이 모듈을 가져다 쓴다 — 맨 위에서 가져오면 서로 물린다
+
+    found = sp_table.date_notation(text)
+    if found is not None:
+        return date.fromisoformat(found[0])
+    moment = sp_table.moment_of(text)
+    if moment is None or moment.tzinfo is not None or moment.time() != datetime.min.time():
+        return None  # 시각을 버리거나 시간대가 붙은 값 — 플랫폼도 거절한다
+    return moment.date()
+
+
+def _edge_problems(row: dict[str, Any]) -> list[str]:
+    """관계 한 줄의 기간 · 고정 칸이 **플랫폼이 읽는 꼴**인가(`objects/bulk` 의
+    `_row_period` · `_row_pin`). 꼴만 본다 — 그 관계 종류가 기간 · 계보를 받는지는 플랫폼의
+    정의가 안다(미리 보기가 말한다). 도착 타입(`dst_type`)은 막지 않는다 — 못 쓰는 값은
+    플랫폼이 버린다(`_dst_hint`, 검사는 경고로 알린다).
+
+    - 기간은 날짜이고(`_period_day` — 플랫폼이 받는 표기) 시작일이 끝날보다 앞이다(끝날은
+      제외 — 같은 날이면 빈 기간).
+    - `pinned_at` 은 ISO 시각이다 — 못 읽으면 플랫폼이 그 줄을 거절한다.
+    - `pinned_revision` 은 **개정 값 그대로의 글**(「B」 · 「R1」)이다 — 숫자로 정하지 않는다.
+    - `pinned_stale` 은 참 · 거짓이다. 플랫폼은 값의 참거짓으로 읽어 글 "false" 도 낡음이 된다.
+    """
+    problems: list[str] = []
+    days: dict[str, date] = {}
+    for name, said in (("valid_from", "유효 기간 시작일"), ("valid_to", "유효 기간 끝날")):
+        raw = row.get(name)
+        text = str(raw or "").strip()
+        if not text:
+            continue
+        day = _period_day(text)
+        if day is None:
+            problems.append(f"{name}: {said}은 날짜(YYYY-MM-DD)여야 합니다 ({raw!r})")
+        else:
+            days[name] = day
+    if len(days) == 2 and days["valid_from"] >= days["valid_to"]:
+        problems.append(
+            f"유효 기간의 시작일({days['valid_from'].isoformat()})이 끝날"
+            f"({days['valid_to'].isoformat()})보다 앞이어야 합니다 — 끝날은 그날부터 효력이 "
+            "없는 날(제외)입니다"
+        )
+    stamp = row.get("pinned_at")
+    if stamp not in (None, ""):
+        try:
+            datetime.fromisoformat(str(stamp))
+        except ValueError:
+            problems.append(f"pinned_at: 고정 시각은 ISO 시각이어야 합니다 ({stamp!r})")
+    revision = row.get("pinned_revision")
+    if revision is not None and (
+        isinstance(revision, bool) or not isinstance(revision, str | int | float)
+    ):
+        problems.append(
+            f"pinned_revision: 고정 개정은 원천의 개정 값 그대로(글)여야 합니다 ({revision!r})"
+        )
+    stale = row.get("pinned_stale")
+    if stale is not None and not isinstance(stale, bool):
+        problems.append(
+            f"pinned_stale 은 true · false 여야 합니다 ({stale!r}) — 플랫폼은 값의 참거짓으로 "
+            '읽어 글 "false" 도 낡음이 됩니다'
+        )
+    return problems
 
 
 def _check_sources(run: Run, report: Report) -> None:
@@ -2193,13 +2339,15 @@ def check_endpoints(run: Run, server: str, token: str) -> Report:
     - 실행의 정의 파일이 플랫폼의 **지금 정의**(이름 · 설명 · 도움말 · 단위 · 고를 값)와
       다른가 — 다르면 「정의 파일이 오래됐을 수 있음」(ADR 0115, `definition_drift`)
     - 관계의 출발점(`src`)이 그 타입에서 **하나로 정해지나**
-    - 관계의 **도착점(`dst`)** 도 — 관계 종류가 허락한 타입에서(여럿이면 그 중 하나에서).
-      예전에는 출발점만 봐서, 도착점이 없는 파일이 미리 보기까지 가서야 막혔다
+    - 관계의 **도착점(`dst`)** 도 — 관계 종류가 허락한 타입에서(여럿이면 그 중 하나에서),
+      줄이 `dst_type` 을 적었고 그 타입이 플랫폼에 있으면 그 타입에서. 예전에는 출발점만 봐서,
+      도착점이 없는 파일이 미리 보기까지 가서야 막혔다
     - 객체 행이 가리키는 참조 칸(실행 폴더의 `ontology.json` 이 말하는 `object_ref`)이 풀리나
     - **별칭으로 풀린 것**은 경고로 — 다른 객체의 이름과 같은 별칭이 있으면 조용히 그쪽에
       붙는다(그 사실은 아무 데도 안 적힌다)
     """
     report = Report()
+    schema: Any = None
     if run.ontology:
         # 정의 파일이 플랫폼의 지금 정의보다 낡았나(ADR 0115) — 못 읽으면 건너뛴다(경고일 뿐).
         with contextlib.suppress(Stop):
@@ -2246,6 +2394,30 @@ def check_endpoints(run: Run, server: str, token: str) -> Report:
                     str(x) for x in (one.get("dst_type_slugs") or [])
                 ]
 
+    # 줄이 적은 도착 타입이 **그 설치에 있는 타입**인가 — 플랫폼은 없는 이름이면 그 말을 버리고
+    # 끝 전체에서 찾는다(`bulk._dst_allowed` — 형제 설치의 타입 이름이 다를 수 있다). 그 이름을
+    # 그대로 물으면 플랫폼이 받는 줄을 「이 타입이 플랫폼에 아직 없어」 로 막는다. 플랫폼의
+    # 타입을 못 읽으면(None) 줄이 적은 대로 묻는다.
+    hints = {
+        _dst_hint(row) or ""
+        for batch in run.relations
+        for row in batch.rows
+        if isinstance(row, dict)
+    } - {""}
+    if hints - defined and not run.ontology:  # 정의 파일이 있으면 위에서 이미 물었다
+        with contextlib.suppress(Stop):
+            schema = _get_json(server, token, "/api/ontology/schema", who="플랫폼")
+    present: set[str] | None = None
+    if isinstance(schema, dict):
+        present = {
+            str(one.get("slug"))
+            for one in [
+                *(schema.get("types") or []),
+                *(((run.ontology or {}).get("types") or []) if run.ontology else []),
+            ]
+            if isinstance(one, dict)
+        }
+
     asked: dict[str, set[str]] = {}
     # 도착점은 **여러 타입 중 하나**에 있으면 된다 — 그 판정은 아래에서 따로 한다.
     either: list[tuple[str, list[str]]] = []
@@ -2255,7 +2427,13 @@ def check_endpoints(run: Run, server: str, token: str) -> Report:
                 continue
             if row.get("src"):
                 asked.setdefault(batch.type_slug, set()).add(str(row["src"]))
-            ends = dst_types.get(str(row.get("relation") or ""))
+            # 줄이 도착 타입(`dst_type`)을 적었으면 **그 타입에서만** 찾는다 — 플랫폼과 같다
+            # (`bulk._dst_allowed`). 끝이 인터페이스인 종류는 두 구현 타입에 같은 식별자가 있을
+            # 수 있어, 끝 전체에 물으면 플랫폼이 받는 줄을 「여럿과 맞습니다」 로 막는다.
+            hint = _dst_hint(row) or ""
+            if present is not None and hint not in present:
+                hint = ""
+            ends = [hint] if hint else dst_types.get(str(row.get("relation") or ""))
             if row.get("dst") and ends:
                 if len(ends) == 1:
                     asked.setdefault(ends[0], set()).add(str(row["dst"]))
@@ -2540,8 +2718,8 @@ def cmd_preview(
         },
     )
     # **보낸 근거의 원천 지문** — 적용은 미리 본 그 지문만 넣으므로, 적용하면 이것이 「지난번에
-    # 넣은 원천」 이 된다(작업 상태가 견준다).
-    lock = source_lock(body)
+    # 넣은 원천」 이 된다(작업 상태가 견준다). 근거가 없어도 실행이 적어 둔 원천은 적는다.
+    lock = source_lock(body, run.manifest)
     if lock:
         _write(path / SOURCES_LOCK, {"at": _stamp(), "digest": digest(body), "files": lock})
     else:

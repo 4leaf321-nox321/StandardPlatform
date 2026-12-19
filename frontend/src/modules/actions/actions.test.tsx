@@ -235,6 +235,40 @@ describe('객체 상세의 행동', () => {
     expect(await screen.findByText(/에 맞지 않습니다/)).toBeInTheDocument()
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
+
+  it('못 보는 상대(id 가 빈 줄)가 여럿이어도 줄마다 「(볼 수 없는 객체)」 로 보인다', async () => {
+    const { ObjectActions } = await import('@/modules/actions/ObjectActions')
+    actionApi.ofObject.mockResolvedValue([available({ inputs: [] })])
+    const hidden = {
+      relation: 'uses',
+      label: '쓴다',
+      direction: 'out' as const,
+      other_id: null,
+      other_label: '(볼 수 없는 객체)',
+    }
+    actionApi.preview.mockResolvedValue(
+      result({
+        changes: [],
+        linked: [],
+        unlinked: [hidden, hidden, { ...hidden, other_id: 'o3', other_label: '내 모델' }],
+        rule_warnings: [],
+      }),
+    )
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    try {
+      render(<ObjectActions objectId="o1" onDone={() => {}} />)
+      await userEvent.click(await screen.findByRole('button', { name: '단종 처리' }))
+      const dialog = await screen.findByRole('dialog')
+      await userEvent.click(within(dialog).getByRole('button', { name: '미리 보기' }))
+      expect(
+        await within(dialog).findAllByText('관계 해제: 쓴다 — (볼 수 없는 객체)'),
+      ).toHaveLength(2)
+      expect(within(dialog).getByText('관계 해제: 쓴다 — 내 모델')).toBeInTheDocument()
+      expect(errors.mock.calls.flat().join(' ')).not.toMatch(/same key/)
+    } finally {
+      errors.mockRestore()
+    }
+  })
 })
 
 describe('정의 › 타입의 행동', () => {
@@ -267,7 +301,7 @@ describe('정의 › 타입의 행동', () => {
     expect(
       screen.getByText(/단계 = 단종 · 실행할 수 있을 때: 단계 = 양산 · 실행 4번/),
     ).toBeInTheDocument()
-    expect(screen.getByText('비활성화')).toBeInTheDocument()
+    expect(screen.getByText('비활성')).toBeInTheDocument()
     expect(screen.getByText('실행 안 됨')).toBeInTheDocument()
     expect(screen.getByText(/이 타입에 칸 「stage」 이 없습니다/)).toBeInTheDocument()
   })

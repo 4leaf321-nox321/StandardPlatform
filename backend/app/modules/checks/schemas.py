@@ -48,11 +48,18 @@ class DefinitionCheckViewOut(DefinitionCheckOut):
     listed: bool = False
     """목록 · 스키마 · MCP 에 이 상태를 싣는가 — 「미검증」 이고 그 갈래에 검증이 하나도 없으면
     거짓(소음이라 싣지 않는다)."""
+    fingerprint: str
+    """지금 뜻의 지문 — 검증할 때 `expected_fingerprint` 에 그대로 보낸다. 그 사이 뜻이
+    바뀌었으면 검증이 거절된다(CHECKS-0004)."""
 
 
 class DefinitionCheckIn(BaseModel):
     note: str = Field(default="", max_length=NOTE_MAX)
     """근거 — 무엇과 견줘 확인했나(문서 이름 · 회의 · 담당 부서). 비워도 된다."""
+    expected_fingerprint: str | None = Field(default=None, max_length=128)
+    """화면이 읽은 뜻의 지문(상태 조회의 `fingerprint`) — 주면 지금 뜻이 그것과 같을 때만
+    검증한다. 검토하는 사이 뜻이 바뀌었으면 409(CHECKS-0004)로 거절하고 아무것도 남기지 않는다
+    — 본 적 없는 뜻을 확인한 사람 이름으로 남기지 않게. 안 주면(옛 화면) 지금 뜻을 검증한다."""
 
 
 class DefinitionCheckChangedOut(BaseModel):

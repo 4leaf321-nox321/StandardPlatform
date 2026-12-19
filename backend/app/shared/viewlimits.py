@@ -6,6 +6,7 @@
 
     limits_of(user)            그 사람의 ViewLimits — 사용자 객체에 붙여 두고 다시 쓴다
     ViewLimits.object_clause   가려진 객체를 빼는 SQL 조건(`visible_owner_clause` 가 붙인다)
+    ViewLimits.rules_clause    그중 타입 · 값 규칙만 — 소유 부서 예외 없이
     ViewLimits.hides           같은 판정을 읽어 둔 줄에(파이썬)
     ViewLimits.masked_keys     그 타입에서 그 사람이 못 보는 칸
 
@@ -99,9 +100,11 @@ class ViewLimits:
             return values
         return {key: value for key, value in values.items() if key not in hidden}
 
-    def object_clause(self, entity: Any) -> ColumnElement[bool] | None:
-        """가려진 객체를 빼는 조건 — `entity` 는 객체 표 또는 그 별칭. 걸리는 것이 없으면
-        None."""
+    def rules_clause(self, entity: Any) -> ColumnElement[bool] | None:
+        """타입 · 값 규칙에 안 걸리는 객체 — **소유 부서 예외를 뺀** 조건. 걸리는 것이 없으면
+        None. 코어 API 의 「옮겨 가서 안 보임」 처럼 소유 부서가 바뀐 뒤에도 남는 판정이
+        필요한 자리가 쓴다 — 예외는 지금의 소유 부서에 붙어 있어, 옮기기 전에 그 사람이
+        봤는지를 말하지 않는다."""
         parts: list[ColumnElement[bool]] = []
         if self.hidden_types:
             parts.append(entity.type_id.notin_(sorted(self.hidden_types)))
@@ -109,11 +112,21 @@ class ViewLimits:
             parts.append(
                 not_(and_(entity.type_id == one.type_id, _matches(entity.properties, one)))
             )
-        if not parts:
+        return and_(*parts) if parts else None
+
+    def object_clause(self, entity: Any) -> ColumnElement[bool] | None:
+        """가려진 객체를 빼는 조건 — `entity` 는 객체 표 또는 그 별칭. 걸리는 것이 없으면
+        None."""
+        kept = self.rules_clause(entity)
+        if kept is None:
             return None
-        kept = and_(*parts)
         if self.mine:
-            return or_(entity.owner_workspace_id.in_(sorted(self.mine)), kept)
+            # 소유 부서 예외는 전역 객체(소유 부서 없음)에 없다 — `NULL IN (…)` 은 NULL 이라
+            # 그대로 두면 가려진 전역 객체에서 조건 전체가 NULL 이 된다. 거르는 자리는 같게
+            # 빼지만, 뒤집어 「못 보는 객체」 를 찾는 자리(`~조건`)는 그 객체를 놓쳐 이력 ·
+            # 참조 이름 · 변경 이력에 가린 이름이 섰다(2026-12-19 점검). 참 · 거짓 둘로만.
+            own = func.coalesce(entity.owner_workspace_id.in_(sorted(self.mine)), false())
+            return or_(own, kept)
         return kept
 
     def hides(

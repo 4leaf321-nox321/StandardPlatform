@@ -29,14 +29,14 @@ import json
 import logging
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
 import httpx
-from sqlalchemy import delete, func, select
-from sqlalchemy.orm import Session
+from sqlalchemy import Select, delete, func, literal, or_, select, tuple_
+from sqlalchemy.orm import Session, defer
 
 from app.config import get_settings
 from app.database import SessionLocal
@@ -73,6 +73,9 @@ PROBE_FAILURES = 1
 #: 바퀴(워커가 `RETRY_AFTER_SECONDS` 마다 다시 넣는다)가 이어 보낸다. 웹훅이 여럿 느려도 워커를
 #: 이 이상 안 쥔다.
 RUN_BUDGET_SECONDS = 120.0
+#: 보낼 것을 읽는 한 쪽의 크기 — 쌓인 pending 을 한 번에 다 읽지 않고, 보낼 차례인 것만 만든
+#: 차례로 이만큼씩 이어 읽는다(`Dispatcher._due`).
+PAGE_SIZE = 500
 #: 진행을 적는 간격(초) — 건마다 적으면 빠른 받는 쪽 1,000건이 진행 쓰기 1,000번이다.
 PROGRESS_EVERY = 2.0
 
@@ -317,26 +320,18 @@ class Dispatcher:
         - **이번 바퀴에 잇달아 실패한 웹훅의 나머지**(`BREAKER_FAILURES`, 이미 실패하던 웹훅은
           `PROBE_FAILURES`). 받는 쪽이 죽었으면 나머지도 다 기다리다 실패한다.
         - **시간 상한을 넘긴 뒤의 것**(`RUN_BUDGET_SECONDS`).
+
+        **넷은 읽지도 않는다**(`_due`) — 보낼 차례인 것만 질의로 추려 쪽 단위로 이어 읽고,
+        본문은 보낼 때만 읽는다. 예전에는 바퀴마다 pending 전부를 본문째 읽고는 죽은 받는
+        쪽에 한 건만 떠 보고 나머지를 남겼다 — 받는 쪽이 주말 이틀 멈추면 쌓인 몇만 건을
+        1분마다 다시 읽었고, 쌓일수록 바퀴마다 읽는 양도 함께 커졌다(2026-12-19 점검).
+        그래서 남은 수는 바퀴 끝에 센다(`pending_count`).
         """
-        left = 0
         gave_up: set[uuid.UUID] = set()
-        off = select(Webhook.id).where(Webhook.is_active.is_(False))
-        rows = list(
-            db.scalars(
-                select(WebhookDelivery)
-                .where(
-                    WebhookDelivery.status == "pending",
-                    WebhookDelivery.attempts < MAX_ATTEMPTS,
-                    WebhookDelivery.webhook_id.notin_(off),
-                )
-                .order_by(WebhookDelivery.created_at)
-            )
-        )
+        # 켜 둔 웹훅만 — 꺼 둔 웹훅의 전송은 질의에 안 걸린다.
         hooks = {
             hook.id: hook
-            for hook in db.scalars(
-                select(Webhook).where(Webhook.id.in_({row.webhook_id for row in rows}))
-            )
+            for hook in db.scalars(select(Webhook).where(Webhook.is_active.is_(True)))
         }
         # 바퀴를 시작할 때 한 번 본다 — 한 바퀴 안에서는 예전처럼 다 보낸다.
         started = datetime.now(UTC)
@@ -345,27 +340,19 @@ class Dispatcher:
         failing = {hook.id for hook in hooks.values() if hook.last_status == "failed"}
         streak: dict[uuid.UUID, int] = {}
         tripped: set[uuid.UUID] = set()
+        total = pending_count(db) if progress is not None else 0
         began = self.clock()
         reported = began
         sent = 0
         over_budget = False
         try:
-            for delivery in rows:
-                hook = hooks.get(delivery.webhook_id)
-                if hook is None:
-                    delivery.status = "failed"
-                    delivery.last_error = "웹훅이 지워졌습니다"
-                    continue
-                if over_budget or hook.id in tripped:
-                    left += 1
-                    continue
-                if delivery.attempts > 0 and hook.id in cooling:
-                    left += 1
-                    continue
+            for delivery in self._due(db, hooks, cooling, failing, tripped):
+                hook = hooks[delivery.webhook_id]
+                if hook.id in tripped:
+                    continue  # 이 쪽을 보내다 끊겼다 — 다음 쪽부터는 질의에서 빠진다
                 if self.clock() - began >= RUN_BUDGET_SECONDS:
                     over_budget = True
-                    left += 1
-                    continue
+                    break
                 result = self.send(hook, delivery)
                 sent += 1
                 gave = False
@@ -388,8 +375,6 @@ class Dispatcher:
                     if delivery.attempts >= MAX_ATTEMPTS:
                         delivery.status = "failed"
                         gave = True
-                    else:
-                        left += 1
                 hook.last_status = "ok" if result.ok else "failed"
                 hook.last_at = now
                 db.commit()
@@ -397,7 +382,7 @@ class Dispatcher:
                     gave_up.add(hook.id)
                 if progress is not None and self.clock() - reported >= PROGRESS_EVERY:
                     reported = self.clock()
-                    progress("보내기", sent, len(rows))
+                    progress("보내기", sent, total)
         except BaseException:
             # 도중에 멈췄다(취소 · DB 오류) — 그래도 **이미 포기로 적힌 것은 알린다.** 예전에는
             # 알리기가 바퀴 끝에만 있어, 취소된 바퀴에서 「failed」 가 된 전송은 아무도 몰랐다
@@ -405,6 +390,7 @@ class Dispatcher:
             db.rollback()
             self._notify_gave_up(db, hooks, gave_up)
             raise
+        left = pending_count(db)
         if tripped or over_budget:
             logger.warning(
                 "웹훅 보내기를 이번 바퀴에서 미룸 — 잇달아 실패한 웹훅 %d개%s, 남은 %d건은 "
@@ -415,8 +401,67 @@ class Dispatcher:
             )
         self._notify_gave_up(db, hooks, gave_up)
         if progress is not None:
-            progress("보내기", sent, len(rows))
+            progress("보내기", sent, total)
         return left
+
+    def _due(
+        self,
+        db: Session,
+        hooks: dict[uuid.UUID, Webhook],
+        cooling: set[uuid.UUID],
+        failing: set[uuid.UUID],
+        tripped: set[uuid.UUID],
+    ) -> Iterator[WebhookDelivery]:
+        """이번 바퀴에 보낼 차례인 전송을 보낼 차례로 — 본문(`payload`)은 안 읽은 채(보낼 때
+        `send` 가 그 한 건만 읽는다).
+
+        먼저 이미 실패하던 웹훅마다 가장 오래된 한 건을 집어 떠 본다. 그다음 나머지 웹훅의 것을
+        만든 차례(`created_at`, `id`)로 `PAGE_SIZE` 씩 이어 읽는다. 쪽마다 그때의 `tripped` ·
+        `failing` 을 다시 보므로, 이번 바퀴에 끊긴 웹훅과 떠 보기가 안 된 웹훅의 것은 다음
+        쪽부터 안 읽는다. 앞 쪽에서 실패해 pending 으로 남은 것은 쪽의 경계(keyset)가 막아 같은
+        바퀴에 다시 집지 않는다."""
+
+        def ready(hook_ids: Collection[uuid.UUID]) -> Select[Any]:
+            query = (
+                select(WebhookDelivery)
+                .options(defer(WebhookDelivery.payload))
+                .where(
+                    WebhookDelivery.status == "pending",
+                    WebhookDelivery.attempts < MAX_ATTEMPTS,
+                    WebhookDelivery.webhook_id.in_(hook_ids),
+                )
+                .order_by(WebhookDelivery.created_at, WebhookDelivery.id)
+            )
+            if cooling:
+                # 식는 중인 웹훅은 첫 시도만 — 재시도는 `RETRY_AFTER_SECONDS` 가 지난 바퀴에.
+                query = query.where(
+                    or_(
+                        WebhookDelivery.attempts == 0,
+                        WebhookDelivery.webhook_id.notin_(cooling),
+                    )
+                )
+            return query
+
+        for hook_id in [one for one in hooks if one in failing]:
+            probe = db.scalars(ready([hook_id]).limit(1)).first()
+            if probe is not None:
+                yield probe
+        after: tuple[datetime, uuid.UUID] | None = None
+        while True:
+            open_ids = [one for one in hooks if one not in tripped and one not in failing]
+            if not open_ids:
+                return
+            query = ready(open_ids)
+            if after is not None:
+                query = query.where(
+                    tuple_(WebhookDelivery.created_at, WebhookDelivery.id)
+                    > tuple_(literal(after[0]), literal(after[1]))
+                )
+            page = list(db.scalars(query.limit(PAGE_SIZE)))
+            yield from page
+            if len(page) < PAGE_SIZE:
+                return
+            after = (page[-1].created_at, page[-1].id)
 
     def _notify_gave_up(
         self, db: Session, hooks: dict[uuid.UUID, Webhook], gave_up: set[uuid.UUID]

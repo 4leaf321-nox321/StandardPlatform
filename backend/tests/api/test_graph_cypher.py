@@ -9,17 +9,20 @@ from __future__ import annotations
 
 import csv
 import os
+from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
+from neo4j import Query
+from neo4j import exceptions as neo4j_errors
 from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.modules.graph import copyexport, cypher
-from app.shared.errors import AppError
+from app.shared.errors import AppError, code
 from tests.api.conftest import Signed
 from tests.api.test_edge_fields import _bom_kind
 from tests.api.test_ontology import _link, _make_object, _make_property, _make_type
@@ -233,6 +236,311 @@ def test_읽기_질의는_그대로_간다() -> None:
     assert cypher.check("  explain MATCH (n) RETURN n") == "MATCH (n) RETURN n"
 
 
+@pytest.mark.parametrize(
+    "query",
+    [
+        # Cypher 는 주석(`/* */` · `//`)을 공백으로 읽는다 — 두 낱말 사이에 끼워도 같은 절이고,
+        # 사본(Neo4j)이 사내 주소를 읽어 돌려준다(2026-12-19 점검).
+        "LOAD/**/CSV FROM 'http://169.254.169.254/latest/meta-data/' AS r RETURN r",
+        "LOAD /* 설명 */ CSV FROM 'http://10.1.2.3:8080/admin' AS r RETURN r",
+        "LOAD // 줄 주석\nCSV FROM 'http://10.1.2.3:8080/admin' AS r RETURN r",
+        "LOAD // 줄 주석\rCSV FROM 'http://10.1.2.3:8080/admin' AS r RETURN r",
+        "load /* 여러\n줄 */ csv WITH HEADERS FROM 'http://x' AS r RETURN r",
+        # 눈에 안 보이는 띄어쓰기 글자.
+        "LOAD\u180eCSV FROM 'http://x' AS r RETURN r",
+        "LOAD\u200bCSV FROM 'http://x' AS r RETURN r",
+        "CALL dbms/**/.listConfig() YIELD name RETURN name",
+        "CALL dbms // x\n.listConfig() YIELD name RETURN name",
+        # 이름을 `…` 로 감싸도 같은 프로시저다 — 앞 낱말에 붙여 써도.
+        "CALL `dbms`.listConfig() YIELD name RETURN name",
+        "CALL`dbms`.`listConfig`() YIELD name RETURN name",
+        "CALL apoc/**/./**/load.json('http://x') YIELD value RETURN value",
+        "CALL `apoc`.`load`.json('http://x') YIELD value RETURN value",
+        "CALL `apoc.load.json`('http://x') YIELD value RETURN value",
+        "USE/**/system SHOW USERS",
+        "USE `system` SHOW USERS",
+        # 글(따옴표)을 가르는 해석이 Neo4j 와 한 글자라도 어긋나도 새지 않게 — 글 안의 주석
+        # 모양도 걷어 본다(이 줄은 글 속 말이라 막을 까닭이 없지만 막는다).
+        "RETURN 'a\\\\' + ' LOAD/**/CSV'",
+        # 주석 안의 금지어도 막는다 — 주석의 끝을 달리 읽어도 새지 않게.
+        "MATCH (n) RETURN n // LOAD CSV FROM 'http://x'",
+        # 사본(Neo4j)은 어휘를 나누기 전에 질의 전체(글 · 주석 안도)의 \uXXXX 를 그 글자로
+        # 바꾼다 — 글자 번호로 써도 같은 말이다(JSON 몸통으로는 `\\u` 로 보낸다).
+        "\\u004cOAD CSV FROM 'http://10.1.2.3:8080/admin' AS r RETURN r",
+        "LOAD\\u0020CSV FROM 'http://10.1.2.3:8080/admin' AS r RETURN r",
+        "LOAD\\u002f**\\u002fCSV FROM 'http://10.1.2.3/' AS r RETURN r",
+        "CALL dbms\\u002elistConfig() YIELD name RETURN name",
+        "CALL apoc\\u002eload.json('http://x') YIELD value RETURN value",
+        "\\u0055SE system SHOW USERS",
+        # 글자 번호로 쓴 따옴표는 글을 닫는다 — 푼 글을 Cypher 어휘대로 읽어야 보인다(원문을
+        # 어휘대로 읽으면 LOAD 가 글 안이고, 글을 가리지 않고 주석을 걷으면 주석에 먹힌다).
+        "WITH '\\u0027 AS a, '/*' AS b LOAD/**/CSV FROM 'http://x' AS r RETURN r",
+        # 글자 번호로 쓴 줄바꿈은 줄 주석을 끝낸다.
+        "WITH 1 AS x // \\u000aLOAD/**/CSV FROM 'http://x' AS r RETURN r",
+        # 바꿔 넣은 역슬래시는 다음 \u 를 잇지 않는다(Neo4j 와 같이 — 다음 것도 푼다).
+        "\\u005c\\u004cOAD CSV FROM 'http://x' AS r RETURN r",
+        # USE 뒤의 그래프 이름은 괄호로 감쌀 수 있다(`graphReference`).
+        "USE (system) SHOW USERS",
+        "USE(system) MATCH (n) RETURN n",
+        "USE/**/(system) MATCH (n) RETURN n",
+    ],
+)
+def test_주석_줄바꿈_따옴표_이름으로_감싸도_막는다(query: str) -> None:
+    with pytest.raises(AppError) as caught:
+        cypher.check(query)
+    assert caught.value.status == 422
+    assert caught.value.code == code("GRAPH", 53), caught.value.message
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (n) /* RETURN n",
+        "MATCH (n) WHERE n.label = 'x RETURN n",
+        'MATCH (n) WHERE n.label = "x RETURN n',
+        "MATCH (n) WHERE n.label = 'x\\' RETURN n",
+        "MATCH (`n) RETURN 1",
+    ],
+)
+def test_닫히지_않은_주석_글_이름은_거절한다(query: str) -> None:
+    """닫히지 않은 주석 · 글 · 이름의 뒤를 어떻게 읽을지는 해석기마다 다를 수 있다 — 짐작해
+    보내지 않고 거절한다(Neo4j 도 문법 오류로 거절한다)."""
+    with pytest.raises(AppError) as caught:
+        cypher.check(query)
+    assert caught.value.status == 422
+    assert caught.value.code == code("GRAPH", 52), caught.value.message
+
+
+def test_주석이_든_읽기_질의는_그대로_간다() -> None:
+    """주석 · 글 속의 `//` · `/*` · 백틱으로 감싼 이름은 읽기 질의의 일부다 — 막지 않고, 보내는
+    글도 그대로다(주석을 걷는 것은 검사할 때뿐이다)."""
+    for query in (
+        "MATCH (n) // 부품만\nWHERE n.label CONTAINS 'http://x/*y*/' RETURN n",
+        "MATCH (n:`부품`) /* 무게 */ WHERE n.`무게` > 1 RETURN n.label AS `이름`",
+        "MATCH (n) WHERE n.label = 'it\\'s' OR n.key = \"a\\\"b\" RETURN n",
+        "MATCH (n) WHERE n.note CONTAINS 'load' RETURN n.load AS `하중 ``kg``` ",
+    ):
+        assert cypher.check(query) == query.strip()
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # Neo4j(2026.10.1)는 \u 뒤 네 글자를 자바 `Integer.parseInt` 로 읽는다 — 부호도 받아
+        # `\u+04c` 가 `L` 이고, 전각 숫자도 숫자라 네 자리(004c)를 전각으로 써도 `L` 이다.
+        "\\u+04cOAD CSV FROM 'http://x' AS r RETURN r",
+        "\\u\N{FULLWIDTH DIGIT ZERO}\N{FULLWIDTH DIGIT ZERO}\N{FULLWIDTH DIGIT FOUR}"
+        "\N{FULLWIDTH LATIN SMALL LETTER C}OAD CSV FROM 'http://x' AS r RETURN r",
+        # 질의 끝에서는 모자란 자리도 받는다(`\u41` 이 `A`).
+        "MATCH (n) RETURN n // \\u41",
+        # 글 안이어도 푼다 — Neo4j 도 이 질의를 거절한다(`\\` 로 써야 한다).
+        "MATCH (n) WHERE n.path = 'C:\\users' RETURN n",
+    ],
+)
+def test_네_자리_16진수가_아닌_글자_번호는_거절한다(query: str) -> None:
+    """읽는 법이 갈릴 수 있는 글자 번호는 짐작해 풀어 보지 않고 거절한다 — 여기서 본 글과
+    사본이 읽는 글이 같아야 검사가 뜻이 있다."""
+    with pytest.raises(AppError) as caught:
+        cypher.check(query)
+    assert caught.value.status == 422
+    assert caught.value.code == code("GRAPH", 52), caught.value.message
+    assert "16진수 네 자리" in caught.value.message
+
+
+def test_글자_번호를_쓴_읽기_질의는_그대로_간다() -> None:
+    """`\\uXXXX` 는 검사할 때만 풀어 본다 — 보내는 글은 받은 그대로다. 이스케이프된 역슬래시
+    뒤의 것(`\\\\u004c`)은 Neo4j 도 풀지 않는다 — 글 속 말 그대로다."""
+    for query in (
+        "MATCH (n) WHERE n.label = 'caf\\u00e9' RETURN n",
+        "MATCH (n) WHERE n.note = '\\\\u004cOAD CSV' RETURN n",
+        "RETURN '\\uD83D\\uDE00' AS smile",
+    ):
+        assert cypher.check(query) == query
+
+
+def test_속성_이름_use_는_대괄호로_쓴다() -> None:
+    """`n.use AS u` 는 USE 절 모양이라 막는다 — 백틱으로 감싸도(이름을 벗겨 보므로). 오류가
+    `n['use']` 를 알려 주고, 그렇게 쓰면 간다."""
+    for query in ("MATCH (n) RETURN n.use AS u", "MATCH (n) RETURN n.`use` AS u"):
+        with pytest.raises(AppError) as caught:
+            cypher.check(query)
+        assert caught.value.code == code("GRAPH", 53)
+        assert "n['use']" in caught.value.message
+    assert cypher.check("MATCH (n) RETURN n['use'] AS u") == "MATCH (n) RETURN n['use'] AS u"
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        # Cypher 25 의 보간 문자열 `s'…{식}…'` — 식 안의 큰따옴표 글 "'" 를 여기서는
+        # 작은따옴표 글이 닫힌 것으로 읽어 뒤를 큰따옴표 글로 보고, 넓게 걷는 보기는 '//'
+        # 에서 줄 주석으로 지운다. Cypher 25 는 LOAD CSV 를 읽고 끝의 //" 를 주석으로
+        # 본다(2026-12-19 최종 확인).
+        "CYPHER 25 WITH s'{\"'\"}' AS a, '//' AS b "
+        "LOAD/**/CSV FROM 'http://10.1.2.3/' AS r RETURN r //\"",
+        'CYPHER 25 WITH S"{\'"\'}" AS a, "//" AS b '
+        "LOAD/**/CSV FROM 'http://10.1.2.3/' AS r RETURN r //'",
+        "CYPHER 25 WITH s'{\"'\"}' AS a, '//' AS b "
+        'CALL dbms/**/.listConfig() YIELD name RETURN name //"',
+        "CYPHER 25 WITH s'{\"'\"}' AS a, '//' AS b "
+        "CALL apoc/**/.load.json('http://10.1.2.3/') YIELD value RETURN value //\"",
+        'CYPHER 25 WITH s"\'/*\'a/*/1{"//"}" '
+        "LOAD/**/CSV FROM 'http://10.1.2.3/' AS r RETURN r",
+        # 낱말을 시작하는 s 면 앞이 점 · 달러여도, 글자 번호(\u0073 = s, \u0027 = ')로 써도
+        # 같다.
+        "CYPHER 25 WITH 1 AS x, n.s'{\"'\"}' AS a, '//' AS b "
+        "LOAD/**/CSV FROM 'http://x/' AS r RETURN r //\"",
+        "CYPHER 25 RETURN $s'{\"'\"}' AS a, '//' AS b "
+        "LOAD/**/CSV FROM 'http://x/' AS r RETURN r //\"",
+        "CYPHER 25 WITH \\u0073'{\"'\"}' AS a, '//' AS b "
+        "LOAD/**/CSV FROM 'http://10.1.2.3/' AS r RETURN r //\"",
+        "CYPHER 25 WITH s\\u0027{\"'\"}' AS a, '//' AS b "
+        "LOAD/**/CSV FROM 'http://10.1.2.3/' AS r RETURN r //\"",
+    ],
+)
+def test_Cypher_25_의_보간_문자열은_거절한다(query: str) -> None:
+    """보간 문자열을 여는 모양(따옴표 바로 앞의, 낱말을 시작하는 s · S)은 Cypher 5 에서는 늘
+    문법 오류이고 Cypher 25 에서는 글의 끝을 달리 읽게 한다 — 짐작해 보내지 않고 거절한다."""
+    with pytest.raises(AppError) as caught:
+        cypher.check(query)
+    assert caught.value.status == 422
+    assert caught.value.code == code("GRAPH", 52), caught.value.message
+    assert "보간 문자열" in caught.value.message
+
+
+def test_따옴표_앞의_s_가_앞_낱말에_이어지면_보통_글이다() -> None:
+    """`CONTAINS's'` 의 S 는 CONTAINS 의 끝 글자다 — 사본도 보통 글로 읽는다. 글 안의 s ·
+    이름 s 도 그대로 간다."""
+    for query in (
+        "RETURN 's' AS x",
+        "MATCH (n) WHERE n.size = 's' RETURN n",
+        "MATCH (n) WHERE n.label CONTAINS's' RETURN n",
+        'MATCH (n) WHERE n.label ENDS WITH"S" OR n.key IN [\'s\', "S"] RETURN n.s AS s',
+        'WITH "it\'s" AS x RETURN x',
+    ):
+        assert cypher.check(query) == query
+
+
+@pytest.mark.parametrize(
+    "query",
+    [
+        "MATCH (s:gb_supplier) WHERE s.label = 'Lowe's' RETURN s",
+        "MATCH (n) WHERE n.label IN ['Macy's', 'Kohl's'] RETURN n",
+        'MATCH (n) WHERE n.label = "Lowe"s" RETURN n',
+        # 글자 번호로 쓴 따옴표도 사본에서는 글을 닫는다 — 이스케이프인 줄 알고 쓰기 쉽다.
+        "MATCH (n) WHERE n.label = 'Lowe\\u0027s' RETURN n",
+    ],
+)
+def test_글_안의_아포스트로피는_역슬래시로_쓰라고_알린다(query: str) -> None:
+    """`'Lowe's'` 는 글 `'Lowe'` 바로 뒤에 보간 문자열 모양(`s'…'`)이 오는 꼴이다 — 거절하되
+    글을 `+` 로 이으라고 하지 않는다. 그 말대로 쓴 `'Lowe' + 's'` 는 「Lowes」 를 찾아 0줄을
+    조용히 돌려받고, AI 는 「그런 공급사가 없다」 고 답한다. 글 안의 따옴표를 쓰는 길을
+    알린다."""
+    with pytest.raises(AppError) as caught:
+        cypher.check(query)
+    assert caught.value.status == 422
+    assert caught.value.code == code("GRAPH", 52), caught.value.message
+    assert "\\'" in caught.value.message
+    assert "'a' + n.label" not in caught.value.message
+
+
+def test_알린_길로_쓴_아포스트로피는_그대로_간다() -> None:
+    """거절이 알린 세 길 — 역슬래시 · 큰따옴표 글 · `$이름` 매개변수 — 은 검사를 지난다."""
+    for query in (
+        "MATCH (s:gb_supplier) WHERE s.label = 'Lowe\\'s' RETURN s",
+        "MATCH (n) WHERE n.label IN ['Macy\\'s', \"Kohl's\"] RETURN n",
+        "MATCH (s:gb_supplier) WHERE s.label = $name RETURN s",
+    ):
+        assert cypher.check(query) == query
+
+
+class _Summary:
+    query_type = "r"
+    summary_notifications: tuple[Any, ...] = ()
+
+
+class _Result:
+    def consume(self) -> _Summary:
+        return _Summary()
+
+    def keys(self) -> list[str]:
+        return ["n"]
+
+    def __iter__(self) -> Iterator[Any]:
+        return iter(())
+
+
+class _Session:
+    """사본 대신 — 보낸 질의 글을 적고, `error` 가 있으면 그것을 던진다(EXPLAIN 에서)."""
+
+    def __init__(self, sent: list[str], error: Exception | None) -> None:
+        self.sent, self.error = sent, error
+
+    def __enter__(self) -> _Session:
+        return self
+
+    def __exit__(self, *exc: object) -> None:
+        return None
+
+    def run(self, query: Query | str, params: dict[str, Any] | None = None) -> _Result:
+        self.sent.append(query.text if isinstance(query, Query) else query)
+        if self.error is not None:
+            raise self.error
+        return _Result()
+
+    def begin_transaction(self, timeout: float | None = None) -> _Session:
+        return self
+
+    def rollback(self) -> None:
+        return None
+
+
+class _Driver:
+    def __init__(self, error: Exception | None) -> None:
+        self.sent: list[str] = []
+        self.error = error
+
+    def session(self, **_: Any) -> _Session:
+        return _Session(self.sent, self.error)
+
+
+def _fake_copy(monkeypatch: pytest.MonkeyPatch, error: Exception | None = None) -> _Driver:
+    fake = _Driver(error)
+    monkeypatch.setattr(cypher, "driver", lambda: fake)
+    monkeypatch.setattr(cypher, "copy_info", lambda **_: cypher.Copy())
+    return fake
+
+
+def test_사본에는_늘_Cypher_5_를_붙여_보낸다(monkeypatch: pytest.MonkeyPatch) -> None:
+    """검사는 Cypher 5 의 어휘로 글을 읽는다 — 판을 붙이지 않으면 질의 앞의 `CYPHER 25` 나
+    DB 의 기본 언어가 판을 골라, Cypher 25 에만 있는 어휘(보간 문자열 …)로 글의 끝을 달리
+    읽는다. EXPLAIN 과 실제 실행 모두에 붙인다."""
+    fake = _fake_copy(monkeypatch)
+    answer = cypher.run("PROFILE MATCH (n) RETURN n LIMIT 1;")
+    assert fake.sent == [
+        "CYPHER 5 EXPLAIN MATCH (n) RETURN n LIMIT 1",
+        "CYPHER 5 MATCH (n) RETURN n LIMIT 1",
+    ]
+    assert answer.columns == ["n"] and answer.rows == []
+
+
+def test_질의가_다른_판을_적으면_사본은_Cypher_5_로_읽는다고_말한다(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Neo4j 는 같은 옵션에 값이 둘이면 거절한다 — 붙인 `CYPHER 5` 와 질의의 `CYPHER 25`.
+    질의는 판을 하나만 적었으니 Neo4j 의 말(「여러 값을 줄 수 없다」) 대신 까닭을 말한다."""
+    conflict = neo4j_errors.Neo4jError._hydrate_neo4j(
+        code="Neo.ClientError.Statement.ArgumentError",
+        message="Can't specify multiple conflicting values for cypher version",
+    )
+    fake = _fake_copy(monkeypatch, conflict)
+    with pytest.raises(AppError) as caught:
+        cypher.run("CYPHER 25 MATCH (n) RETURN n")
+    assert fake.sent == ["CYPHER 5 EXPLAIN CYPHER 25 MATCH (n) RETURN n"]
+    assert caught.value.status == 422 and caught.value.code == code("GRAPH", 52)
+    assert "Cypher 5" in caught.value.message and "CYPHER 25" in caught.value.message
+
+
 _LIVE = os.environ.get("NEO4J_TEST_URL")
 
 
@@ -258,4 +566,12 @@ def test_실제_사본에_읽기만_묻는다(
         headers=admin.headers,
     )
     assert wrote.status_code == 422 and "읽기만" in wrote.json()["error"]["message"]
+    # 붙인 `CYPHER 5` 와 질의의 `CYPHER 25` — Neo4j 가 같은 옵션의 두 값으로 거절한다.
+    versioned = client.post(
+        "/api/graph/cypher",
+        json={"query": "CYPHER 25 MATCH (n:Obj) RETURN n LIMIT 1"},
+        headers=admin.headers,
+    )
+    assert versioned.status_code == 422, versioned.text
+    assert "Cypher 5" in versioned.json()["error"]["message"]
     cypher.close()

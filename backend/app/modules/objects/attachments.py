@@ -11,6 +11,9 @@ files 는 객체 표를 모른다(ADR 0001). 그래서 예전에는 올린 쪽�
 첨부의 부서는 **객체의 부서**를 따른다 — 올린 쪽이 부서를 고르면 객체와 첨부가 서로 다른
 부서에 서고, 객체를 보는 사람이 사진을 못 본다.
 
+**읽을 때도 객체가 답한다**(`readable`) — 첨부의 목록 · 내용 · 미리보기는 그 객체를 지금 볼 수
+있을 때만 열린다. 열람 제한(ADR 0112)은 객체 표에만 붙어 첨부의 부서로는 따라오지 않는다.
+
 붙이고 뗀 일은 객체의 이력에 남는다(`object.attachment.add` · `.remove`) — 지켜보기 ·
 웹훅도 같은 기록에서 나간다.
 """
@@ -40,17 +43,34 @@ ATTACHED = "object.attachment.add"
 DETACHED = "object.attachment.remove"
 
 
-def owner(
-    db: Session, user: User, owner_id: uuid.UUID, owner_field: str | None
-) -> AttachmentOwner:
-    """`extensions.register_attachment_owner("objects", owner)` 로 등록된다."""
-    row = db.scalar(
+def _seen(db: Session, user: User, owner_id: uuid.UUID) -> ObjectInstance | None:
+    """그 객체 — 있고 지우지 않았고 **이 사람에게 보이면**(열람 제한의 타입 · 값 규칙 포함,
+    ADR 0112). 붙이기 · 떼기(`owner`)와 읽기(`readable`)가 같은 판정을 쓴다."""
+    return db.scalar(
         select(ObjectInstance).where(
             ObjectInstance.id == owner_id,
             ObjectInstance.deleted_at.is_(None),
             visible_owner_clause(user, ObjectInstance.owner_workspace_id),
         )
     )
+
+
+def readable(db: Session, user: User, owner_id: uuid.UUID) -> bool:
+    """`extensions.register_attachment_reader("objects", readable)` 로 등록된다 — 그 객체의
+    첨부 목록 · 내용 · 미리보기를 읽을 수 있나. **객체 상세와 같은 판정**이다.
+
+    첨부의 부서는 객체의 부서를 따르지만(트리거) 열람 제한은 객체 표에만 붙는다 — 첨부의
+    부서만 보면, 값 규칙으로 가린 대외비 과제의 도면이 그 과제의 id 만으로 내려받아졌다(참조
+    칸 값 · 관계 이력 · 예전 주소에 id 가 그대로 있다, 2026-12-19 점검). 지운 객체의 첨부도
+    같다 — 객체를 열면 404 다."""
+    return _seen(db, user, owner_id) is not None
+
+
+def owner(
+    db: Session, user: User, owner_id: uuid.UUID, owner_field: str | None
+) -> AttachmentOwner:
+    """`extensions.register_attachment_owner("objects", owner)` 로 등록된다."""
+    row = _seen(db, user, owner_id)
     if row is None:
         raise NotFound(code("OBJECTS", 11), "객체를 찾을 수 없습니다.")
     object_type = db.get(ObjectType, row.type_id)
@@ -117,7 +137,8 @@ def file_cells(
 
     보이는 것은 첨부를 내려받는 규칙과 같다(`files.services` 의 `_visible` — 전역 + 내 부서).
     첨부의 부서는 객체의 부서를 따르므로(트리거, ADR 0012) 목록에 보이는 객체의 첨부가
-    보인다. **바이트는 여기 없다** — 화면은 `/api/attachments/{id}/thumbnail`(긴 변 320px)을
+    보인다 — `object_ids` 는 그 사람의 목록에 선 객체라 객체를 읽는 판정(`readable`)도 이미
+    지났다. **바이트는 여기 없다** — 화면은 `/api/attachments/{id}/thumbnail`(긴 변 320px)을
     받고, 그 주소도 같은 규칙으로 판정한다.
     """
     if not object_ids or not fields:

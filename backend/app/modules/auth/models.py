@@ -14,7 +14,7 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, String, func
+from sqlalchemy import DateTime, ForeignKey, Integer, String, func
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Mapped, mapped_column
@@ -128,3 +128,34 @@ class PortalLaunchJti(Base):
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()
     )
+
+
+class LoginThrottle(Base):
+    """**입력한 로그인 아이디마다** 잇단 실패와 다음 시도를 받을 때 — 로그인 시도 제한
+    (2026-12-19 점검 B2 · B8).
+
+    실패를 계정 행(`users.failed_logins`)에 세고 그 요청의 스레드를 재워(`time.sleep`, 2~30초)
+    늦추던 때는 둘이 샜다. 아는 아이디 하나에 틀린 비밀번호를 동시에 수백 번 보내면 잠든 요청이
+    프로세스의 스레드 자리(40)를 다 쥐어 화면 · MCP · 헬스체크가 모두 멈췄고(B2), 늦추기가 있는
+    계정에만 걸려 5번째 응답이 2초 늦으면 그 아이디가 있다는 것이 샜다(B8). 이제 **자지 않고**
+    `blocked_until` 전의 시도를 비밀번호를 견주지 않고 곧바로 429(`Retry-After`)로 돌려보내며,
+    계정이 **있든 없든 입력한 아이디로** 센다.
+
+    **메모리가 아니라 DB 에 둔다** — 워커(프로세스)가 넷이고 이중화면 서버가 둘이라, 메모리로
+    세면 문턱과 막는 시간이 그 수만큼 무르다. 아이디는 원문 대신 HMAC(`security.login_key`)을
+    둔다 — 아이디 칸에 비밀번호를 잘못 친 사람의 비밀번호가 표에 평문으로 남지 않게.
+    `expires_at` 이 지난 줄은 다음 실패가 지운다.
+    """
+
+    __tablename__ = "login_throttles"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    failures: Mapped[int] = mapped_column(Integer)
+    """창(`LOGIN_FAILURE_WINDOW_MINUTES`) 안에서 잇단 실패 수 — 창이 지나 실패하면 처음부터."""
+    blocked_until: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True), nullable=True
+    )
+    """이때 전의 시도는 비밀번호를 견주지 않고 429. 문턱(`LOGIN_DELAY_AFTER`) 전에는
+    비어 있다."""
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    """이때가 지나면 이 줄은 뜻이 없다 — 마지막 실패 + 창(막는 동안보다 이르지 않게)."""

@@ -30,6 +30,8 @@ from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
 from app.modules.checks import services as checks
+from app.modules.flows import services as flow_services
+from app.modules.flows.models import StateFlow
 from app.modules.objects import edges as edge_rule
 from app.modules.objects.models import ObjectInstance, ObjectRelation
 from app.modules.ontology import (
@@ -233,6 +235,10 @@ class Plan:
     in_request: bool = False
     """요청 안에서 센다 — 값이 많은 종류 변경은 값을 훑지 않고(`deferred`), 남은 값 · 경고의
     수는 상한까지만 센다(`bounded`). 작업(묶음 · 코어 구독)은 거짓 — 끝까지 센다."""
+    redact_values: bool = False
+    """오류 · 경고의 말에 저장값과 객체 이름을 싣지 않고 건수만 싣는다(`retype.HIDDEN_VALUES`)
+    — 변환할 수 없는 값 · 겹치는 유일 값과 이름 · 남은 값의 견본. 계획은 그 타입의 저장값을
+    가시성 없이 읽으므로, 모든 객체 · 칸을 보지 못하는 사람의 정의 제안(`proposals`)이 켠다."""
     deferred: list[retype.Target] = field(default_factory=list)
     """**값을 훑지 않은** 종류 변경 — 값이 많거나 타입이 커서 요청 안에서 변환하기에 크다
     (`retype.deferral`). 요청 안의 적용은 막고 작업으로 보낸다(`deferred_refusal`)."""
@@ -419,6 +425,7 @@ def plan(
     source: str = "",
     keep_reserved: bool = False,
     in_request: bool = False,
+    redact_values: bool = False,
 ) -> Plan:
     """적용하면 무엇이 바뀌는지 — **적용하지 않고** 돌려준다.
 
@@ -426,6 +433,8 @@ def plan(
     종류 변경의 저장값을 훑지 않고 경고로 말하며(`Plan.deferred`), 경고의 수는 상한까지만
     센다. 그 계획의 적용은 요청 안에서 막는다 — 2,000만 건 타입의 종류 변경이 요청 안에서 분
     단위로 돌았고, 검토함은 고를 때마다 같은 일을 다시 했다(2026-11-28 점검).
+
+    `redact_values` — 말에 저장값 · 객체 이름을 싣지 않는다(`Plan.redact_values`, 정의 제안).
 
     `source` 는 허브에서 받는 묶음만 적는다 — 그 허브가 관리하는 정의를 고칠 수 있고,
     새로 들이거나 고친 타입 · 관계 종류는 그 허브의 관리가 된다.
@@ -439,7 +448,7 @@ def plan(
     _require_shape(payload)
     payload = _lifted(payload)
     _reject_unknown(payload, TOP_KEYS, what="스키마")
-    out = Plan(keep_reserved=keep_reserved, in_request=in_request)
+    out = Plan(keep_reserved=keep_reserved, in_request=in_request, redact_values=redact_values)
 
     groups = {row.slug: row for row in db.scalars(select(NavGroup))}
     types = {row.slug: row for row in db.scalars(select(ObjectType))}
@@ -697,6 +706,11 @@ def plan(
     )
     out.retypes.extend(following)
     out.warnings.extend(notes)
+    # 인터페이스를 따라 여러 값이 되는 구현 타입의 속성에 상태 흐름이 있으면 막는다(ADR 0121
+    # §8) — 종류가 바뀌는 것은 종류 변경의 계획이 같은 말로 막는다.
+    out.errors.extend(
+        interfaces.flow_refusals(db, out.bindings, skip={one.name for one in out.retypes})
+    )
     _plan_retypes(db, payload, out)
     _check_type_views(payload, types, after, out)
 
@@ -841,10 +855,14 @@ def _plan_retypes(db: Session, payload: dict[str, Any], out: Plan) -> None:
         out.warnings.extend(
             _deferred_warning(target, why[target.name]) for target in out.retypes
         )
+        # 열람 제한이 뜻을 잃는 종류 변경은 값을 안 훑어도 안다 — 작업에서야 막히지 않게 지금.
+        out.errors.extend(retype.restriction_refusals(db, out.retypes))
+        # 상태 흐름이 있는 칸의 종류 변경도 — 작업의 계획(`retype.plan`)이 같은 말로 막는다.
+        out.errors.extend(retype.flow_refusals(db, out.retypes))
         out.warnings.extend(retype.downstream(db, out.retypes))
         _check_numeric_rollups(payload, out)
         return
-    planned = retype.plan(db, out.retypes)
+    planned = retype.plan(db, out.retypes, redact=out.redact_values)
     for count in planned.counts:
         target = next(
             one for one in out.retypes if one.name == f"{count.type_slug}.{count.key}"
@@ -1221,6 +1239,10 @@ def _plan_properties(
                 )
                 out.retypes.append(target)
                 out.warnings.extend(notes)
+        elif owner_kind == "type":
+            refused = _flow_shape_refusal(db, found, one)
+            if refused:
+                out.errors.append(f"속성 {name}: {refused}")
 
         fields = _diff(found, one, PROPERTY_FIELDS)
         out.changes.append(
@@ -1238,6 +1260,40 @@ def _plan_properties(
             # 바뀌면 종류 변경의 계획이 말한다 — 「고를 값에서 뺍니다」 는 거기서는 틀린
             # 말이다.
             _warn_property_risks(db, owner, found, one, out)
+
+
+def _flow_shape_refusal(db: Session, found: PropertyDef, one: dict[str, Any]) -> str:
+    """상태 흐름(ADR 0121)이 있는 타입 속성을 여러 값으로 바꾸는 정의면 그 말 — 화면의 속성
+    수정(ONTOLOGY-124)과 같은 말이다. 종류가 바뀌는 것은 종류 변경의 계획(`retype.plan`)이 같은
+    말로 막는다.
+
+    예전에는 경고(「여러 값 설정을 바꿉니다」)만 내고 적용해, 흐름이 판정에서 말없이 빠졌다 —
+    그 뒤 흐름 밖 수정이 모두 저장되고 기록도 남지 않았다(옛 스냅샷 복원 · 원천의 정의,
+    2026-12-19 점검). **바뀔 때만** 본다 — 이미 여러 값인 칸에 남은 흐름이 그 타입을 담은
+    가져오기 · 복원을 통째로 막지 않게."""
+    multi = one.get("multi")
+    if not isinstance(multi, bool) or multi == found.multi:
+        return ""
+    refused = flow_services.shape_refusal(found.label, data_type=found.data_type, multi=multi)
+    if not refused or flow_services.of_property(db, found.id) is None:
+        return ""
+    return refused
+
+
+def _follow_flows(db: Session, owners: list[ObjectType]) -> None:
+    """선택할 값에서 뺀 값의 걸음 · 처음 값은 상태 흐름에서도 뺀다(ADR 0121 §8) — 화면의 속성
+    수정과 같은 `follow_options`. 안 빼면 흐름의 처음 값에 남은 옛 값 때문에 막기에서 새 값으로
+    만들기와 빈 값에서의 수정이 모두 거절됐다(원천이 선택할 값 「접수」 를 「신규」 로 바꾼
+    정의, 2026-12-19 점검). 흐름이 있는 속성만 읽는다(흐름은 타입마다 몇 개뿐이다)."""
+    ids = [one.id for one in owners]
+    if not ids:
+        return
+    for definition in db.scalars(
+        select(PropertyDef)
+        .join(StateFlow, StateFlow.property_id == PropertyDef.id)
+        .where(StateFlow.type_id.in_(ids))
+    ):
+        flow_services.follow_options(db, definition)
 
 
 def _plan_revived(
@@ -1258,7 +1314,7 @@ def _plan_revived(
         return
     name = f"{owner.slug}.{key}"
     if found.misfits:
-        out.errors.append(revived.refusal(name, definition, found))
+        out.errors.append(revived.refusal(name, definition, found, redact=out.redact_values))
     else:
         out.warnings.append(revived.warning(name, found))
 
@@ -1293,6 +1349,11 @@ def _warn_property_risks(
             out.warnings.append(
                 f"속성 {name}: 고를 값에서 {', '.join(removed)} 을(를) 뺍니다. "
                 "그 값을 가진 객체는 **고칠 때 거절**됩니다."
+                + (
+                    " 상태 흐름의 걸음 · 처음 값에서도 그 값을 뺍니다."
+                    if flow_services.of_property(db, found.id) is not None
+                    else ""
+                )
             )
 
     if one.get("required") and not found.required:
@@ -1778,8 +1839,10 @@ def apply(
         written_types.append(object_type)
 
     # **인터페이스를 따라 바뀌는 속성** — 계획이 낸 그대로. 파일에 없던 구현 타입도 여기서
-    # 바뀐다.
+    # 바뀐다(뺀 고를 값은 그 상태 흐름에서도 뺀다 — `apply_bindings`).
     interfaces.apply_bindings(db, prepared.bindings)
+    # 파일이 고친 타입 속성의 고를 값 — 뺀 값은 상태 흐름에서도 뺀다(ADR 0121 §8).
+    _follow_flows(db, written_types)
 
     # **종류가 바뀐 속성의 저장값** — 정의를 다 고친 뒤, 화면 모양을 검증하기 전에(숫자가
     # 아니게 된 칸의 롤업을 여기서 걷는다).

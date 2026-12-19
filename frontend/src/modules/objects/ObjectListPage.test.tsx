@@ -7,6 +7,7 @@
  * - 홈 위젯이 싣는 `year=all` 을 읽는다 — 위젯은 연도 없이 센다.
  * - 「뷰로 저장」 이 통계의 기간 단위까지 담는다.
  * - 파일 열은 쪽마다 실려 온 칸을 그린다 — 사진은 미리보기(원본이 아니다), 그 밖은 이름.
+ * - 열람 제한으로 가려진 타입(ADR 0112)이면 빈 안내 · 「생성」 · 「일괄 입력」 대신 그 까닭을 말한다.
  *
  * 무거운 이웃(조건 줄 · 트리 · 통계 · 뷰 고르개)은 가짜로 두고 **넘기는 것**만 본다.
  */
@@ -52,6 +53,12 @@ vi.mock('@/modules/objects/ViewPicker', () => ({
 vi.mock('@/modules/objects/SummaryPanel', () => ({
   SummaryPanel: (props: {
     onGrain?: (grain: string | null) => void
+    onPick?: (
+      field: string,
+      key: string | null,
+      range?: { gte: string; lt?: string | null } | null,
+      drill?: null,
+    ) => void
     homeWorkspace?: string | null
     query: unknown
     settings: unknown
@@ -59,13 +66,24 @@ vi.mock('@/modules/objects/SummaryPanel', () => ({
     const { onGrain } = props
     useEffect(() => onGrain?.('month'), [onGrain])
     return (
-      <pre data-testid="summary-panel">
-        {JSON.stringify({
-          home: props.homeWorkspace,
-          query: props.query,
-          settings: props.settings,
-        })}
-      </pre>
+      <>
+        <pre data-testid="summary-panel">
+          {JSON.stringify({
+            home: props.homeWorkspace,
+            query: props.query,
+            settings: props.settings,
+          })}
+        </pre>
+        {/* 9999년의 마지막 기간(「종료 없음」 9999-12-31)의 막대 — 범위의 끝이 열렸다. */}
+        <button
+          type="button"
+          onClick={() =>
+            props.onPick?.('properties.made', '9999-12-01', { gte: '9999-12-01', lt: null }, null)
+          }
+        >
+          끝이 열린 막대
+        </button>
+      </>
     )
   },
 }))
@@ -241,6 +259,18 @@ describe('타입 목록', () => {
     )
   })
 
+  it('끝이 열린 막대(9999년의 마지막 기간)를 누르면 시작 조건 하나로 거른다', async () => {
+    // 다음 기간이 없어 `lt` 가 null 이다 — 끝 조건을 빈 값으로 세우지 않는다(2026-12-19 점검 F1).
+    await open('/o/part?group=1&group_by=properties.made')
+    await userEvent.click(await screen.findByRole('button', { name: '끝이 열린 막대' }))
+    await waitFor(() =>
+      expect(objectApi.list.mock.calls.at(-1)?.[1]).toMatchObject({
+        conditions: [{ field: 'made', op: 'gte', value: '9999-12-01' }],
+      }),
+    )
+    expect(objectApi.list.mock.calls.at(-1)?.[1]?.conditions).toHaveLength(1)
+  })
+
   it('group=1 이면 주소의 통계 설정으로 펼쳐 연다 — 모르는 값은 기본으로', async () => {
     await open(
       '/o/part?group=1&group_by=properties.grade&split_by=status&metric=sum&metric_field=price&order=key&grain=month',
@@ -411,6 +441,94 @@ describe('타입 목록', () => {
     )
     expect(await screen.findByText('볼트')).toBeInTheDocument()
     expect(screen.getAllByText('(볼 수 없음)')).toHaveLength(1)
+  })
+
+  describe('열람 제한으로 가려진 타입(ADR 0112)', () => {
+    const MANAGER = {
+      ...MEMBER,
+      memberships: [
+        ...MEMBER.memberships,
+        { slug: 'lab', name: '시험팀', path: '시험팀', role: 'manager' },
+      ],
+    }
+    const BOLT = {
+      id: 'o1',
+      type_slug: 'part',
+      key: null,
+      label: '볼트',
+      description: '',
+      properties: {},
+      ref_labels: {},
+      status: 'active',
+      owner_workspace_slug: 'cae',
+      owner_workspace_name: '해석팀',
+      valid_from_year: null,
+      valid_to_year: null,
+      created_at: '2026-10-08T00:00:00Z',
+      updated_at: '2026-10-08T00:00:00Z',
+    }
+
+    async function openPart() {
+      const { default: ObjectListPage } = await import('@/modules/objects/ObjectListPage')
+      render(
+        <MemoryRouter initialEntries={['/o/part']}>
+          <Routes>
+            <Route path="/o/:typeSlug" element={<ObjectListPage />} />
+          </Routes>
+        </MemoryRouter>,
+      )
+    }
+
+    it('빈 안내 · 「생성」 · 「일괄 입력」 대신 볼 수 없는 까닭을 말한다', async () => {
+      // 목록 답에 까닭이 없던 때는 「아직 아무것도 없습니다」 와 「생성」 이 섰고, 가려진 사람은 빈
+      // 타입으로 읽고 만들려다 403(OBJECTS-0171)을 받았다(2026-12-19 점검).
+      auth.user = MANAGER
+      objectApi.list.mockResolvedValue({
+        items: [],
+        total: 0,
+        limit: 50,
+        offset: 0,
+        restricted_types: ['part'],
+      })
+      await openPart()
+      expect(await screen.findByText('열람 제한으로 볼 수 없는 타입입니다')).toBeInTheDocument()
+      expect(screen.getByText(/객체가 없는 것이 아니라 볼 수 없는 것입니다/)).toBeInTheDocument()
+      expect(screen.queryByText('아직 아무것도 없습니다')).not.toBeInTheDocument()
+      expect(screen.queryByText(/그 부서 사람에게 물어보세요/)).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /생성/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /일괄 입력/ })).not.toBeInTheDocument()
+    })
+
+    it('내 부서 것이 보이면 목록이 전부가 아니라고 말하고, 추가 단추는 없다', async () => {
+      auth.user = MANAGER
+      objectApi.list.mockResolvedValue({
+        items: [BOLT],
+        total: 1,
+        limit: 50,
+        offset: 0,
+        restricted_types: ['part'],
+      })
+      await openPart()
+      expect(await screen.findByText(/내 부서가 가진 객체만/)).toBeInTheDocument()
+      expect(screen.getByText('볼트')).toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /생성/ })).not.toBeInTheDocument()
+      expect(screen.queryByRole('button', { name: /일괄 입력/ })).not.toBeInTheDocument()
+    })
+
+    it('가려지지 않은 타입이면 그대로다', async () => {
+      auth.user = MANAGER
+      objectApi.list.mockResolvedValue({
+        items: [BOLT],
+        total: 1,
+        limit: 50,
+        offset: 0,
+        restricted_types: [],
+      })
+      await openPart()
+      expect(await screen.findByText('볼트')).toBeInTheDocument()
+      expect(screen.queryByText(/내 부서가 가진 객체만/)).not.toBeInTheDocument()
+      expect(screen.getByRole('button', { name: /생성/ })).toBeInTheDocument()
+    })
   })
 })
 

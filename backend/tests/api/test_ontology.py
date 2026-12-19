@@ -1413,6 +1413,78 @@ def test_lifecycle_은_유효_구간으로_거른다(client: TestClient, admin: 
     assert [one["label"] for one in now["items"]] == ["지금것"]
 
 
+def test_수정으로_유효_연도를_비우면_그쪽_끝이_열린다(
+    client: TestClient, admin: Signed
+) -> None:
+    """**`null` 은 「비움」, 안 보내면 그대로**(부분 수정의 규칙). 연도를 값이 있을 때만 쓰던
+    때는 단종 처리로 정한 끝 연도를 취소하려고 `null` 을 보내도 200 인데 그대로라, 그 객체는
+    연도 기준 목록에서 계속 빠졌다(2026-12-19 점검)."""
+    part = _make_type(client, admin, label="부품", temporal_kind="lifecycle")
+    bolt = _make_object(
+        client, admin, part, label="볼트", valid_from_year=2020, valid_to_year=2025
+    )
+    path = f"/api/objects/{part}/{bolt['id']}"
+    assert (
+        client.get(f"/api/objects/{part}?year=2026", headers=admin.headers).json()["total"]
+        == 0
+    )
+
+    renamed = client.patch(path, json={"label": "볼트(수정)"}, headers=admin.headers)
+    assert renamed.status_code == 200, renamed.text
+    assert (renamed.json()["valid_from_year"], renamed.json()["valid_to_year"]) == (2020, 2025)
+
+    reopened = client.patch(path, json={"valid_to_year": None}, headers=admin.headers)
+    assert reopened.status_code == 200, reopened.text
+    assert (reopened.json()["valid_from_year"], reopened.json()["valid_to_year"]) == (
+        2020,
+        None,
+    )
+    listed = client.get(f"/api/objects/{part}?year=2026", headers=admin.headers).json()
+    assert [one["label"] for one in listed["items"]] == ["볼트(수정)"]
+
+    cleared = client.patch(path, json={"valid_from_year": None}, headers=admin.headers)
+    assert cleared.status_code == 200, cleared.text
+    assert (cleared.json()["valid_from_year"], cleared.json()["valid_to_year"]) == (None, None)
+
+
+def test_유효_시작_연도가_끝보다_늦으면_거절한다(client: TestClient, admin: Signed) -> None:
+    """그런 객체는 어느 해의 목록에도 안 든다(「시작 ≤ 그 해 ≤ 끝」). 같은 해는 된다."""
+    part = _make_type(client, admin, label="부품", temporal_kind="lifecycle")
+    made = client.post(
+        f"/api/objects/{part}",
+        json={
+            "label": "볼트",
+            "workspace_slug": admin.workspace,
+            "valid_from_year": 2030,
+            "valid_to_year": 2020,
+        },
+        headers=admin.headers,
+    )
+    assert made.status_code == 422, made.text
+    assert made.json()["error"]["code"].endswith("OBJECTS-0175")
+
+    bolt = _make_object(
+        client, admin, part, label="볼트", valid_from_year=2020, valid_to_year=2025
+    )
+    path = f"/api/objects/{part}/{bolt['id']}"
+    late = client.patch(path, json={"valid_from_year": 2026}, headers=admin.headers)
+    assert late.status_code == 422, late.text
+    assert late.json()["error"]["code"].endswith("OBJECTS-0175")
+    assert (
+        "2026" in late.json()["error"]["message"] and "2025" in late.json()["error"]["message"]
+    )
+    got = client.get(path, headers=admin.headers).json()["object"]
+    assert (got["valid_from_year"], got["valid_to_year"]) == (2020, 2025)
+
+    same = client.patch(path, json={"valid_from_year": 2025}, headers=admin.headers)
+    assert same.status_code == 200, same.text
+    both = client.patch(
+        path, json={"valid_from_year": 2027, "valid_to_year": 2030}, headers=admin.headers
+    )
+    assert both.status_code == 200, both.text
+    assert (both.json()["valid_from_year"], both.json()["valid_to_year"]) == (2027, 2030)
+
+
 def test_yearly_는_배정한_해에만_나온다(client: TestClient, admin: Signed) -> None:
     """**불연속이 가능하다** — 2024·2026 에는 쓰고 2025 에는 안 쓰는 일이 있다.
     구간으로는 그것을 표현할 수 없다."""

@@ -19,7 +19,6 @@ from app.modules.checks.schemas import (
     DefinitionCheckViewOut,
 )
 from app.shared.auth import current_user
-from app.shared.errors import NotFound
 
 router = APIRouter(prefix="/definition-checks", tags=["definition-checks"])
 
@@ -38,6 +37,7 @@ def _view(db: Session, user: User, kind: services.Kind, slug: str) -> Definition
         checked_by=state.checked_by,
         checked_at=state.checked_at,
         note=state.note,
+        fingerprint=services.fingerprint_of(db, kind, row),
     )
 
 
@@ -46,19 +46,11 @@ def list_changed(
     user: User = Depends(current_user), db: Session = Depends(get_db)
 ) -> list[DefinitionCheckChangedOut]:
     """**검증 뒤 바뀐 것** — 확인한 뒤 이름 · 설명 · 칸 · 정의가 바뀐 타입 · 지표. 그 사람에게
-    보이는 것만."""
-    out: list[DefinitionCheckChangedOut] = []
-    for one in services.changed(db):
-        try:
-            services.target(db, user, one.kind, one.slug)
-        except NotFound:  # 가려진 것은 없는 것과 같다
-            continue
-        out.append(
-            DefinitionCheckChangedOut(
-                kind=one.kind, slug=one.slug, label=one.label, link=one.link
-            )
-        )
-    return out
+    보이는 것만(가려진 것은 없는 것과 같다 — 홈 「남은 일」 과 같은 거르기)."""
+    return [
+        DefinitionCheckChangedOut(kind=one.kind, slug=one.slug, label=one.label, link=one.link)
+        for one in services.changed_for(db, user)
+    ]
 
 
 @router.get("/{kind}/{slug}", response_model=DefinitionCheckViewOut)
@@ -78,10 +70,15 @@ def put_check(
     db: Session = Depends(get_db),
 ) -> DefinitionCheckViewOut:
     """**뜻을 확인했다** — 지금의 지문 · 근거 · 확인한 사람을 남긴다. 다시 부르면 덮는다(「검증
-    뒤 바뀜」 을 다시 확인할 때). 시스템 관리자 · 부서 관리자만, 화면에서만(토큰은 막힌다)."""
+    뒤 바뀜」 을 다시 확인할 때). 시스템 관리자 · 부서 관리자만, 화면에서만(토큰은 막힌다).
+
+    상태 조회의 `fingerprint` 를 `expected_fingerprint` 로 보내면, 그것을 읽은 뒤 뜻이
+    바뀌었을 때 409(CHECKS-0004)로 거절한다 — 다시 읽어 바뀐 뜻을 본 뒤 검증한다."""
     which = services.kind_of(kind)
     row = services.target(db, user, which, slug)
-    services.check(db, user, which, row, note=payload.note)
+    services.check(
+        db, user, which, row, note=payload.note, expected=payload.expected_fingerprint
+    )
     return _view(db, user, which, slug)
 
 

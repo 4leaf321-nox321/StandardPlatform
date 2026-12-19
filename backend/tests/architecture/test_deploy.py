@@ -127,6 +127,26 @@ def test_번들이_약속한_파일이_실제로_담긴다() -> None:
             )
 
 
+def test_임시_비밀번호_안내의_칸_이름은_강제_변경_화면과_같다() -> None:
+    """9절 「포털로 들어온 사람이 비밀번호 변경 화면에서 넘어가지 못한다」 줄은 임시 비밀번호를
+    「현재 비밀번호」 에 입력하라고 했는데, 강제 변경 화면의 칸 이름은 「임시 비밀번호」 다 —
+    운영자가 사용자에게 없는 칸 이름으로 안내했다(2026-12-19 재점검)."""
+    page = REPO / "frontend" / "src" / "modules" / "auth" / "ForcePasswordChangePage.tsx"
+    readme = DEPLOY / "README_OPERATOR.md"
+    if not page.exists() or not readme.exists():  # pragma: no cover
+        return
+    shown = re.search(r'<Label htmlFor="current">([^<]+)</Label>', page.read_text("utf-8"))
+    assert shown is not None, "강제 변경 화면에서 임시 비밀번호 칸을 찾지 못했습니다"
+    row = next(
+        line
+        for line in readme.read_text(encoding="utf-8").splitlines()
+        if "비밀번호 변경 화면에서 넘어가지 못한다" in line
+    )
+    told = re.search(r"임시 비밀번호를 「([^」]+)」", row)
+    assert told is not None, row
+    assert told.group(1) == shown.group(1).strip(), (told.group(1), shown.group(1))
+
+
 def test_셸_스크립트에_CRLF_가_없다() -> None:
     """**줄바꿈 하나가 배포를 시작도 못 하게 만든다.**
 
@@ -2157,6 +2177,11 @@ def test_그래프_사본_설정은_이미지의_기본_위에_덮고_같은_키
         "server.memory.pagecache.size=5g",
         "dbms.security.auth_enabled=true",
         "dbms.security.allow_csv_import_from_file_urls=false",
+        # 바깥 주소(사내망 · 루프백 · 메타데이터)도 사본 쪽에서 끊는다 — 앱의 금지어
+        # 검사가 주석 하나로 우회됐다(2026-12-19 점검). 공개 설정 이름
+        # (`dbms.cypher.ip_blocklist`)은 없다 — 모르는 키면 Neo4j 가 아예 안 뜬다
+        # (`server.config.strict_validation.enabled`).
+        "internal.dbms.cypher_ip_blocklist=0.0.0.0/0,::/0",
         "dbms.usage_report.enabled=false",
     ):
         assert line in conf.splitlines(), line
@@ -2168,6 +2193,25 @@ def test_그래프_사본_설정은_이미지의_기본_위에_덮고_같은_키
     # 파일 · 바깥 주소를 읽는 것 · 다른 질의를 부르는 것은 아예 안 뜬다.
     for banned in ("apoc.load", "apoc.cypher", "apoc.export", "apoc.periodic", "apoc.*"):
         assert banned not in allowed
+
+
+def test_그래프_사본의_internal_설정은_판을_올릴_때_다시_본다() -> None:
+    """바깥 주소 차단(`internal.dbms.cypher_ip_blocklist`)은 공개 이름이 없는 internal
+    설정이다 — 판이 바뀌어 키가 사라지면 Neo4j 가 아예 안 뜬다
+    (`server.config.strict_validation.enabled`). 판을 올리면 새 판의
+    `GraphDatabaseInternalSettings` 에 이 키가 아직 있는지 확인하고 아래 판을 고친다
+    (2026-12-19 점검). 그래프 질의도 판에 기댄다 — 사본에 보내는 질의마다 `CYPHER 5` 를
+    붙이고(`app.modules.graph.cypher._LANGUAGE`, Neo4j 5.26 부터 받는다) 앱 검사는 Cypher 5
+    의 어휘(글 · 주석 · 이름의 경계)로 읽는다. 새 판에 Cypher 5 가 없으면 그래프 질의가 모두
+    실패한다."""
+    deploy = (DEPLOY / "deploy.sh").read_text(encoding="utf-8")
+    assert "internal.dbms.cypher_ip_blocklist=0.0.0.0/0,::/0" in deploy
+    definition = (DEPLOY / "apptainer.def").read_text(encoding="utf-8")
+    assert re.search(r"^\s+NEO4J_VERSION=2026\.10\.1$", definition, re.M), (
+        "Neo4j 판이 바뀌었다 — internal.dbms.cypher_ip_blocklist 가 새 판에 있는지, 그래프 "
+        "질의가 붙이는 `CYPHER 5`(app.modules.graph.cypher._LANGUAGE)를 새 판이 받는지 "
+        "확인하고 이 시험의 판을 고친다"
+    )
 
 
 @_no_bash

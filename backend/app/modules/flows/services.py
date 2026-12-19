@@ -4,8 +4,8 @@
 ## 길 둘, 판정 하나
 
 - **사람 · AI 의 수정**(화면 · API · MCP 의 만들기 · 수정, 일괄 수정) — `check` 가 판정하고
-  막기에서 거절한다. 막기에서도 그 객체의 관리자가 **화면에서** 사유를 적으면 넘는다(토큰은
-  못 넘는다).
+  막기에서 거절한다. 막기에서도 그 객체의 관리자가 **화면의 수정에서** 사유를 적으면
+  넘는다(토큰은 못 넘는다 — 만들기 · 일괄 수정도 넘지 않는다).
 - **그 밖의 길**(되돌리기 · 병합 · 파일 가져오기 · 묶음 · 데이터 소스 · 이관) — `Recorder`
   가 적기만 한다. 원천이 정본이라 막으면 동기화가 멈추고, 되돌리기를 막으면 잘못 넣은 것을
   되돌릴 길이 없다.
@@ -20,6 +20,7 @@
 
 from __future__ import annotations
 
+import time
 import uuid
 from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
@@ -27,9 +28,20 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Select, delete, func, insert, select, text, update
+from sqlalchemy import (
+    ColumnElement,
+    Select,
+    delete,
+    extract,
+    func,
+    insert,
+    select,
+    text,
+    union_all,
+    update,
+)
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, aliased
 
 from app.modules.accounts.models import User
 from app.modules.actions.models import ObjectAction
@@ -62,6 +74,8 @@ RECENT_DAYS = 30
 LIST_MAX = 200
 #: 머문 날을 세는 지난 날수.
 STAY_DAYS = 365
+#: 센 머문 날을 기억하는 초 — 「지금 머무는 수」 는 그 타입의 살아 있는 객체 전부를 훑는다.
+STAY_CACHE_SECONDS = 60.0
 #: 객체 화면에 싣는 최근 변경.
 OBJECT_RECENT = 10
 
@@ -103,6 +117,15 @@ def now() -> datetime:
 
 
 def flow_from(row: StateFlow, definition: PropertyDef) -> Flow:
+    """흐름 한 줄을 판정의 모양으로 — 걸음 · 처음 값은 **지금 선택할 값으로 거른다**.
+
+    선택할 값을 뺀 길이 흐름을 따라 고치지 않았으면(정의 가져오기 · 공통 속성 수정이 그랬다,
+    2026-12-19 점검) 처음 값에 남은 옛 값 하나 때문에 막기에서 새 값으로 만들기 · 빈 값에서
+    수정이 모두 거절됐고, 안내 말 · 「갈 수 있는 값」 은 선택할 수 없는 값을 가리켰다. 화면의
+    속성 수정(`follow_options`)이 남겼을 흐름과 같게 읽는다 — 행은 흐름을 다시 저장할 때
+    정리된다."""
+    options = tuple(str(one) for one in definition.enum_options or [])
+    known = set(options)
     return Flow(
         id=row.id,
         type_id=row.type_id,
@@ -110,7 +133,7 @@ def flow_from(row: StateFlow, definition: PropertyDef) -> Flow:
         key=definition.key,
         label=definition.label,
         mode=row.mode,
-        options=tuple(str(one) for one in definition.enum_options or []),
+        options=options,
         steps=tuple(
             judge.Step(
                 source=str(one.get("from") or ""),
@@ -118,8 +141,9 @@ def flow_from(row: StateFlow, definition: PropertyDef) -> Flow:
                 action=str(one["action"]) if one.get("action") else None,
             )
             for one in row.steps or []
+            if str(one.get("from") or "") in known and str(one.get("to") or "") in known
         ),
-        initial=tuple(str(one) for one in row.initial or []),
+        initial=tuple(str(one) for one in row.initial or [] if str(one) in known),
     )
 
 
@@ -210,8 +234,10 @@ def check(
 ) -> Checked:
     """사람 · AI 의 수정 하나를 흐름에 대어 본다 — 막기에 걸린 것이 있으면 거절(FLOWS-0001).
 
-    관리자가 화면에서 사유를 주면 넘고(`override`), 기록에 그 사유가 남는다. `action` 은 행동의
-    효과로 바꿀 때 그 행동의 키(2단계) — 그 행동에 묶인 걸음이 간다."""
+    관리자가 화면의 **수정**에서 사유를 주면 넘고(`override`), 기록에 그 사유가 남는다.
+    만들기(`creating`) · 행동의 효과는 사유를 받지 않는다 — 만들기는 처음 값으로 만든 뒤
+    수정하고(ADR 0121 §2), 행동은 그 행동에 묶인 걸음으로만 간다. `action` 은 행동의 효과로
+    바꿀 때 그 행동의 키(2단계) — 그 행동에 묶인 걸음이 간다."""
     found = flows_of(db, object_type.id) if flows is None else flows
     if not found:
         return Checked()
@@ -227,16 +253,15 @@ def check(
     if not blocking:
         return out
     reason = (override_reason or "").strip()[:REASON_MAX]
-    allowed = can_override(db, user, owner_workspace_id) and action is None
+    # 넘는 자리는 수정 하나뿐이다 — 만들기에서 넘게 두면 사유 칸이 없는 만들기 창에
+    # 「화면에서 사유를 적고」 라고 안내하고, 로그인 세션으로 API 를 직접 부르면 사유 한 줄로
+    # 처음 값 규칙을 건너뛰었다(2026-12-19 점검 H6).
+    allowed = not creating and action is None and can_override(db, user, owner_workspace_id)
     if reason and allowed:
         out.override = reason
         return out
     lines = [judge.message(one, actions=names) for one in blocking]
-    tail = ""
-    if action is None:
-        tail = (
-            " 관리자는 화면에서 사유를 적고 흐름 밖으로 수정할 수 있습니다." if allowed else ""
-        )
+    tail = " 관리자는 화면에서 사유를 적고 흐름 밖으로 수정할 수 있습니다." if allowed else ""
     raise refuse(
         1,
         " ".join(lines) + tail,
@@ -551,6 +576,17 @@ def change_count(db: Session, flow_id: uuid.UUID) -> int:
     )
 
 
+def record_counts(db: Session, flow_id: uuid.UUID) -> tuple[int, int]:
+    """흐름을 삭제하면 함께 삭제되는 기록 — (전부, 그중 흐름 밖). 삭제 확인이 말한다(ADR 0121
+    §3 「삭제 확인에 그 수」). 객체를 가리지 않는다 — 삭제가 지우는 것도 전부다."""
+    found = db.execute(
+        select(func.count(), func.count().filter(StateFlowChange.on_flow.is_(False))).where(
+            StateFlowChange.flow_id == flow_id
+        )
+    ).one()
+    return int(found[0] or 0), int(found[1] or 0)
+
+
 # ── 지난 일에 대어 보기 ─────────────────────────────────────────────────────────────────
 
 #: 감사 기록의 길 — 사람 · AI 의 수정(막기에 걸렸을 것)과 그 밖. 기록의 표식으로 어림한다.
@@ -570,6 +606,71 @@ CASE
   ELSE 'edit'
 END
 """
+
+#: 정의가 객체의 값을 함께 바꾼 감사 기록 — 값 이름 변경(`codebook.rename_values`) · 종류
+#: 변경(`retype.apply`) · 코드표 승격(`codebook.promote`)이 객체마다 남기는 수정 기록이다.
+#: 상태가 바뀐 것이 아니고, 흐름이 있었어도 흐름의 기록에 안 남는다(그 길들은 흐름에 대지
+#: 않는다 — 이름 변경은 흐름의 걸음 · 기록을 새 이름으로 바꿀 뿐이다). 그래서 미리 보기도
+#: 세지 않는다 — 세면 객체 30만 개의 이름 변경이 사람의 수정이 되어 「막기였다면 거절됐을
+#: 것」 을 부풀리고, 최근 기록의 상한을 다 채웠다(2026-12-19 점검 H7). 다른 길처럼 사유의
+#: 표식으로 가린다.
+_DEFINITION_REWRITE = """
+(a.action = 'object.update' AND (
+  coalesce(a.reason, '') LIKE '고를 값 이름 바꿈:%'
+  OR coalesce(a.reason, '') LIKE '속성 종류 변경:%'
+  OR coalesce(a.reason, '') LIKE '「%」 을 코드표 %승격'
+))
+"""
+
+#: 그 속성의 정의 변경 — 값 이름 변경(옛 이름 → 새 이름)과 종류 변경 · 코드표 승격. 미리 보기가
+#: 옛 이름을 지금 이름으로 바꾸고, 세지 않은 것을 말한다.
+_DEFINITION_CHANGES = """
+SELECT seq, action,
+       changes -> 'enum_option' ->> 'before' AS old_value,
+       changes -> 'enum_option' ->> 'after' AS new_value
+  FROM audit_entries
+ WHERE target_table = 'property_defs'
+   AND target_id = :property_id
+   AND created_at >= :since
+   AND (action IN ('ontology.property.retype', 'ontology.property.promote')
+        OR (action = 'ontology.property.update' AND changes ? 'enum_option'))
+ ORDER BY seq
+"""
+
+#: 속성의 종류를 바꾼 정의 변경과 그 말. 마지막 것 **앞**의 기록은 종류가 바뀌기 전의 값이다
+#: — 그때 이 속성은 지금의 선택 속성이 아니었거나(글 칸의 'dev' 처럼 다른 종류의 값),
+#: 선택이었어도 승격했다 되돌리며 값 이름이 바뀌었을 수 있다(대체 값 · 코드표 객체의 이름).
+_KIND_CHANGES = {
+    "ontology.property.retype": "종류 변경",
+    "ontology.property.promote": "코드표 승격",
+}
+
+
+class _Renames:
+    """값 이름 변경을 따라 기록의 옛 이름을 **지금 이름**으로 — 기록마다 그 **뒤의** 변경만
+    탄다.
+
+    흐름이 있었다면 이름 변경이 흐름의 기록도 새 이름으로 바꿨을 것이다(`rename_value`). 옛
+    이름은 이제 선택할 값이 아니라 그대로 대면 빈 값처럼 판정되어, 흐름 안이던 수정도 흐름
+    밖이 된다.
+
+    기록은 최근 것부터(`seq` 내림차순) 온다 — 기록보다 뒤의 이름 변경을 하나씩 앞에 덧대어
+    「그때 이름 → 지금 이름」 표를 만든다. 이름이 돌고 돌아도(A → B 뒤에 C → A) 그때의
+    이름으로 맞게 간다."""
+
+    def __init__(self, renames: Sequence[tuple[int, str, str]]) -> None:
+        self.pending = sorted(renames, reverse=True)
+        """아직 덧대지 않은 이름 변경 — 늦은 것부터."""
+        self.names: dict[str, str] = {}
+
+    def now(self, seq: int, value: str | None) -> str | None:
+        while self.pending and self.pending[0][0] > seq:
+            _, old, new = self.pending.pop(0)
+            # 그때 old 였던 값은 new 가 되고, new 는 그 뒤의 변경을 따라 지금 이름이 됐다.
+            self.names[old] = self.names.get(new, new)
+        if value is None:
+            return None
+        return self.names.get(value, value)
 
 
 @dataclass
@@ -624,19 +725,20 @@ def impact_from_audit(
     db: Session, flow: Flow, *, now: datetime | None = None, days: int = IMPACT_DAYS
 ) -> Impact:
     """그 흐름이 지난 `days` 일 동안 있었다면 — 감사 기록(수정만 — 만들기는 처음 값을 적지
-    않는다)에 대어 본다. 최근 것부터 `IMPACT_ROWS` 줄까지, 목록과 같은 시간 상한."""
+    않는다)에 대어 본다. 최근 것부터 `IMPACT_ROWS` 줄까지, 목록과 같은 시간 상한.
+
+    정의가 값을 함께 바꾼 기록(값 이름 변경 · 종류 변경 · 코드표 승격)은 세지 않고, 그 앞
+    기록의 옛 이름은 지금 이름으로 대어 본다. 마지막 종류 변경 · 코드표 승격 **앞의** 기록도
+    세지 않는다 — 그때 이 속성은 지금의 선택 속성이 아니라 흐름이 있을 수 없었고, 값도 다른
+    종류라(글 칸의 'dev' → 'test') 대면 선택할 값에 없는 옛 값이 되어 처음 값이 아닌 것으로
+    세어졌다(2026-12-19 점검 H7 검토). 종류 변경 감사의 대체 값(`mapped`)은 잘려 남아 값을
+    바꿔 대어 보기보다 뺀다 — 선택 → 승격 → 선택으로 되돌린 속성의 승격 앞 기록도 같다(되돌리며
+    값 이름이 바뀌었을 수 있다). 모두 말(`note`)로 알린다."""
     since = (now or datetime.now(UTC)) - timedelta(days=days)
     out = Impact(days=days)
-    stmt = text(
-        f"""
-        SELECT a.target_id, o.label,
-               a.changes -> 'properties' -> 'before' ->> :key AS before_value,
-               a.changes -> 'properties' -> 'after' ->> :key AS after_value,
-               {_AUDIT_PATH} AS path,
-               a.actor_token IS NOT NULL AS by_token,
-               coalesce(a.actor_label, '') AS actor,
-               a.created_at,
-               a.changes -> '_action' ->> 'key' AS action_key
+    params: dict[str, Any] = {"key": flow.key, "type_id": flow.type_id, "since": since}
+    # 대어 볼 기록 — 그 타입 객체의 수정 가운데 그 칸이 바뀐 것(정의가 바꾼 것은 뺀다).
+    body = f"""
           FROM audit_entries a
           JOIN objects o ON o.id = a.target_id
          WHERE a.target_table = 'objects'
@@ -645,21 +747,57 @@ def impact_from_audit(
            AND a.changes ? 'properties'
            AND (a.changes -> 'properties' -> 'before' ->> :key)
                IS DISTINCT FROM (a.changes -> 'properties' -> 'after' ->> :key)
-         ORDER BY a.seq DESC
-         LIMIT :limit
-        """
-    )
+           AND NOT {_DEFINITION_REWRITE}
+    """
+    earlier = 0
     try:
         with db.begin_nested():
-            rows = db.execute(
-                stmt,
-                {
-                    "key": flow.key,
-                    "type_id": flow.type_id,
-                    "since": since,
-                    "limit": IMPACT_ROWS + 1,
-                },
+            changed = db.execute(
+                text(_DEFINITION_CHANGES), {"property_id": flow.property_id, "since": since}
             ).all()
+            kinds = [
+                (int(seq), str(action))
+                for seq, action, _, _ in changed
+                if action in _KIND_CHANGES
+            ]
+            cutoff = kinds[-1][0] if kinds else None
+            # 마지막 종류 변경 앞은 상한(LIMIT) **앞에서** 뺀다 — 뒤에서 빼면 세지 않을 기록이
+            # 최근 기록의 자리를 차지한다.
+            later = ""
+            if cutoff is not None:
+                params["cutoff"] = cutoff
+                later = "AND a.seq > :cutoff"
+            rows = db.execute(
+                text(
+                    f"""
+                    SELECT a.seq, a.target_id, o.label,
+                           a.changes -> 'properties' -> 'before' ->> :key AS before_value,
+                           a.changes -> 'properties' -> 'after' ->> :key AS after_value,
+                           {_AUDIT_PATH} AS path,
+                           a.actor_token IS NOT NULL AS by_token,
+                           coalesce(a.actor_label, '') AS actor,
+                           a.created_at,
+                           a.changes -> '_action' ->> 'key' AS action_key
+                    {body}
+                    {later}
+                     ORDER BY a.seq DESC
+                     LIMIT :limit
+                    """
+                ),
+                {**params, "limit": IMPACT_ROWS + 1},
+            ).all()
+            if cutoff is not None:
+                # 뺀 수 — 말에 싣는다. 세는 것도 상한까지만 걷는다(본 질의보다 오래 걷지 않게).
+                earlier = int(
+                    db.scalar(
+                        text(
+                            f"SELECT count(*) FROM (SELECT 1 {body} AND a.seq < :cutoff "
+                            "LIMIT :limit) AS earlier"
+                        ),
+                        {**params, "limit": IMPACT_ROWS + 1},
+                    )
+                    or 0
+                )
     except DBAPIError as caught:
         if not querycap.cancelled(caught):
             raise
@@ -669,16 +807,33 @@ def impact_from_audit(
             "보세요."
         )
         return out
+    notes: list[str] = []
     if len(rows) > IMPACT_ROWS:
         rows = rows[:IMPACT_ROWS]
         out.complete = False
-        out.note = f"최근 {IMPACT_ROWS:,}건의 변경까지만 보았습니다."
-    for object_id, label, before, after, path, token, actor, at, action_key in rows:
-        out.total += 1
+        notes.append(f"최근 {IMPACT_ROWS:,}건의 변경까지만 보았습니다.")
+    # 마지막 종류 변경 앞의 이름 변경은 탈 기록이 없다(그 앞의 기록은 뺐다).
+    renames = [
+        (int(seq), str(old), str(new))
+        for seq, action, old, new in changed
+        if action == "ontology.property.update"
+        and old
+        and new
+        and (cutoff is None or int(seq) > cutoff)
+    ]
+    notes.extend(_definition_notes(renames, [action for _, action in kinds], earlier))
+    out.note = " ".join(notes)
+    names = _Renames(renames)
+    for seq, object_id, label, was, became, path, token, actor, at, action_key in rows:
+        before, after = names.now(seq, was), names.now(seq, became)
         # 행동의 효과로 바뀐 것은 그 행동으로 대어 본다 — 「행동으로만」 걸음은 그 행동이면
         # 간다.
         found = judge.judge(flow, before, after, action=action_key or None)
-        if found is None or found.on_flow:
+        if found is None:
+            # 지금 이름으로 보니 그대로다(빈 글자 ↔ 빈 값도).
+            continue
+        out.total += 1
+        if found.on_flow:
             continue
         _add(
             out,
@@ -697,8 +852,40 @@ def impact_from_audit(
     return out
 
 
+def _definition_notes(
+    renames: Sequence[tuple[int, str, str]], kinds: Sequence[str], earlier: int
+) -> list[str]:
+    """미리 보기가 세지 않은 정의 변경의 말 — 없으면 빈 목록. `kinds` 는 그 속성의 종류 변경 ·
+    코드표 승격(차례대로), `earlier` 는 그 마지막 것 앞이라 세지 않은 기록 수(상한 + 1 까지
+    센다)."""
+    out: list[str] = []
+    if renames:
+        shown = " · ".join(f"「{old} → {new}」" for _, old, new in renames[:3])
+        more = f" 외 {len(renames) - 3}번" if len(renames) > 3 else ""
+        out.append(
+            f"값 이름 변경({shown}{more})으로 바뀐 값은 상태 변경이 아니라 세지 않았고, 그 앞 "
+            "기록의 옛 이름은 지금 이름으로 보았습니다."
+        )
+    if kinds:
+        labels = " · ".join(
+            label for action, label in _KIND_CHANGES.items() if action in kinds
+        )
+        said = f"{labels}으로 바뀐 값은 상태 변경이 아니라 세지 않았"
+        if earlier:
+            last = "그" if len(kinds) == 1 else f"마지막 {_KIND_CHANGES[kinds[-1]]}"
+            shown = f"{earlier:,}건" if earlier <= IMPACT_ROWS else f"{IMPACT_ROWS:,}건 넘게"
+            out.append(
+                f"{said}고, {last} 앞의 기록은 종류가 바뀌기 전의 값이라 세지 "
+                f"않았습니다({shown})."
+            )
+        else:
+            out.append(f"{said}습니다.")
+    return out
+
+
 def impact_since(db: Session, user: User, row: StateFlow) -> Impact:
-    """경고만으로 둔 뒤의 흐름 밖 변경(기록) — 막기로 바꾸기 전에 본다. 그 사람의 눈으로."""
+    """경고만으로 둔 뒤의 흐름 밖 변경(기록) — 막기로 바꾸기 전에 본다. 그 사람의 눈으로.
+    최근 것부터 `IMPACT_ROWS` 줄까지 — 넘으면 새 흐름의 미리 보기처럼 그렇다고 말한다."""
     since = row.mode_since
     days = max(1, (datetime.now(UTC) - since).days)
     out = Impact(days=days)
@@ -712,7 +899,13 @@ def impact_since(db: Session, user: User, row: StateFlow) -> Impact:
         )
         .order_by(StateFlowChange.at.desc())
     )
-    for change, label in db.execute(stmt.limit(IMPACT_ROWS)):
+    # 한 줄 더 읽어 상한을 넘었는지 안다 — 전에는 말없이 잘려, 경고만으로 둔 동안 20만 건 넘게
+    # 쌓이면 마지막 20만 건만 센 수가 온전한 수처럼 보였다(2026-12-19 점검 H7).
+    for count, (change, label) in enumerate(db.execute(stmt.limit(IMPACT_ROWS + 1))):
+        if count == IMPACT_ROWS:
+            out.complete = False
+            out.note = f"최근 {IMPACT_ROWS:,}건의 변경까지만 보았습니다."
+            break
         out.total += 1
         if change.on_flow:
             continue
@@ -810,72 +1003,117 @@ class Stay:
     staying: int = 0
 
 
+#: 센 머문 날 — (흐름, 속성 키, 선택할 값, 눈) → (센 때, (끝난 머묾, 지금 머무는 수)). 키 ·
+#: 값 이름을 바꾸면 기억한 수를 쓰지 않는다(옛 이름의 수를 들고 있으면 새 이름의 줄이 0이
+#: 된다). 눈은 모두 보는 사람(`sees_everything`)이면 빈 글자(함께 쓴다), 아니면 그 사람의
+#: id 다.
+_StayCounts = tuple[dict[str, tuple[int, float]], dict[str, int]]
+_StayKey = tuple[uuid.UUID, str, tuple[str, ...], str]
+_stay_cache: dict[_StayKey, tuple[float, _StayCounts]] = {}
+
+
+def _stay_counts(
+    db: Session, row: StateFlow, flow: Flow, seen: ColumnElement[bool] | None
+) -> _StayCounts:
+    """끝난 머묾(값 → (수, 날수 중앙값))과 지금 머무는 수(값 → 수) — `seen` 은 볼 수 있는
+    객체의 조건(모두 보면 None). 객체 id 를 파이썬으로 모으지 않는다 — 전에는 그 타입에서 볼
+    수 있는 id 를 상한 없이 목록으로 읽어 두 질의에 배열로 실었다. 250만 건 타입이면 목록만 약
+    290MB 이고, 200만 건 사본에서 관리자 1.0초 · 열람 제한이 걸린 사람 29.9초였다(2026-12-19
+    점검 L1). 이제 그 조건을 질의 안에 붙여 DB 가 거른다(`_visible_changes` 와 같다) — 객체
+    20만 개 · 기록 60만 건에서 부서 범위 사람이 2.4초 · 파이썬 63MB → 0.7초 · 0.3MB."""
+    since = datetime.now(UTC) - timedelta(days=STAY_DAYS)
+    change = StateFlowChange
+    # 1년 안에 끝난 머묾은 **1년 안에 바뀐 객체**에만 있다 — 그 객체들의 기록만 정렬한다.
+    # 전에는 흐름의 기록 전부를 창 함수로 정렬한 뒤에야 1년으로 걸러, 기록이 쌓일수록
+    # 누구에게나 느려졌다. 1년 안의 변경과 그 바로 앞 변경만 남기는 길도 재 보았지만, 바로 앞
+    # 변경을 찾는 정렬이 한 번 더 들어 오히려 느렸다(기록 60만 건 — 옛 길 1.1~1.3초, 바로 앞
+    # 변경 0.85~2.0초, 이 길 0.44~1.0초).
+    # 같은 표를 따로 읽는다 — 별칭 없이 두면 바깥 줄에 묶여(상관 하위 질의) 1년 안의 줄만
+    # 남는다.
+    later = aliased(StateFlowChange, name="later")
+    touched = select(later.object_id).where(later.flow_id == row.id, later.at >= since)
+    order = (change.at, change.id)
+    walked = (
+        select(
+            change.from_value,
+            change.to_value,
+            change.at,
+            ObjectInstance.created_at,
+            func.row_number().over(partition_by=change.object_id, order_by=order).label("n"),
+            func.lead(change.at)
+            .over(partition_by=change.object_id, order_by=order)
+            .label("left_at"),
+        )
+        .join_from(change, ObjectInstance, ObjectInstance.id == change.object_id)
+        .where(
+            change.flow_id == row.id,
+            change.object_id.in_(touched),
+            ObjectInstance.deleted_at.is_(None),
+        )
+    )
+    if seen is not None:
+        walked = walked.where(seen)
+    ch = walked.cte("ch")
+    spans = union_all(
+        select(
+            ch.c.to_value.label("value"),
+            ch.c.at.label("entered"),
+            ch.c.left_at.label("left_at"),
+        ).where(ch.c.to_value.is_not(None)),
+        # 흐름을 정한 뒤에 만든 객체의 첫 값 — 만든 때에 들어갔다.
+        select(ch.c.from_value, ch.c.created_at, ch.c.at).where(
+            ch.c.n == 1, ch.c.from_value.is_not(None), ch.c.created_at >= row.created_at
+        ),
+    ).subquery("spans")
+    days = extract("epoch", spans.c.left_at - spans.c.entered) / 86400.0
+    finished = db.execute(
+        select(spans.c.value, func.count(), func.percentile_cont(0.5).within_group(days))
+        .where(spans.c.left_at.is_not(None), spans.c.left_at >= since)
+        .group_by(spans.c.value)
+    ).all()
+    value = ObjectInstance.properties[flow.key].astext
+    staying = select(value, func.count()).where(
+        ObjectInstance.type_id == flow.type_id, ObjectInstance.deleted_at.is_(None)
+    )
+    if seen is not None:
+        staying = staying.where(seen)
+    current = db.execute(staying.group_by(value)).all()
+    done = {str(one): (int(count), float(median)) for one, count, median in finished if one}
+    now_in = {str(one): int(count) for one, count in current if one}
+    return done, now_in
+
+
 def stays(db: Session, user: User, row: StateFlow, flow: Flow) -> list[Stay]:
     """값마다 머문 날 — 흐름을 정한 뒤의 기록으로(그 전에 들어간 값은 언제 들어갔는지 모른다).
 
     끝난 머묾(다음 변경이 있는 것)의 날수 중앙값과, 지금 그 값에 있는 객체 수. 그 사람이 볼 수
-    있는 객체만. 최근 `STAY_DAYS` 일에 끝난 머묾만 센다."""
-    visible = "" if sees_everything(user) else "AND o.id = ANY(:visible)"
-    params: dict[str, Any] = {
-        "flow_id": row.id,
-        "key": flow.key,
-        "type_id": flow.type_id,
-        "flow_since": row.created_at,
-        "since": datetime.now(UTC) - timedelta(days=STAY_DAYS),
-    }
-    if visible:
-        params["visible"] = list(
-            db.scalars(
-                select(ObjectInstance.id).where(
-                    ObjectInstance.type_id == flow.type_id,
-                    ObjectInstance.deleted_at.is_(None),
-                    visible_owner_clause(user, ObjectInstance.owner_workspace_id),
-                )
-            )
+    있는 객체만. 최근 `STAY_DAYS` 일에 끝난 머묾만 센다.
+
+    **센 수를 `STAY_CACHE_SECONDS` 동안 기억한다** — 「지금 머무는 수」 는 그 타입의 살아
+    있는 객체 전부를 훑으므로, 데이터 품질에서 여러 사람이 같은 흐름을 펼치거나 한 사람이
+    접었다 펼 때마다 되풀이하지 않는다(2026-12-19 점검 L1). 모두 보는 사람끼리는 같은 수를
+    함께 쓰고, 아닌 사람은 저마다 센다 — 남이 센 수를 받으면 못 보는 객체가 수에 섞인다. 그
+    사이 바뀐 값 · 규칙은 길어야 1분 늦게 수에 든다."""
+    # 모두 보는 사람의 수는 누구의 눈도 아닌 수다 — 그대로 보여도 되는 사람은 `sees_everything`
+    # 이다(AGENTS.md). 아닌 사람은 `visible_owner_clause` 그대로 거른다 — 이 타입에 걸린 규칙이
+    # 없고 모든 부서를 보면 그 조건은 `true()`(다른 타입의 칸 규칙만) 이거나 다른 타입의 객체만
+    # 빼는 조건이라 이 타입에서는 아무것도 거르지 않는다.
+    shared = sees_everything(user)
+    key = (row.id, flow.key, flow.options, "" if shared else str(user.id))
+    clock = time.monotonic()
+    cached = _stay_cache.get(key)
+    if cached is not None and clock - cached[0] < STAY_CACHE_SECONDS:
+        done, now_in = cached[1]
+    else:
+        seen = (
+            None if shared else visible_owner_clause(user, ObjectInstance.owner_workspace_id)
         )
-    finished = db.execute(
-        text(
-            f"""
-            WITH ch AS (
-              SELECT c.object_id, c.from_value, c.to_value, c.at,
-                     row_number() OVER (PARTITION BY c.object_id ORDER BY c.at, c.id) AS n,
-                     lead(c.at) OVER (PARTITION BY c.object_id ORDER BY c.at, c.id) AS left_at
-                FROM state_flow_changes c
-                JOIN objects o ON o.id = c.object_id
-               WHERE c.flow_id = :flow_id AND o.deleted_at IS NULL {visible}
-            ), spans AS (
-              SELECT to_value AS value, at AS entered, left_at
-                FROM ch WHERE to_value IS NOT NULL
-              UNION ALL
-              -- 흐름을 정한 뒤에 만든 객체의 첫 값 — 만든 때에 들어갔다.
-              SELECT ch.from_value, o.created_at, ch.at
-                FROM ch JOIN objects o ON o.id = ch.object_id
-               WHERE ch.n = 1 AND ch.from_value IS NOT NULL AND o.created_at >= :flow_since
-            )
-            SELECT value, count(*),
-                   percentile_cont(0.5) WITHIN GROUP (
-                     ORDER BY extract(epoch FROM left_at - entered) / 86400.0
-                   )
-              FROM spans
-             WHERE left_at IS NOT NULL AND left_at >= :since
-             GROUP BY value
-            """
-        ),
-        params,
-    ).all()
-    current = db.execute(
-        text(
-            f"""
-            SELECT o.properties ->> :key, count(*)
-              FROM objects o
-             WHERE o.type_id = :type_id AND o.deleted_at IS NULL {visible}
-             GROUP BY 1
-            """
-        ),
-        params,
-    ).all()
-    done = {str(value): (int(count), float(days)) for value, count, days in finished if value}
-    now_in = {str(value): int(count) for value, count in current if value}
+        done, now_in = _stay_counts(db, row, flow, seen)
+        # 지난 것을 버리며 적는다 — 흐름 · 사람이 늘어도 1분 안에 센 것만 남는다.
+        for old, (counted, _) in list(_stay_cache.items()):
+            if clock - counted >= STAY_CACHE_SECONDS:
+                _stay_cache.pop(old, None)
+        _stay_cache[key] = (clock, (done, now_in))
     return [
         Stay(
             value=value,

@@ -79,6 +79,16 @@ describe('경보 탭', () => {
     await waitFor(() => expect(metricsApi.alerts).toHaveBeenCalledTimes(2))
   })
 
+  it('지표를 볼 수 없던 동안 건너뛴 확인은 그렇다고 보인다', async () => {
+    // 열람 제한으로 지표가 가려진 동안 서버는 경보를 돌리지도 알리지도 않고 「가려짐」 만
+    // 적는다 — 다시 보이게 된 뒤 다음 계산까지 이 탭에 그 까닭이 선다.
+    metricsApi.alerts.mockResolvedValue([{ ...ALERT, last_status: 'hidden', last_error: null }])
+    mount()
+    expect(await screen.findByText('확인 건너뜀')).toBeInTheDocument()
+    expect(screen.getByText(/볼 수 없던 동안\(열람 제한\) 확인하지 않았습니다/)).toBeInTheDocument()
+    expect(screen.queryByText('확인 실패')).not.toBeInTheDocument()
+  })
+
   it('발생은 새것부터, 만들 때부터 있던 것은 그렇게 적는다', async () => {
     metricsApi.alerts.mockResolvedValue([{ ...ALERT, last_status: 'ok', last_error: null }])
     metricsApi.alertEvents.mockResolvedValue([

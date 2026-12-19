@@ -17,8 +17,8 @@ from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.modules.jobs import services as job_services
-from app.modules.metrics import insights
-from app.modules.metrics.models import MetricDef, MetricInsight
+from app.modules.metrics import alerts, compute, insights
+from app.modules.metrics.models import MetricDef, MetricInsight, MetricValue
 from app.modules.workspaces.models import Workspace
 from app.shared.errors import code
 from tests.api.conftest import Signed
@@ -123,6 +123,61 @@ def test_증상마다_변화점을_찾고_오래된_것은_점수가_준다(
     assert leak["kind_label"] == "변화점" and leak["past"] is False
 
 
+def test_날짜_오타_한_건이_오래됨의_기준을_미래로_밀지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """접수일 오타(2026 → 2062-09) 한 건이 셀에 들어도 오래됨은 계산 시점의 기간까지에서 잰다 —
+    그 실행이 남긴 기록 끝(ADR 0059 가 자른 값)이 있으면 그것, 없으면 셀의 최댓값을 계산 시점의
+    기간으로 자른 것. 셀 표의 최댓값을 그대로 쓰던 때는 「오늘」 이 2062-09 가 되어 끝 넉 달의
+    누수 급증까지 「수십 년 전 일」 로 점수가 0 이 되어 홈 「눈여겨볼 것」 에서 빠졌다
+    (2026-12-19 점검)."""
+    w, slug = _setup(client, admin)
+    metric = db.scalar(select(MetricDef).where(MetricDef.slug == slug))
+    assert metric is not None and metric.cells_run_id is not None
+    db.add(
+        MetricValue(
+            metric_id=metric.id,
+            run_id=metric.cells_run_id,
+            cell_hash=uuid.uuid4(),
+            workspace_id=None,
+            period=date(2062, 9, 1),
+            dims={"base_model": w["s_base"], "symptom": "누수"},
+            count=1,
+            value_count=0,
+        )
+    )
+    db.commit()
+    built = compute.built_of(db, metric)
+    # 심은 실행에는 기록 끝이 없다(그 칸이 생기기 전의 실행처럼) — 셀을 계산 시점(2030-02-15)의
+    # 기간까지로 잘라 잰다.
+    assert insights._last_period(db, metric, built) == date(2029, 12, 1)
+
+    _scan(client, admin, slug)
+    (leak,) = [
+        one
+        for one in _mine(client, admin, slug)
+        if one["kind"] == "change"
+        and one["detail"].get("by") == "symptom"
+        and one["detail"].get("value") == "누수"
+    ]
+    low, high = leak["detail"]["ratio_ci"]
+    full = insights.score_of(
+        leak["detail"]["ratio"], leak["detail"]["support"], interval=(low, high)
+    )
+    assert leak["score"] > 0 and abs(leak["score"] - full / 2) < 1e-3, (
+        "끝 넉 달의 변화 — 잠정이라 절반일 뿐 오래되지 않았다"
+    )
+
+    # 그 실행이 남긴 기록 끝이 있으면 그것에서 잰다(계산이 오타를 잘라 적은 값).
+    from tests.api.test_metric_data_through import _stamp
+
+    _stamp(slug, data_through="2029-10-01")
+    db.expire_all()
+    metric = db.get(MetricDef, metric.id)
+    assert metric is not None
+    assert insights._last_period(db, metric, built) == date(2029, 10, 1)
+
+
 def test_다시_훑어도_같은_결론은_한_줄이고_그만_보기는_관리자만(
     client: TestClient, admin: Signed, member: Signed, db: Session
 ) -> None:
@@ -148,6 +203,46 @@ def test_다시_훑어도_같은_결론은_한_줄이고_그만_보기는_관리
     assert target in {one["id"] for one in _mine(client, admin, slug, include_dismissed=True)}
     _scan(client, admin, slug)  # 다시 훑어도 그만 본 것은 그대로
     assert target not in {one["id"] for one in _mine(client, admin, slug)}
+
+
+def test_분석이_모두_서버_오류로_실패하면_훑은_시각을_밀지_않는다(
+    client: TestClient, admin: Signed, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """2026-12-19 점검 F1 — 9999-12-31 하나로 변화점 · 관리도 · 그룹이 모두 같은 예외로
+    실패해도 훑은 시각을 적어, 그 지표의 지난 결론이 목록에서 빠지고 새것도 서지 않았다."""
+    _, slug = _setup(client, admin)
+    _scan(client, admin, slug)
+    before = _mine(client, admin, slug)
+    assert before
+    metric_id, scanned = db.execute(
+        select(MetricDef.id, MetricDef.insights_scanned_at).where(MetricDef.slug == slug)
+    ).one()
+    assert scanned is not None
+
+    def broken(*args: Any, **kwargs: Any) -> Any:
+        raise ValueError("year 10000 is out of range")
+
+    monkeypatch.setattr(insights, "_groups", broken)
+    monkeypatch.setattr(insights, "_control", broken)
+    monkeypatch.setattr(alerts, "evaluate", broken)
+    result = insights.scan(db, metric_id)
+    assert result.plans > 0 and result.found == 0
+    assert all("ValueError" in one for one in result.failed[:-1])
+    # 작업 결과에 나가는 글 — 화면 용어(「훑다」 가 아니라 「탐색」).
+    assert "마지막 탐색 시각을 그대로 두었습니다" in result.failed[-1]
+    db.expire_all()
+    assert db.scalar(
+        select(MetricDef.insights_scanned_at).where(MetricDef.id == metric_id)
+    ) == (scanned)
+    # 지난 결론이 그대로 보인다.
+    assert {one["id"] for one in _mine(client, admin, slug)} == {one["id"] for one in before}
+
+    # 하나라도 서면(뜻밖의 오류가 아닌 실패 포함) 예전처럼 훑은 시각을 민다.
+    monkeypatch.setattr(insights, "_groups", lambda *args, **kwargs: [])
+    insights.scan(db, metric_id)
+    db.expire_all()
+    later = db.scalar(select(MetricDef.insights_scanned_at).where(MetricDef.id == metric_id))
+    assert later is not None and later != scanned
 
 
 @pytest.mark.usefixtures("department_scope")

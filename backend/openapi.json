@@ -90,6 +90,12 @@
               }
             }
           },
+          "401": {
+            "description": "아이디 또는 비밀번호가 틀림 — 계정이 있든 없든 같은 말"
+          },
+          "429": {
+            "description": "로그인 시도 제한 — 그 아이디가 잇단 실패로 막힌 동안(AUTH-0021, 비밀번호를 견주지 않는다) · 로그인 확인이 몰림(AUTH-0022). `Retry-After` 초 뒤에 다시 보낸다"
+          },
           "422": {
             "description": "Validation Error",
             "content": {
@@ -5563,7 +5569,7 @@
           "audit"
         ],
         "summary": "List Entries",
-        "description": "무엇이 바뀌었는가.\n\n부서 관리자도 본다 — 자기 부서의 자료가 왜 사라졌는지 물을 사람은 시스템\n관리자가 아니라 그 부서다. 그래서 **부서 관리자는 자기가 관리자인 부서의 기록만**\n본다(`workspace_id`). 예전에는 어느 부서든 관리자이기만 하면 모든 부서의 기록 —\n남의 부서 객체 이름 · 바뀐 값 · 계정 일까지 — 이 다 보였다(2026-10-08). 부서가 없는\n기록(전역 자료 · 계정 · 정의)은 시스템 관리자의 일이라 시스템 관리자만 본다.",
+        "description": "무엇이 바뀌었는가.\n\n부서 관리자도 본다 — 자기 부서의 자료가 왜 사라졌는지 물을 사람은 시스템\n관리자가 아니라 그 부서다. 그래서 **부서 관리자는 자기가 관리자인 부서의 기록만**\n본다(`workspace_id`). 예전에는 어느 부서든 관리자이기만 하면 모든 부서의 기록 —\n남의 부서 객체 이름 · 바뀐 값 · 계정 일까지 — 이 다 보였다(2026-10-08). 부서가 없는\n기록(전역 자료 · 계정 · 정의)은 시스템 관리자의 일이라 시스템 관리자만 본다.\n\n**자기 부서의 기록이라도 그 사람이 못 보는 것은 뺀다**(열람 제한, ADR 0112) — 객체\n수정 기록은 속성 전체의 전 · 후를 담아, 칸 규칙으로 가린 단가가 재질 하나 고친 기록에서\n그대로 보였고, 관계 기록은 못 보는 끝의 이름을 박아 두었다(2026-12-19 점검). 무엇을\n가릴지는 기록을 남긴 도메인이 답한다(`extensions.audit_views` — 객체 이력과 같은 판정).",
         "operationId": "list_entries_api_audit_entries_get",
         "parameters": [
           {
@@ -8630,7 +8636,7 @@
           "ontology"
         ],
         "summary": "Rename Interface Option",
-        "description": "고를 값의 이름을 **구현 타입 전부에서 한 번에** 바꾼다 — 정의와 저장된 값까지.\n\n한 타입만 바뀌고 멈추면 같은 공통 속성이 타입마다 다른 이름을 갖는다. 그래서 한\n트랜잭션이다.\n`apply=false` 면 몇 개가 함께 바뀔지만 말한다.",
+        "description": "고를 값의 이름을 **구현 타입 전부에서 한 번에** 바꾼다 — 정의와 저장된 값까지.\n\n한 타입만 바뀌고 멈추면 같은 공통 속성이 타입마다 다른 이름을 갖는다. 그래서 한\n트랜잭션이다.\n`apply=false` 면 몇 개가 함께 바뀔지만 말한다. 값이 있는 객체가 구현 타입을 통틀어 2만 건을\n넘으면 ONTOLOGY-125 — `…/rename-option/job` 으로 작업을 만든다.",
         "operationId": "rename_interface_option_api_ontology_interfaces__slug__properties__key__rename_option_post",
         "parameters": [
           {
@@ -8669,6 +8675,77 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/RenameOptionOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
+      }
+    },
+    "/api/ontology/interfaces/{slug}/properties/{key}/rename-option/job": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Rename Interface Option Job",
+        "description": "공통 속성의 고를 값 이름 변경을 **작업으로** — 계획 작업을 만든다. 사람이 결과를 보고\n`POST /api/jobs/{id}/apply` 로 적용한다(그 사이 바뀌었으면 지문이 막는다).",
+        "operationId": "rename_interface_option_job_api_ontology_interfaces__slug__properties__key__rename_option_job_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameOptionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
                 }
               }
             }
@@ -8961,7 +9038,7 @@
           "ontology"
         ],
         "summary": "Rename Option",
-        "description": "고를 값의 이름을 바꾸면서 **저장된 값도 함께** 바꾼다.\n\n이름만 바꾸면 이미 저장된 값이 옛 이름으로 남아 거르기에서 빠지고, 그 사실은\n아무 데도 안 뜬다. `apply=false` 면 몇 개가 함께 바뀔지만 말한다.",
+        "description": "고를 값의 이름을 바꾸면서 **저장된 값도 함께** 바꾼다.\n\n이름만 바꾸면 이미 저장된 값이 옛 이름으로 남아 거르기에서 빠지고, 그 사실은\n아무 데도 안 뜬다. `apply=false` 면 몇 개가 함께 바뀔지만 말한다(객체를 싣지 않고 센다).\n값이 있는 객체가 2만 건을 넘으면 ONTOLOGY-125 — `…/rename-option/job` 으로 작업을 만든다.",
         "operationId": "rename_option_api_ontology_types__slug__properties__key__rename_option_post",
         "parameters": [
           {
@@ -9026,13 +9103,84 @@
         "x-sp-admin": "system"
       }
     },
+    "/api/ontology/types/{slug}/properties/{key}/rename-option/job": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Rename Option Job",
+        "description": "고를 값 이름 변경을 **작업으로** — 계획 작업을 만든다. 사람이 결과를 보고 `POST\n/api/jobs/{id}/apply` 로 적용한다(그 사이 바뀌었으면 지문이 막는다).",
+        "operationId": "rename_option_job_api_ontology_types__slug__properties__key__rename_option_job_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RenameOptionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
+      }
+    },
     "/api/ontology/types/{slug}/properties/{key}/promote": {
       "post": {
         "tags": [
           "ontology"
         ],
         "summary": "Promote Property",
-        "description": "enum 속성을 **코드표(참조 타입)** 로 승격한다.\n\n옵션마다 객체가 생기고(또는 있는 것에 붙고), 저장된 문자열이 그 객체를 가리키게\n바뀐다. 정의가 바뀌므로 **되돌릴 자리(스냅샷)** 를 먼저 남긴다 — 값 이전은\n스냅샷이 못 되돌리지만, 정의만이라도 되돌릴 수 있어야 다음 수를 둘 수 있다.",
+        "description": "enum 속성을 **코드표(참조 타입)** 로 승격한다.\n\n옵션마다 객체가 생기고(또는 있는 것에 붙고), 저장된 문자열이 그 객체를 가리키게\n바뀐다. 정의가 바뀌므로 **되돌릴 자리(스냅샷)** 를 먼저 남긴다 — 값 이전은\n스냅샷이 못 되돌리지만, 정의만이라도 되돌릴 수 있어야 다음 수를 둘 수 있다.\n옮길 저장값이 2만 건을 넘으면 ONTOLOGY-125 — `…/promote/job` 으로 작업을 만든다.",
         "operationId": "promote_property_api_ontology_types__slug__properties__key__promote_post",
         "parameters": [
           {
@@ -9071,6 +9219,77 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PromoteOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "ontology:write"
+        ],
+        "x-sp-admin": "system"
+      }
+    },
+    "/api/ontology/types/{slug}/properties/{key}/promote/job": {
+      "post": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Promote Property Job",
+        "description": "코드표 승격을 **작업으로** — 계획 작업을 만든다. 사람이 결과를 보고 `POST\n/api/jobs/{id}/apply` 로 적용한다(그 사이 바뀌었으면 지문이 막는다).",
+        "operationId": "promote_property_job_api_ontology_types__slug__properties__key__promote_job_post",
+        "parameters": [
+          {
+            "name": "slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Slug"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Key"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PromoteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "202": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobOut"
                 }
               }
             }
@@ -9529,7 +9748,7 @@
           "ontology"
         ],
         "summary": "Move Type Objects",
-        "description": "**객체를 다른 타입으로 옮기기 · 타입 합치기**(ADR 0094) — 객체 id 를 그대로 둔 채 타입을\n바꾼다. 참조 칸 · 관계 · 첨부 · 문서 · 이력은 id 로 이어져 따라온다.\n\n`apply=false`(기본)면 계획: 칸 대응(`fields` — 같은 키 · 다른 키 · 새로 만들기 ·\n버림, 값 건수, 막는 까닭), 바뀌는 자리(`places`), 원 타입에 남는 것 · 빌 필수\n칸(`warnings`), 막는 것(`errors` — 모양이 다른 칸 · 겹치는 식별자(`merge_duplicates` 로\n병합) · 같은 별칭 · 식별자 정책 · 원천 잠금 · 데이터 소스가 넣는 중 …). 원 타입은 빈 채로\n남는다 — 삭제는 삭제 미리 보기로. 옮길 객체가 2만 건을 넘으면 ONTOLOGY-106 —\n`…/move/job`. 적용할 때 미리 본 계획의 `fingerprint` 를 `expected_fingerprint` 로 보내면\n병합할 짝 · 버리는 값의 수 · 경고가 그 사이 달라졌을 때 옮기지 않는다(ONTOLOGY-114).",
+        "description": "**객체를 다른 타입으로 옮기기 · 타입 합치기**(ADR 0094) — 객체 id 를 그대로 둔 채 타입을\n바꾼다. 참조 칸 · 관계 · 첨부 · 문서 · 이력은 id 로 이어져 따라온다.\n\n`apply=false`(기본)면 계획: 칸 대응(`fields` — 같은 키 · 다른 키 · 새로 만들기 ·\n버림, 값 건수, 막는 까닭), 바뀌는 자리(`places`), 원 타입에 남는 것 · 빌 필수\n칸(`warnings`), 막는 것(`errors` — 모양이 다른 칸 · 겹치는 식별자(`merge_duplicates` 로\n병합) · 같은 별칭 · 식별자 정책 · 원천 잠금 · 데이터 소스가 넣는 중 · 대상의 규칙이 덮지\n않는 원 타입의 열람 제한(규칙은 옮겨지지 않는다 — ADR 0112) …). 원 타입은 빈 채로\n남는다 — 삭제는 삭제 미리 보기로. 옮길 객체가 2만 건을 넘으면 ONTOLOGY-106 —\n`…/move/job`. 적용할 때 미리 본 계획의 `fingerprint` 를 `expected_fingerprint` 로 보내면\n병합할 짝 · 버리는 값의 수 · 경고가 그 사이 달라졌을 때 옮기지 않는다(ONTOLOGY-114).",
         "operationId": "move_type_objects_api_ontology_types__slug__move_post",
         "parameters": [
           {
@@ -11373,7 +11592,7 @@
           "objects"
         ],
         "summary": "Mentions",
-        "description": "이 객체를 언급한 문서 — **볼 수 있는 것만**, 이름 순. 원 표(부서 · 계정) 객체는 행이\n없어 링크가 있어도 여기 안 모인다.",
+        "description": "이 객체를 언급한 문서 — **볼 수 있는 것만**, 이름 순. 원 표(부서 · 계정) 객체는 행이\n없어 링크가 있어도 여기 안 모인다. 문서 속성을 지운 문서도 안 모인다 — 본문 · 링크는\n남지만(같은 키로 다시 만들면 돌아오게) 그동안 그 문서는 열 수 없다(OBJECTS-0148). 화면 ·\nMCP 가 쓰는 새 경로(`GET /api/mentions/objects/{id}`)와 같다.",
         "operationId": "mentions_api_objects__type_slug___object_id__mentions_get",
         "parameters": [
           {
@@ -11526,7 +11745,7 @@
           "objects"
         ],
         "summary": "Undelete Object",
-        "description": "지운 객체를 되살린다 — 값 · 문서 · 첨부 · 관계 · 연도 · 지켜보기는 그대로 있던 것이\n돌아오고, 별칭은 지울 때 기록한 것 중 그사이 아무도 안 쓰게 된 것만 돌아온다.",
+        "description": "지운 객체를 되살린다 — 값 · 문서 · 첨부 · 관계 · 연도 · 지켜보기는 그대로 있던 것이\n돌아오고, 별칭은 지울 때 기록한 것 중 그사이 아무도 안 쓰게 된 것만 돌아온다. 그사이 병합된\n객체를 가리키던 칸은 남은 객체로 바꿔 적고, 지금 정의에 맞지 않는 칸은 `notes` 로 알린다\n(모듈 설명의 「되살릴 때 맞춘다」).",
         "operationId": "undelete_object_api_objects__type_slug___object_id__undelete_post",
         "parameters": [
           {
@@ -11587,7 +11806,7 @@
           "objects"
         ],
         "summary": "Quality Ai Usage",
-        "description": "**AI 활용 현황**(ADR 0115) — 달마다 · 통로(화면 · 정제 키트 · MCP · 토큰 · 작업)마다\n만든 객체 · 관계 수, 기계가 만든 객체를 사람이 30일 안에 고친 몫(하한)과 확신도 구간별 몫,\n최근 30일 계획의 적용 · 취소, 검토함 결정의 출처마다 추천을 따른 수. 수만 — 이름 · 값은\n없다. 설치 전체를 세므로 시스템 관리자만.",
+        "description": "**AI 활용 현황**(ADR 0115) — 달마다 · 통로(화면 · 정제 키트 · MCP · 토큰 · 데이터 소스 ·\n작업)마다 만든 객체 · 관계 수, 기계가 만든 객체를 사람이 30일 안에 고친 몫(하한)과 확신도\n구간별 몫, 최근 30일 계획의 적용 · 취소, 검토함 결정의 출처마다 추천을 따른 수. 수만 — 이름\n· 값은 없다. 설치 전체를 세므로 시스템 관리자만. 감사 기록으로 세는 앞의 둘은 한 시간\n기억하고(`counted_at`), 읽기 상한을 넘으면 그 부분만 비우고 `uncounted` · `notes` 에\n적는다.",
         "operationId": "quality_ai_usage_api_objects_quality_ai_usage_get",
         "responses": {
           "200": {
@@ -12698,6 +12917,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 1000000000,
               "minimum": 0,
               "description": "몇 번째 막대부터(0 부터) — 날짜 축 시간순은 최근에서 몇 기간 앞부터. 다음 쪽은 응답의 `next_offset`",
               "default": 0,
@@ -12725,6 +12945,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 1000000000,
               "minimum": 0,
               "description": "몇 번째 세부 기준 값부터(0 부터)",
               "default": 0,
@@ -13646,6 +13867,7 @@
             "required": false,
             "schema": {
               "type": "integer",
+              "maximum": 1000000000,
               "minimum": 0,
               "default": 0,
               "title": "Offset"
@@ -14712,7 +14934,7 @@
           "objects"
         ],
         "summary": "Object Template",
-        "description": "빈 CSV — 헤더가 「무엇을 채워야 하는지」 를 말한다.",
+        "description": "빈 CSV — 헤더가 「무엇을 채워야 하는지」 를 말한다. 받는 사람에게 가려진 칸(열람 제한,\nADR 0112)의 열은 없다 — 객체 내보내기와 같다.",
         "operationId": "object_template_api_objects__type_slug__template_get",
         "parameters": [
           {
@@ -15878,7 +16100,7 @@
           "objects"
         ],
         "summary": "Update Object",
-        "description": "보낸 칸만 고친다(`properties` 는 보낸 키만 지금 값에 병합). `base_updated_at`(마지막으로\n읽은 `updated_at`)을 주면 그 뒤에 누가 저장했을 때 덮지 않고 409(OBJECTS-0162) — 다시 읽고\n고친다. 답의 `rule_warnings` 는 고친 뒤 이 객체가 맞지 않는 데이터 규칙이다(ADR 0120 — 막지\n않는다).",
+        "description": "보낸 칸만 고친다(`properties` 는 보낸 키만 지금 값에 병합, 유효 연도는 `null` 이면\n비움). 지금 정의에 없는 저장값(지운 속성의 값)은 검사하지 않고 그대로 남긴다.\n`base_updated_at`(마지막으로 읽은 `updated_at`)을 주면 그 뒤에 누가 저장했을 때 덮지 않고\n409(OBJECTS-0162) — 다시 읽고 고친다. 답의 `rule_warnings` 는 고친 뒤 이 객체가 맞지 않는\n데이터 규칙이다(ADR 0120 — 막지 않는다).",
         "operationId": "update_object_api_objects__type_slug___object_id__patch",
         "parameters": [
           {
@@ -16928,7 +17150,7 @@
           "objects"
         ],
         "summary": "Object History",
-        "description": "이 객체의 이력 — 최근 것이 앞. **볼 수 있는 사람은 누구나** — 「이 값이 어디서\n왔나」 는 그 값을 쓰는 사람의 물음이지 관리자의 물음이 아니다.",
+        "description": "이 객체의 이력 — 최근 것이 앞. **볼 수 있는 사람은 누구나** — 「이 값이 어디서\n왔나」 는 그 값을 쓰는 사람의 물음이지 관리자의 물음이 아니다.\n\n**최근 것부터 쪽 상한까지**(화면 200 · API 토큰 2,000, ADR 0079) — 더 오래된 기록이 있으면\n머리 `X-SP-Truncated: true` 와 다음 쪽의 `X-SP-Next-Before` 가 붙는다(`X-SP-Total` 은 전체\n기록 수). 쪽으로 읽는 길은 `GET .../history/page` 다. 전에는 상한 없이 전부를 읽어, 관계\n기록이 수만 건인 객체는 이력을 열 때마다 수십 MB 응답이 나갔다(2026-12-19 점검).",
         "operationId": "object_history_api_objects__type_slug___object_id__history_get",
         "parameters": [
           {
@@ -16962,6 +17184,117 @@
                     "$ref": "#/components/schemas/HistoryEntryOut"
                   },
                   "title": "Response Object History Api Objects  Type Slug   Object Id  History Get"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      }
+    },
+    "/api/objects/{type_slug}/{object_id}/history/page": {
+      "get": {
+        "tags": [
+          "objects"
+        ],
+        "summary": "Object History Page",
+        "description": "이 객체의 이력을 **쪽으로** — 최근 것이 앞, `next_before` 가 있으면 더 오래된 기록이\n있다. `total` 은 그 갈래의 전체 기록 수, `counts` 는 값 기록(`object`) · 관계 기록\n(`relation`) 수 — 관계 기록이 많은 객체는 `kind=object` 로 값 기록만 넘긴다. 그 시점의\n값(`snapshot`)은 지금 값에서 그 쪽까지만 거꾸로 되짚는다. 볼 수 있는 사람은 누구나.",
+        "operationId": "object_history_page_api_objects__type_slug___object_id__history_page_get",
+        "parameters": [
+          {
+            "name": "type_slug",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Type Slug"
+            }
+          },
+          {
+            "name": "object_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Object Id"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "쪽 크기 — 기본 50, 화면(로그인 세션) 200 · API 토큰 2,000 까지(ADR 0079)",
+              "title": "Limit"
+            },
+            "description": "쪽 크기 — 기본 50, 화면(로그인 세션) 200 · API 토큰 2,000 까지(ADR 0079)"
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "앞 쪽 응답의 `next_before` — 그 기록보다 오래된 것부터. 비우면 최근 것부터.",
+              "title": "Before"
+            },
+            "description": "앞 쪽 응답의 `next_before` — 그 기록보다 오래된 것부터. 비우면 최근 것부터."
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "pattern": "^(all|object|relation)$",
+              "description": "`object` 는 값 기록(이 객체의 값 · 문서 · 첨부 · 문서 속 이름)만, `relation` 은 관계 기록(이 객체가 한쪽 끝인 관계 · 링크 · 관계 제안)만",
+              "default": "all",
+              "title": "Kind"
+            },
+            "description": "`object` 는 값 기록(이 객체의 값 · 문서 · 첨부 · 문서 속 이름)만, `relation` 은 관계 기록(이 객체가 한쪽 끝인 관계 · 링크 · 관계 제안)만"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HistoryPageOut"
                 }
               }
             }
@@ -21680,7 +22013,7 @@
           "metrics"
         ],
         "summary": "My Events",
-        "description": "내 경보들의 최근 발생 — 새것부터. 「요즘 무엇이 울렸나」.\n\n`metric` 을 주면 **그 지표의 것만 세어** `limit` 개 — 전부의 최근 `limit` 개를 받아\n거르면 다른 지표가 자주 울릴 때 이 지표의 발생이 밀려나 0건이 된다(MCP `metric_alerts`\n가 그랬다).",
+        "description": "내 경보들의 최근 발생 — 새것부터. 「요즘 무엇이 울렸나」.\n\n`metric` 을 주면 **그 지표의 것만 세어** `limit` 개 — 전부의 최근 `limit` 개를 받아\n거르면 다른 지표가 자주 울릴 때 이 지표의 발생이 밀려나 0건이 된다(MCP `metric_alerts`\n가 그랬다).\n\n**그 사람에게 가려진 지표**(열람 제한, ADR 0112)의 발생은 없다 — 지표를 주면 지표의 문이\n404 로, 안 주면 세기 전에 뺀다(`limit` 개가 가려진 것에 밀리지 않게). 빼지 않던 때는 지표\n화면은 404 인데 이 목록에 그 지표의 결론 제목 · 값이 그대로 나왔다(2026-12-19 점검).",
         "operationId": "my_events_api_metrics_alerts_events_get",
         "parameters": [
           {
@@ -22057,7 +22390,7 @@
           }
         ],
         "x-sp-scope": [
-          "ontology:write"
+          "read"
         ]
       }
     },
@@ -22429,7 +22762,8 @@
         ],
         "x-sp-scope": [
           "ontology:write"
-        ]
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/metrics/{slug}/saved-analyses/{saved_id}/results": {
@@ -22438,7 +22772,7 @@
           "metrics"
         ],
         "summary": "List Kept",
-        "description": "남긴 결과 — 새것부터, 결과 본문 없이. 남긴 사람이 보던 부서를 내가 다 못 보는 것은\n빼고 그 수만 `hidden` 으로.",
+        "description": "남긴 결과 — 새것부터, 결과 본문 없이. 남긴 사람이 보던 부서를 내가 다 못 보거나 열람\n제한이 남긴 사람보다 더 걸려 못 여는 것은 빼고 그 수만 `hidden` 으로 — 그중 내가 삭제할\n수 있는 것(내가 남겼거나 그 저장한 분석을 수정할 수 있다)은 본문 없이\n`hidden_deletable` 로.",
         "operationId": "list_kept_api_metrics__slug__saved_analyses__saved_id__results_get",
         "parameters": [
           {
@@ -22637,6 +22971,7 @@
           "metrics"
         ],
         "summary": "Delete Kept",
+        "description": "남긴 사람이나 그 저장한 분석을 수정할 수 있는 사람만 — 내가 열 수 없는 결과도 삭제한다\n(삭제는 본문을 보이지 않는다, `kept` 머리말).",
         "operationId": "delete_kept_api_metrics__slug__saved_analyses__saved_id__results__result_id__delete",
         "parameters": [
           {
@@ -22691,7 +23026,8 @@
         ],
         "x-sp-scope": [
           "ontology:write"
-        ]
+        ],
+        "x-sp-admin": "token"
       }
     },
     "/api/metrics/{slug}/saved-analyses/{saved_id}/home": {
@@ -23132,7 +23468,7 @@
           "insights"
         ],
         "summary": "Watching",
-        "description": "내가 알림 받는 지표 — 켠 차례. `visible=false` 면 지금은 그 지표의 결론을 볼 수 없어\n알림이 가지 않는다(켜 둔 것은 남는다).",
+        "description": "내가 알림 받는 지표 — 켠 차례. `visible=false` 면 지금은 그 지표의 결론을 볼 수 없어\n알림이 가지 않는다(켜 둔 것은 남는다).\n\n열람 제한(ADR 0112)으로 그 사람에게 가려진 지표는 싣지 않는다 — 그 사람에게 없는 지표다.\n규칙이 생기기 전에 켜 둔 것은 남고(규칙이 풀리면 다시 온다), slug 로 해제만 된다\n(`set_watch`). 이름을 그대로 싣던 때는 규칙 뒤에도 가려진 지표의 이름이 계속 보였다\n(2026-12-19 점검).",
         "operationId": "watching_api_insights_watching_get",
         "responses": {
           "200": {
@@ -23166,7 +23502,7 @@
           "insights"
         ],
         "summary": "Set Watch",
-        "description": "이 지표에 새 눈여겨볼 것이 서면 알려 달라(또는 그만) — 훑기 한 번에 한 통.\n\n**그 지표의 결론이 보이는 사람만 켠다** — 켜 놓고 아무것도 안 오면 왜인지 모른다. 끄기는\n언제나 된다(못 보게 된 지표의 알림 받기를 치울 수 있어야 한다).",
+        "description": "이 지표에 새 눈여겨볼 것이 서면 알려 달라(또는 그만) — 훑기 한 번에 한 통.\n\n**그 지표의 결론이 보이는 사람만 켠다** — 켜 놓고 아무것도 안 오면 왜인지 모른다. 끄기는\n언제나 된다(못 보게 된 지표의 알림 받기를 치울 수 있어야 한다).\n\n**열람 제한(ADR 0112)으로 그 사람에게 가려진 지표는 없는 지표와 같다** — 켜기는 없는 지표와\n같은 404(METRICS-94), 끄기는 켜 둔 사람만 된다(그 사람은 이미 알던 지표다 — 안 켠 사람의\n끄기도 404). 지표를 slug 로 바로 찾아 부서 범위용 403(METRICS-93, 이름을 싣는다)을 내던\n때는 slug 를 바꿔 가며 물어 가려진 지표의 이름과 있음을 모을 수 있었다(2026-12-19 점검).\n부서 범위로 결론만 못 보는 지표는 그 사람에게도 있는 지표라 그대로 403 이다.",
         "operationId": "set_watch_api_insights_metrics__slug__watch_put",
         "parameters": [
           {
@@ -23496,7 +23832,7 @@
           "migration"
         ],
         "summary": "Import Package",
-        "description": "꾸러미 올리기 — 계획 작업(`migration_plan`)이 된다. 아무것도 바꾸지 않는다. 결과는\n`{format, source, fingerprint, counts: {objects, relations, documents, attachments:\n{create, update, unchanged}}, definitions, types, workspaces, conflicts, warnings,\nerrors}` — `errors` 가 있으면 적용할 수 없다(충돌도 `errors` 에 오른다).",
+        "description": "꾸러미 올리기 — 계획 작업(`migration_plan`)이 된다. 아무것도 바꾸지 않는다. 결과는\n`{format, source, fingerprint, counts: {objects, relations, documents, attachments:\n{create, update, unchanged}}, definitions, types, workspaces, conflicts, warnings,\nerrors, missing_restrictions}` — `errors` 가 있으면 적용할 수 없다(충돌도 `errors` 에\n오른다). `missing_restrictions` 는 이 설치에 없는 열람 제한(ADR 0112)이다 — 적용하면 그\n객체 · 칸이 이 설치의 모두에게 보인다(화면의 확인 창 · 서버 명령이 확인을 받는다).",
         "operationId": "import_package_api_migration_import_post",
         "requestBody": {
           "content": {
@@ -23636,7 +23972,7 @@
           "graph"
         ],
         "summary": "Search",
-        "description": "타입을 가리지 않고 시작점을 찾는다.\n\n목록 API 는 타입마다 따로다 — 그래프에서 「어디서 시작하지」 를 물을 때는 타입을\n먼저 고르게 하면 안 된다. 무엇이 어느 타입인지 모르는 사람이 찾는 자리다.",
+        "description": "타입을 가리지 않고 시작점을 찾는다.\n\n목록 API 는 타입마다 따로다 — 그래프에서 「어디서 시작하지」 를 물을 때는 타입을\n먼저 고르게 하면 안 된다. 무엇이 어느 타입인지 모르는 사람이 찾는 자리다.\n\n**통합 검색과 같은 길로 찾는다** — `MIN_QUERY`(두 글자) 미만은 빈 결과(한 글자는 거의\n모든 행이 걸려 찾기가 아니다), 이름 · 식별자 · 별칭을 따로 묻고 합쳐(`containing_ids`)\ntrigram · 두 글자 조각 색인을 타고, 띄어 쓴 낱말은 한 칸에 모두 든 것(ADR 0057),\n`%` · `_` 는 글자 그대로, 질의 시간 상한(`querycap`)을 건다. 셋을 한 OR 로 묶어 묻던\n때는 색인을 못 타 드문 말 하나에 객체 표를 통째로 훑었고, 화면은 글자를 칠 때마다\n물었다(2026-12-19 점검).",
         "operationId": "search_api_graph_search_get",
         "parameters": [
           {
@@ -23646,10 +23982,10 @@
             "schema": {
               "type": "string",
               "minLength": 1,
-              "description": "이름·식별자의 일부",
+              "description": "이름·식별자·별칭의 일부 — 2글자부터 찾는다",
               "title": "Q"
             },
-            "description": "이름·식별자의 일부"
+            "description": "이름·식별자·별칭의 일부 — 2글자부터 찾는다"
           }
         ],
         "responses": {
@@ -25512,7 +25848,7 @@
           "rdf"
         ],
         "summary": "Sparql Protocol",
-        "description": "**바깥 시스템용 표준 SPARQL 창구**(SPARQL 1.1 Protocol, ADR 0070) — 답은\n`application/sparql-results+json`. 밤에 세운 사본에 묻는다(기록까지 전부).\n\n토큰(Bearer)으로 인증한다 — SPARQL 도구(Jena · SPARQLWrapper · …)에 머리\n`Authorization: Bearer <토큰>` 을 넣는다. 읽기만(SELECT · ASK), 시간 · 줄 상한이 있다\n(`RDF_QUERY_SECONDS` · `RDF_ROWS` — 잘리면 머리 `X-SP-Truncated: true`). 머리\n`X-SP-Copied-At` 이 언제 실은 사본인지다. 부서로 좁힌 설치에서는 모든 부서를 보는\n사람만.",
+        "description": "**바깥 시스템용 표준 SPARQL 창구**(SPARQL 1.1 Protocol, ADR 0070) — 답은\n`application/sparql-results+json`. 밤에 세운 사본에 묻는다(기록까지 전부).\n\n토큰(Bearer)으로 인증한다 — SPARQL 도구(Jena · SPARQLWrapper · …)에 머리\n`Authorization: Bearer <토큰>` 을 넣는다. 읽기만(SELECT · ASK), 상한이 있다 — 질의는\n2만 자까지(넘으면 413), 시간은 `RDF_QUERY_SECONDS`, 줄은 `RDF_ROWS`(잘리면 머리\n`X-SP-Truncated: true`). 머리 `X-SP-Copied-At` 이 언제 실은 사본인지다. 부서로 좁힌\n설치에서는 모든 부서를 보는 사람만.",
         "operationId": "sparql_protocol_post",
         "parameters": [
           {
@@ -25568,7 +25904,7 @@
           "rdf"
         ],
         "summary": "Sparql Protocol",
-        "description": "**바깥 시스템용 표준 SPARQL 창구**(SPARQL 1.1 Protocol, ADR 0070) — 답은\n`application/sparql-results+json`. 밤에 세운 사본에 묻는다(기록까지 전부).\n\n토큰(Bearer)으로 인증한다 — SPARQL 도구(Jena · SPARQLWrapper · …)에 머리\n`Authorization: Bearer <토큰>` 을 넣는다. 읽기만(SELECT · ASK), 시간 · 줄 상한이 있다\n(`RDF_QUERY_SECONDS` · `RDF_ROWS` — 잘리면 머리 `X-SP-Truncated: true`). 머리\n`X-SP-Copied-At` 이 언제 실은 사본인지다. 부서로 좁힌 설치에서는 모든 부서를 보는\n사람만.",
+        "description": "**바깥 시스템용 표준 SPARQL 창구**(SPARQL 1.1 Protocol, ADR 0070) — 답은\n`application/sparql-results+json`. 밤에 세운 사본에 묻는다(기록까지 전부).\n\n토큰(Bearer)으로 인증한다 — SPARQL 도구(Jena · SPARQLWrapper · …)에 머리\n`Authorization: Bearer <토큰>` 을 넣는다. 읽기만(SELECT · ASK), 상한이 있다 — 질의는\n2만 자까지(넘으면 413), 시간은 `RDF_QUERY_SECONDS`, 줄은 `RDF_ROWS`(잘리면 머리\n`X-SP-Truncated: true`). 머리 `X-SP-Copied-At` 이 언제 실은 사본인지다. 부서로 좁힌\n설치에서는 모든 부서를 보는 사람만.",
         "operationId": "sparql_protocol_get",
         "parameters": [
           {
@@ -26242,7 +26578,7 @@
           "server"
         ],
         "summary": "Platform Profile Live",
-        "description": "자기소개 + **지금 담긴 것**(읽을 때 센다 — 기록 · 축과 건수, 들어오는 곳, 정본이 바깥인\n타입, 지표, 확장) + **낡음**(사람이 쓴 뒤 생기고 없어진 것). 로그인한 사람(토큰)에게 —\nMCP 가 접속 때 그 사람의 토큰으로 읽어 안내문에 싣는다.\n\n열람 제한(ADR 0112)이 걸리는 사람에게는 「담긴 것」 · 「지표」 를 그 사람의 것으로 바꿔\n싣는다 — 가려진 타입 · 지표의 이름이 안내문으로 새지 않게. 낡음은 설치 전체의 것으로\n센다(사람이 쓴 소개와 견주는 일이라 보는 사람과 상관없다).",
+        "description": "자기소개 + **지금 담긴 것**(읽을 때 센다 — 기록 · 축과 건수, 들어오는 곳, 정본이 바깥인\n타입, 지표, 확장) + **낡음**(사람이 쓴 뒤 생기고 없어진 것). 로그인한 사람(토큰)에게 —\nMCP 가 접속 때 그 사람의 토큰으로 읽어 안내문에 싣는다.\n\n열람 제한(ADR 0112)이 걸리는 사람에게는 「담긴 것」 · 「들어오는 곳」 · 「지표」 를 그\n사람의 것으로 바꿔 싣는다 — 가려진 타입 · 지표의 이름이 안내문으로 새지 않게(가려진 타입을\n채우는 데이터 소스도 뺀다). 낡음은 설치 전체의 것으로 센다(사람이 쓴 소개와 견주는 일이라\n보는 사람과 상관없다) — 다만 그 사람에게 가려진 것은 이름 없이 「볼 수 없는 것 N개」 로만\n싣는다.",
         "operationId": "platform_profile_live_api_server_profile_live_get",
         "responses": {
           "200": {
@@ -27116,7 +27452,7 @@
           "review"
         ],
         "summary": "Review Decisions",
-        "description": "**결정 기록** — 무엇을 누가 언제 어떻게 정했나, 추천을 따랐나. 내 것과 내가 관리하는\n부서의 것(시스템 관리자는 전부).",
+        "description": "**결정 기록** — 무엇을 누가 언제 어떻게 정했나, 추천을 따랐나. 내 것과 내가 관리하는\n부서의 것(시스템 관리자는 전부). 물음 · 고른 값 이름(`choice_label`) · 처리 결과의\n말(`message` — 정한 사람의 눈으로 지은 경고 · 거절 까닭)에 든 객체 중 보는 사람이 지금 못\n보는 것은 이름을 「(볼 수 없는 객체)」 로 가린다(ADR 0112, 별칭의 말에서는 「볼 수 없는\n객체」) — 그 객체를 다시 찾을 수 없으면 물음을 이름 없이 낸다. 시스템 관리자와, 전원 조회\n설치에서 타입 · 값 규칙에 안 걸리는 사람은 기록 그대로 본다.",
         "operationId": "review_decisions_api_review_decisions_get",
         "parameters": [
           {
@@ -27713,7 +28049,7 @@
           "definition-checks"
         ],
         "summary": "List Changed",
-        "description": "**검증 뒤 바뀐 것** — 확인한 뒤 이름 · 설명 · 칸 · 정의가 바뀐 타입 · 지표. 그 사람에게\n보이는 것만.",
+        "description": "**검증 뒤 바뀐 것** — 확인한 뒤 이름 · 설명 · 칸 · 정의가 바뀐 타입 · 지표. 그 사람에게\n보이는 것만(가려진 것은 없는 것과 같다 — 홈 「남은 일」 과 같은 거르기).",
         "operationId": "list_changed_api_definition_checks_changed_get",
         "responses": {
           "200": {
@@ -27805,7 +28141,7 @@
           "definition-checks"
         ],
         "summary": "Put Check",
-        "description": "**뜻을 확인했다** — 지금의 지문 · 근거 · 확인한 사람을 남긴다. 다시 부르면 덮는다(「검증\n뒤 바뀜」 을 다시 확인할 때). 시스템 관리자 · 부서 관리자만, 화면에서만(토큰은 막힌다).",
+        "description": "**뜻을 확인했다** — 지금의 지문 · 근거 · 확인한 사람을 남긴다. 다시 부르면 덮는다(「검증\n뒤 바뀜」 을 다시 확인할 때). 시스템 관리자 · 부서 관리자만, 화면에서만(토큰은 막힌다).\n\n상태 조회의 `fingerprint` 를 `expected_fingerprint` 로 보내면, 그것을 읽은 뒤 뜻이\n바뀌었을 때 409(CHECKS-0004)로 거절한다 — 다시 읽어 바뀐 뜻을 본 뒤 검증한다.",
         "operationId": "put_check_api_definition_checks__kind___slug__put",
         "parameters": [
           {
@@ -27922,7 +28258,7 @@
           "data-rules"
         ],
         "summary": "List Rules",
-        "description": "규칙 목록 — 위반 수는 보는 사람의 눈으로(못 보는 칸을 쓰는 규칙은 수가 없다).",
+        "description": "규칙 목록 — 위반 수 · 지난 확인의 수는 보는 사람의 눈으로(그 사람이 못 보는 칸을 쓰는\n규칙은 빠진다).",
         "operationId": "list_rules_api_data_rules_get",
         "parameters": [
           {
@@ -28288,7 +28624,7 @@
           "data-rules"
         ],
         "summary": "Check Now",
-        "description": "「지금 확인」 — 그 규칙 하나만 작업으로. 고칠 수 있는 사람만.",
+        "description": "「지금 확인」 — 그 규칙 하나만 작업으로. 고칠 수 있는 사람만. 같은 규칙의 확인이 이미\n대기 중이면 새로 추가하지 않는다(`already`) — 몇 번을 불러도 대기하는 확인은 하나다.",
         "operationId": "check_now_api_data_rules__rule_id__check_post",
         "parameters": [
           {
@@ -28308,11 +28644,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "string"
-                  },
-                  "title": "Response Check Now Api Data Rules  Rule Id  Check Post"
+                  "$ref": "#/components/schemas/DataRuleCheckOut"
                 }
               }
             }
@@ -28828,6 +29160,59 @@
         ],
         "x-sp-scope": [
           "ontology:write"
+        ],
+        "x-sp-admin": "system"
+      }
+    },
+    "/api/state-flows/{flow_id}/delete-plan": {
+      "get": {
+        "tags": [
+          "state-flows"
+        ],
+        "summary": "Flow Delete Plan",
+        "description": "**삭제하기 전에** — 함께 삭제되는 기록(흐름 밖 변경 · 머문 날의 근거)의 수. 아무것도 안\n바꾼다. 전에는 그 수를 감사 기록에만 적어, 확인 창이 몇 건이 사라지는지 말하지 못했다\n(2026-12-19 점검 H8).",
+        "operationId": "flow_delete_plan_api_state_flows__flow_id__delete_plan_get",
+        "parameters": [
+          {
+            "name": "flow_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid",
+              "title": "Flow Id"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StateFlowDeletePlanOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
         ],
         "x-sp-admin": "system"
       }
@@ -29471,7 +29856,7 @@
           "actions"
         ],
         "summary": "Object Runs",
-        "description": "이 객체의 실행 기록(최근 50) — 객체를 볼 수 있는 사람. 그 사람에게 가려진 칸에 들어간\n입력은 가린다.",
+        "description": "이 객체의 실행 기록(최근 50) — 객체를 볼 수 있는 사람. 그 사람에게 가려진 칸에 들어간\n입력은 가리고, 그 사람이 못 보는 관계 상대는 「(볼 수 없는 객체)」 · 빈 id 다.",
         "operationId": "object_runs_api_object_actions_objects__object_id__runs_get",
         "parameters": [
           {
@@ -29527,7 +29912,7 @@
           "mentions"
         ],
         "summary": "Object Mentions",
-        "description": "이 객체를 언급한 문서 — 본문의 링크(`via=link`)와 사람이 연결한 이름(`via=name`), 그리고\n이 객체의 이름이 적혔는데 아직 확인 전인 문서(`unconfirmed`). 문서를 볼 수 있는 것만.",
+        "description": "이 객체를 언급한 문서 — 본문의 링크(`via=link`)와 사람이 연결한 이름(`via=name`)을\n최근에 고친 문서부터 한 쪽씩(`limit` 은 100까지, 전체 수는 `mentions_total`), 그리고 이\n객체의 이름이 적혔는데 아직 확인 전인 문서(`unconfirmed`, 최근 것부터 50건 — 전체 수는\n`unconfirmed_total`). 문서를 볼 수 있는 것만.",
         "operationId": "object_mentions_api_mentions_objects__object_id__get",
         "parameters": [
           {
@@ -29538,6 +29923,34 @@
               "type": "string",
               "format": "uuid",
               "title": "Object Id"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0,
+              "default": 0,
+              "title": "Offset"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Limit"
             }
           }
         ],
@@ -29640,7 +30053,7 @@
           "mentions"
         ],
         "summary": "Scan Document",
-        "description": "이 문서를 지금 찾는다 — 그 문서를 수정할 수 있는 사람(`MENTIONS-0002`). 이름을 찾을\n타입이 없으면 `MENTIONS-0003`.",
+        "description": "이 문서를 지금 찾는다 — **작업으로**(`job`, 요청 안에서 찾지 않는다). 답의 줄은\n작업 전의 것이고, 작업이 끝나면(`GET /api/jobs/{id}`) 다시 읽는다. 그 문서를 수정할 수\n있는 사람(`MENTIONS-0002`). 이름을 찾을 타입이 없으면 `MENTIONS-0003`.",
         "operationId": "scan_document_api_mentions_documents__object_id___key__scan_post",
         "parameters": [
           {
@@ -29669,7 +30082,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/DocumentNamesOut"
+                  "$ref": "#/components/schemas/DocumentScanOut"
                 }
               }
             }
@@ -33115,8 +33528,15 @@
             "title": "Direction"
           },
           "other_id": {
-            "type": "string",
-            "format": "uuid",
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Other Id"
           },
           "other_label": {
@@ -35834,6 +36254,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -36384,6 +36821,13 @@
             "type": "string",
             "format": "date-time",
             "title": "Created At"
+          },
+          "hidden_properties": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Hidden Properties"
           }
         },
         "type": "object",
@@ -39212,6 +39656,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -39805,6 +40266,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -40320,6 +40798,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "cumulative": {
             "type": "boolean",
             "title": "Cumulative"
@@ -40337,6 +40832,16 @@
             },
             "type": "array",
             "title": "Rows"
+          },
+          "trimmed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/CohortTrimOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -40400,6 +40905,40 @@
           "cells"
         ],
         "title": "CohortRowOut"
+      },
+      "CohortTrimOut": {
+        "properties": {
+          "max_cells": {
+            "type": "integer",
+            "title": "Max Cells"
+          },
+          "cohorts_total": {
+            "type": "integer",
+            "title": "Cohorts Total"
+          },
+          "ages_total": {
+            "type": "integer",
+            "title": "Ages Total"
+          },
+          "dropped_cells": {
+            "type": "integer",
+            "title": "Dropped Cells"
+          },
+          "dropped_count": {
+            "type": "integer",
+            "title": "Dropped Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "max_cells",
+          "cohorts_total",
+          "ages_total",
+          "dropped_cells",
+          "dropped_count"
+        ],
+        "title": "CohortTrimOut",
+        "description": "코호트 x 경과 칸이 상한(`max_cells`)을 넘어 **최근 코호트 · 앞쪽 경과만** 실었다 — 그때\n머리의 `truncated` 도 참이다. 실은 것은 `rows` · `ages` 이고, 셀이 있는 범위 안에서 자른다\n(빈 앞쪽 코호트 · 빈 뒤쪽 경과는 싣지 않는다). 수는 읽은 셀에서 센다."
       },
       "CommentOut": {
         "properties": {
@@ -40864,6 +41403,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",
@@ -43477,6 +44033,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -44197,6 +44770,23 @@
         ],
         "title": "CypherStatusOut"
       },
+      "DataRuleCheckOut": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "title": "Status",
+            "default": "queued"
+          },
+          "already": {
+            "type": "boolean",
+            "title": "Already",
+            "default": false
+          }
+        },
+        "type": "object",
+        "title": "DataRuleCheckOut",
+        "description": "「지금 확인」 의 답 — 확인은 작업(워커)이 한다."
+      },
       "DataRuleDetailOut": {
         "properties": {
           "id": {
@@ -44355,6 +44945,11 @@
               }
             ],
             "title": "Hidden Note"
+          },
+          "check_queued": {
+            "type": "boolean",
+            "title": "Check Queued",
+            "default": false
           }
         },
         "type": "object",
@@ -45599,6 +46194,18 @@
             "maxLength": 500,
             "title": "Note",
             "default": ""
+          },
+          "expected_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 128
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Expected Fingerprint"
           }
         },
         "type": "object",
@@ -45688,6 +46295,10 @@
             "type": "boolean",
             "title": "Listed",
             "default": false
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint"
           }
         },
         "type": "object",
@@ -45696,7 +46307,8 @@
           "kind",
           "slug",
           "label",
-          "can_check"
+          "can_check",
+          "fingerprint"
         ],
         "title": "DefinitionCheckViewOut",
         "description": "화면의 한 대상 — 미검증도 밝히고, 이 사람이 검증할 수 있는지 함께."
@@ -46035,6 +46647,14 @@
               }
             ],
             "title": "Blocked"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes",
+            "default": []
           }
         },
         "type": "object",
@@ -46330,6 +46950,13 @@
               }
             ],
             "title": "Hidden"
+          },
+          "hidden_by": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Hidden By"
           },
           "filters": {
             "items": {
@@ -46710,6 +47337,13 @@
             },
             "type": "array",
             "title": "Rows"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
           }
         },
         "type": "object",
@@ -46926,6 +47560,91 @@
           "note"
         ],
         "title": "DocumentRevisionOut"
+      },
+      "DocumentScanOut": {
+        "properties": {
+          "object_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Object Id"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "revision": {
+            "type": "integer",
+            "title": "Revision"
+          },
+          "scanned_revision": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scanned Revision"
+          },
+          "scanned_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Scanned At"
+          },
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled"
+          },
+          "can_scan": {
+            "type": "boolean",
+            "title": "Can Scan"
+          },
+          "rows": {
+            "items": {
+              "$ref": "#/components/schemas/NameLinkOut"
+            },
+            "type": "array",
+            "title": "Rows"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "job": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/ScanJobOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        },
+        "type": "object",
+        "required": [
+          "object_id",
+          "key",
+          "revision",
+          "scanned_revision",
+          "scanned_at",
+          "enabled",
+          "can_scan",
+          "rows"
+        ],
+        "title": "DocumentScanOut",
+        "description": "「지금 찾기」 의 답 — 지금의 「본문에서 찾은 이름」 과 그 문서를 찾는 작업. 찾기는 요청\n안에서 하지 않는다 — 작업이 끝나면 「본문에서 찾은 이름」 을 다시 읽는다."
       },
       "DoneIn": {
         "properties": {
@@ -48885,6 +49604,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -49905,6 +50641,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -50289,6 +51042,53 @@
           "changed_by_label"
         ],
         "title": "HistoryOut"
+      },
+      "HistoryPageOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/HistoryEntryOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "total": {
+            "type": "integer",
+            "title": "Total"
+          },
+          "counts": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "type": "object",
+            "title": "Counts"
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit"
+          },
+          "next_before": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Next Before"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "total",
+          "counts",
+          "limit"
+        ],
+        "title": "HistoryPageOut",
+        "description": "이력의 한 쪽 — 최근 것이 앞(`GET .../history/page`)."
       },
       "HistoryRunOut": {
         "properties": {
@@ -51804,6 +52604,42 @@
         ],
         "title": "JobStatsOut"
       },
+      "KeptHiddenOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "created_by_label": {
+            "type": "string",
+            "title": "Created By Label"
+          },
+          "mine": {
+            "type": "boolean",
+            "title": "Mine"
+          },
+          "note": {
+            "type": "string",
+            "title": "Note",
+            "default": ""
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Created At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "created_by_label",
+          "mine",
+          "created_at"
+        ],
+        "title": "KeptHiddenOut",
+        "description": "내가 열 수 없지만 삭제할 수 있는 남긴 결과 — 본문 · 인자 없이. 메모는 내가 남긴 것만\n싣는다(남의 메모에는 내가 못 보는 이름이 들었을 수 있다)."
+      },
       "KeptResultIn": {
         "properties": {
           "note": {
@@ -51907,6 +52743,13 @@
             "type": "integer",
             "title": "Hidden",
             "default": 0
+          },
+          "hidden_deletable": {
+            "items": {
+              "$ref": "#/components/schemas/KeptHiddenOut"
+            },
+            "type": "array",
+            "title": "Hidden Deletable"
           },
           "limit": {
             "type": "integer",
@@ -52340,6 +53183,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",
@@ -53636,6 +54496,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",
@@ -55319,6 +56196,14 @@
             "type": "integer",
             "title": "Elsewhere Moved",
             "default": 0
+          },
+          "unfilled": {
+            "items": {
+              "$ref": "#/components/schemas/MergeUnfilledOut"
+            },
+            "type": "array",
+            "title": "Unfilled",
+            "default": []
           }
         },
         "type": "object",
@@ -55329,6 +56214,30 @@
           "relations_dropped"
         ],
         "title": "MergeResultOut"
+      },
+      "MergeUnfilledOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "reason": {
+            "type": "string",
+            "title": "Reason"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "reason"
+        ],
+        "title": "MergeUnfilledOut",
+        "description": "병합이 채우지 않은 이긴 쪽의 빈 칸 하나 — 값은 싣지 않는다(읽는 사람이 열람 제한으로 그\n칸을 못 볼 수 있다). 진 쪽의 값은 지운 진 쪽에 남는다."
       },
       "MergedIntoOut": {
         "properties": {
@@ -57893,6 +58802,21 @@
             "type": "array",
             "title": "Mentions"
           },
+          "mentions_total": {
+            "type": "integer",
+            "title": "Mentions Total",
+            "default": 0
+          },
+          "offset": {
+            "type": "integer",
+            "title": "Offset",
+            "default": 0
+          },
+          "limit": {
+            "type": "integer",
+            "title": "Limit",
+            "default": 0
+          },
           "unconfirmed": {
             "items": {
               "$ref": "#/components/schemas/app__modules__mentions__schemas__MentionOut"
@@ -58194,6 +59118,13 @@
               }
             ],
             "title": "Next Cursor"
+          },
+          "restricted_types": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Restricted Types"
           }
         },
         "type": "object",
@@ -60375,6 +61306,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -62160,6 +63108,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -62509,6 +63474,11 @@
               }
             ],
             "title": "Snapshot Id"
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint",
+            "default": ""
           }
         },
         "type": "object",
@@ -63417,6 +64387,18 @@
             },
             "type": "array",
             "title": "Notes"
+          },
+          "counted_at": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Counted At"
+          },
+          "uncounted": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Uncounted"
           }
         },
         "type": "object",
@@ -63428,7 +64410,8 @@
           "plans",
           "review",
           "window",
-          "notes"
+          "notes",
+          "counted_at"
         ],
         "title": "QualityAiUsageOut",
         "description": "AI 활용 현황(ADR 0115) — 수만. 이름 · 값은 없다."
@@ -63777,14 +64760,20 @@
             "title": "Gte"
           },
           "lt": {
-            "type": "string",
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
             "title": "Lt"
           }
         },
         "type": "object",
         "required": [
-          "gte",
-          "lt"
+          "gte"
         ],
         "title": "RangeOut",
         "description": "날짜 칸의 범위 조건 — `f.<칸>.gte` · `f.<칸>.lt` 로 그대로 쓴다."
@@ -63987,6 +64976,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",
@@ -64819,6 +65825,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",
@@ -66779,6 +67802,16 @@
             },
             "type": "array",
             "title": "Errors"
+          },
+          "restrictions": {
+            "type": "integer",
+            "title": "Restrictions",
+            "default": 0
+          },
+          "fingerprint": {
+            "type": "string",
+            "title": "Fingerprint",
+            "default": ""
           }
         },
         "type": "object",
@@ -71762,6 +72795,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "split": {
             "anyOf": [
               {
@@ -71788,6 +72838,16 @@
             "type": "boolean",
             "title": "Composition",
             "default": false
+          },
+          "trimmed": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/SeriesTrimOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         },
         "type": "object",
@@ -71813,6 +72873,53 @@
           "lines_truncated"
         ],
         "title": "SeriesOut"
+      },
+      "SeriesTrimOut": {
+        "properties": {
+          "max_periods": {
+            "type": "integer",
+            "title": "Max Periods"
+          },
+          "periods_total": {
+            "type": "integer",
+            "title": "Periods Total"
+          },
+          "shown_from": {
+            "type": "string",
+            "format": "date",
+            "title": "Shown From"
+          },
+          "earliest": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Earliest"
+          },
+          "dropped_cells": {
+            "type": "integer",
+            "title": "Dropped Cells"
+          },
+          "dropped_count": {
+            "type": "integer",
+            "title": "Dropped Count"
+          }
+        },
+        "type": "object",
+        "required": [
+          "max_periods",
+          "periods_total",
+          "shown_from",
+          "dropped_cells",
+          "dropped_count"
+        ],
+        "title": "SeriesTrimOut",
+        "description": "기간이 상한(`max_periods`)을 넘어 **최근 쪽만** 그렸다 — 그때 머리의 `truncated` 도\n참이다.\n\n빈 기간을 0 으로 채운 기간 목록은 상한까지만 편다. 예전에는 가장 이른 셀부터 펴다\n상한에서 멈춰, 날짜를 모를 때 적는 1970-01-01 접수일 하나로 일 단위 추이가 1970 ~\n1997년만 그리고 최근 자료를 말없이 버렸다(2026-12-19 점검). 자를 때는 **끝의 빈 기간**(범위\n안의 마지막 기록 뒤)부터 자르고 — 요청한 끝이 기록보다 훨씬 뒤여도 기록을 버리지 않는다 —\n그래도 넘으면 범위(`period_from`)를 안 주었을 때는 최근 쪽 상한 안의 **첫 기록부터**(줄은\n첫 기록부터다), 주었을 때는 그 범위의 최근 쪽 상한만큼 그린다. 수는 읽은 셀에서 센다."
       },
       "ServerStatusOut": {
         "properties": {
@@ -72946,6 +74053,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -73555,6 +74679,23 @@
             "type": "array",
             "title": "Link Missing"
           },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recipe": {
             "type": "string",
             "title": "Recipe"
@@ -73979,6 +75120,25 @@
           "by_kind"
         ],
         "title": "StaffSummaryOut"
+      },
+      "StateFlowDeletePlanOut": {
+        "properties": {
+          "changes": {
+            "type": "integer",
+            "title": "Changes"
+          },
+          "off": {
+            "type": "integer",
+            "title": "Off"
+          }
+        },
+        "type": "object",
+        "required": [
+          "changes",
+          "off"
+        ],
+        "title": "StateFlowDeletePlanOut",
+        "description": "흐름을 삭제하면 함께 삭제되는 기록(ADR 0121 §3 「삭제 확인에 그 수」) — 객체의 값 · 감사\n기록은 그대로다."
       },
       "StateFlowIn": {
         "properties": {
@@ -74582,6 +75742,27 @@
             "type": "integer",
             "title": "Other Count"
           },
+          "later_groups": {
+            "type": "integer",
+            "title": "Later Groups",
+            "default": 0
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
+          },
           "recent": {
             "type": "boolean",
             "title": "Recent",
@@ -74956,6 +76137,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "dims": {
             "items": {
@@ -76359,6 +77557,10 @@
             },
             "type": "array",
             "title": "Memberships"
+          },
+          "sees_everything": {
+            "type": "boolean",
+            "title": "Sees Everything"
           }
         },
         "type": "object",
@@ -76370,7 +77572,8 @@
           "is_system_admin",
           "must_change_password",
           "home_workspace_slug",
-          "memberships"
+          "memberships",
+          "sees_everything"
         ],
         "title": "UserOut"
       },
@@ -76565,6 +77768,11 @@
             "type": "boolean",
             "title": "Applies To Me"
           },
+          "stranded": {
+            "type": "boolean",
+            "title": "Stranded",
+            "default": false
+          },
           "created_by_label": {
             "anyOf": [
               {
@@ -76673,6 +77881,28 @@
           "name": {
             "type": "string",
             "title": "Name"
+          },
+          "is_active": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Is Active"
+          },
+          "member_count": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Member Count"
           }
         },
         "type": "object",
@@ -76694,6 +77924,20 @@
           "total": {
             "type": "integer",
             "title": "Total"
+          },
+          "workspace_choices": {
+            "anyOf": [
+              {
+                "items": {
+                  "$ref": "#/components/schemas/ViewRestrictionWorkspaceOut"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Workspace Choices"
           }
         },
         "type": "object",
@@ -77474,6 +78718,16 @@
           "count": {
             "type": "integer",
             "title": "Count"
+          },
+          "opt_in": {
+            "type": "boolean",
+            "title": "Opt In",
+            "default": false
+          },
+          "hint": {
+            "type": "string",
+            "title": "Hint",
+            "default": ""
           }
         },
         "type": "object",
@@ -77861,6 +79115,11 @@
           "blocks_delete": {
             "type": "boolean",
             "title": "Blocks Delete"
+          },
+          "how": {
+            "type": "string",
+            "title": "How",
+            "default": ""
           }
         },
         "type": "object",
@@ -78640,6 +79899,23 @@
             },
             "type": "array",
             "title": "Link Missing"
+          },
+          "later_count": {
+            "type": "integer",
+            "title": "Later Count",
+            "default": 0
+          },
+          "later_from": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Later From"
           },
           "recipe": {
             "type": "string",

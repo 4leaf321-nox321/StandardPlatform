@@ -960,6 +960,15 @@ def _moved_away(user: User, since: datetime) -> ColumnElement[bool]:
     자격에게는 그 객체가 처음 보이는 것이고(보통 행으로 온다), 둘 다 못 보면 아무것도 안
     간다(식별자도 안 샌다).
 
+    **전역에서 옮겨 간 것은 지금 행이 그 사람의 타입 · 값 규칙(열람 제한, ADR 0112)에 안 걸릴
+    때만** 보이던 것으로 친다. 규칙의 소유 부서 예외는 내 부서 객체에만 있어 전역 객체도 규칙에
+    가려지는데, 「전역은 누구나 보던 것」 으로 쳤더니 규칙으로 한 번도 못 보던 전역 객체를
+    부서로 옮긴 뒤 since 로 부르면 그 식별자 · 옛 식별자 · 상태가 무덤으로 나갔다 — since 에
+    아무 시각이나 넣어 그동안 옮긴 것 전부를 훑을 수 있었다(2026-12-19 점검). 지금 규칙에
+    걸리는 것은 무덤을 안 보낸다 — 값 규칙으로 새로 가려진 객체에 빠짐 표식을 안 보내는
+    것(ADR 0112 「하지 않은 것」)과 같은 쪽이다. 내 부서에서 옮겨 간 것은 그대로다 — 내 부서
+    객체는 규칙과 상관없이 보였다.
+
     부서 통폐합(`objects/services._move_objects`)도 옮긴 객체마다 기록을 남긴다 — 예전에는
     통폐합 한 줄뿐이라 여기 안 걸렸고, 원본 부서만 보던 수신 측은 옮겨 간 객체를 영영 살아
     있는 것으로 들었다(2026-10-08). 객체마다의 기록이라 이 물음은 객체 id 하나로 감사 기록의
@@ -970,12 +979,14 @@ def _moved_away(user: User, since: datetime) -> ColumnElement[bool]:
     )
     change = AuditEntry.changes["owner_workspace_id"]
     before = change["before"].astext
+    kept = viewlimits.limits_of(user).rules_clause(ObjectInstance)
+    from_global = before.is_(None) if kept is None else and_(before.is_(None), kept)
     return exists().where(
         AuditEntry.target_table == "objects",
         AuditEntry.target_id == ObjectInstance.id,
         AuditEntry.created_at > since,
         AuditEntry.changes.has_key("owner_workspace_id"),
-        or_(before.is_(None), before.in_(mine)),
+        or_(from_global, before.in_(mine)),
     )
 
 

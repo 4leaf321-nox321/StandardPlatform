@@ -30,7 +30,16 @@ from sqlalchemy.orm import Session
 from app.modules.accounts.models import User
 from app.modules.files import services as files_services
 from app.modules.flows import services as flow_services
-from app.modules.objects import aliases, documents, links, proposals, rewrite, system
+from app.modules.objects import (
+    aliases,
+    documents,
+    keylock,
+    links,
+    proposals,
+    rewrite,
+    services,
+    system,
+)
 from app.modules.objects import edges as edge_rule
 from app.modules.objects import relations as rel
 from app.modules.objects.models import (
@@ -309,6 +318,8 @@ def _require_inline(
     if int(db.scalar(select(func.count()).select_from(bounded)) or 0) <= REWRITE_INLINE:
         return
     path = f"/api/objects/{object_type.slug}/{row.id}/{job}/job"
+    # 이 말의 모양은 objects/review._INLINE_NAMED 가 읽어 결정 기록의 이름을 가린다 — 말을
+    # 바꾸면 정규식도 함께.
     raise Conflict(
         code("OBJECTS", 96),
         f"{row.label}을(를) 가리키는 것이 {REWRITE_INLINE:,}건을 넘어 {what}을(를) 작업으로 "
@@ -416,6 +427,136 @@ def _lock_for_rewrite(db: Session, row: ObjectInstance, *also: ObjectInstance) -
     ).all()
     if any(one.deleted_at is not None for one in (row, *also)):
         raise NotFound(code("OBJECTS", 11), "객체를 찾을 수 없습니다.")
+
+
+# --- 병합의 빈 칸 채우기와 유일 값 ------------------------------------------------------
+#
+# 병합은 진 쪽 값으로 이긴 쪽의 빈 칸을 채운다. 유일 칸이면 그 값을 든 것은 진 쪽뿐이고 진
+# 쪽은 같은 트랜잭션에서 지워지므로 겹치지 않는다 — **범위가 같을 때만**(전사 · 같은 부서).
+# 범위가 부서인 타입을 부서를 넘어 병합하면 진 쪽 부서의 값이 이긴 쪽 부서로 넘어가 거기 있던
+# 같은 값과 겹쳤고, 그 뒤 두 객체의 어느 칸을 수정해도 유일 검사가 거절했다(OBJECTS-0005,
+# 2026-12-19 점검). 그래서 그 값은 이긴 쪽 범위로 잠그고 견준 뒤, 겹치면 그 칸만 채우지 않고
+# 응답 · 기록에 「채우지 않은 칸」 으로 남긴다 — 병합은 막지 않는다(진 쪽의 값은 지운 진 쪽에
+# 남는다).
+
+#: 채우지 않은 까닭 — 이긴 쪽 부서에 같은 값이 이미 있다.
+UNFILLED_TAKEN = "이긴 쪽의 부서에 같은 값이 이미 있습니다"
+#: 채우지 않은 까닭 — 잠근 뒤 다시 읽으니 진 쪽 값이나 이긴 쪽 부서가 바뀌어, 잠그지 않은
+#: 값이다.
+UNFILLED_CHANGED = "병합하는 사이 값이나 부서가 바뀌어 확인하지 못했습니다"
+#: 빈 값 — 채울 값도, 유일 검사도 보지 않는다.
+_EMPTY: tuple[Any, ...] = (None, "", [])
+
+
+@dataclass
+class _FillHold:
+    """병합이 채울 수 있는 유일 값 가운데 **이긴 쪽 범위로 잠근 것**(`_hold_fill_values`)."""
+
+    workspace_id: uuid.UUID | None
+    """잠근 범위 — 이긴 쪽의 부서."""
+    values: dict[str, str] = field(default_factory=dict)
+    """칸 키 → 잠근 값(저장된 글자, `services.stored_text`)."""
+
+
+def _unique_defs(db: Session, object_type: ObjectType) -> dict[str, PropertyDef]:
+    """범위가 부서인 타입의 유일 칸 — 그 밖의 타입은 병합이 범위를 넘을 일이 없다."""
+    if object_type.key_scope != "workspace":
+        return {}
+    return {one.key: one for one in services.properties_of(db, object_type.id) if one.unique}
+
+
+def _crosses(object_type: ObjectType, row: ObjectInstance, target: ObjectInstance) -> bool:
+    """진 쪽과 이긴 쪽의 유일 범위가 다른가 — 범위가 부서인 타입을 부서를 넘어 병합할 때."""
+    return (
+        object_type.key_scope == "workspace"
+        and row.owner_workspace_id != target.owner_workspace_id
+    )
+
+
+def _hold_fill_values(
+    db: Session,
+    object_type: ObjectType,
+    unique: dict[str, PropertyDef],
+    row: ObjectInstance,
+    target: ObjectInstance,
+) -> _FillHold | None:
+    """진 쪽의 유일 값을 **이긴 쪽 범위로** 잠근다 — 줄을 잠그기 전에(`keylock` 의 차례).
+
+    채울지는 줄을 잠근 뒤에야 알지만(이긴 쪽 칸이 비었나), 채울 수 있는 값은 진 쪽 유일 값의
+    부분이다 — 그 전부를 잠근다. 타입을 함께 쓰기로 먼저 잡고 두 객체의 부서와 진 쪽 값을
+    (줄은 잠그지 않고) 새로 읽는다 — 그동안 부서 옮기기(혼자 쓰기)가 끼지 못한다
+    (`routes._hold_patch_values` 와 같은 차례). 범위가 같으면 잠글 것이 없다(위 설명)."""
+    if not unique:
+        return None
+    keylock.hold_type_shared(db, object_type)
+    fresh = {
+        found_id: (workspace_id, properties or {})
+        for found_id, workspace_id, properties in db.execute(
+            select(
+                ObjectInstance.id, ObjectInstance.owner_workspace_id, ObjectInstance.properties
+            ).where(ObjectInstance.id.in_([row.id, target.id]))
+        )
+    }
+    if row.id not in fresh or target.id not in fresh:
+        return None
+    (loser_workspace, loser_values), (winner_workspace, _) = fresh[row.id], fresh[target.id]
+    if loser_workspace == winner_workspace:
+        return None
+    values = {
+        key: loser_values[key]
+        for key in unique
+        if key in loser_values and loser_values[key] not in _EMPTY
+    }
+    if not values:
+        return None
+    keylock.hold_values(
+        db,
+        object_type,
+        owner_workspace_id=winner_workspace,
+        defs=list(unique.values()),
+        values=values,
+    )
+    return _FillHold(
+        workspace_id=winner_workspace,
+        values={key: services.stored_text(value) for key, value in values.items()},
+    )
+
+
+def _unfilled(
+    db: Session,
+    object_type: ObjectType,
+    unique: dict[str, PropertyDef],
+    hold: _FillHold | None,
+    row: ObjectInstance,
+    target: ObjectInstance,
+    key: str,
+    value: Any,
+) -> dict[str, str] | None:
+    """이긴 쪽 빈 칸 `key` 를 진 쪽 값으로 채우면 안 되는가 — 채우지 않을 칸이면 그 줄(칸
+    키 · 이름 · 까닭 — **값은 싣지 않는다**: 응답 · 기록을 읽는 사람이 열람 제한으로 그 칸을
+    못 볼 수 있다), 채워도 되면 None. 줄을 잠근 뒤의 값으로 부른다."""
+    definition = unique.get(key)
+    if definition is None or value in _EMPTY or not _crosses(object_type, row, target):
+        return None
+    out = {"key": key, "label": definition.label}
+    if (
+        hold is None
+        or hold.workspace_id != target.owner_workspace_id
+        or hold.values.get(key) != services.stored_text(value)
+    ):
+        return {**out, "reason": UNFILLED_CHANGED}
+    try:
+        services.require_unique_properties(
+            db,
+            object_type,
+            [definition],
+            {key: value},
+            owner_workspace_id=target.owner_workspace_id,
+            exclude_id=target.id,
+        )
+    except Conflict:
+        return {**out, "reason": UNFILLED_TAKEN}
+    return None
 
 
 def _rewrite_property_refs(
@@ -563,7 +704,7 @@ def merge_into(
     target: ObjectInstance,
     *,
     inline: bool = True,
-) -> dict[str, int]:
+) -> dict[str, Any]:
     """row 를 target 에 합친다 — 참조·관계를 옮기고 row 는 `merged_into` 로 남긴다.
 
     **같은 타입끼리만.** 공급사를 부품에 합치면 그것을 가리키던 「공급사」 칸이 부품을
@@ -571,6 +712,8 @@ def merge_into(
 
     옮기다 겹치는 관계(target 에 이미 같은 선이 있거나, 자기 자신으로 가는 선)는
     버린다 — 두 겹으로 남기면 그것은 병합이 아니라 복제다.
+
+    돌려주는 것은 옮긴 수와 `unfilled`(채우지 않은 칸 — 칸 키 · 이름 · 까닭의 목록)다.
     """
     if target.id == row.id:
         raise Conflict(code("OBJECTS", 51), "자기 자신에게는 합칠 수 없습니다.")
@@ -581,6 +724,10 @@ def merge_into(
     )
     if inline:
         _require_inline(db, row, object_type, what="합치기", job="merge")
+    # 부서를 넘는 병합이면 진 쪽 유일 값을 이긴 쪽 범위로 먼저 잠근다 — 값 잠금이 줄 잠금보다
+    # 먼저다(`keylock` 의 차례). 채울지는 아래 빈 칸 채우기가 정한다(`_unfilled`).
+    unique = _unique_defs(db, object_type)
+    hold = _hold_fill_values(db, object_type, unique, row, target)
     # 둘과 가리키는 것 전부를 id 차례로 잠근다 — 아래가 이긴 쪽의 칸을 읽어 통째로 쓴다.
     _lock_for_rewrite(db, row, target)
     # 까닭에 이름을 싣지 않는다 — 가리키던 객체 · 이긴 쪽의 이력에 서고, 그것을 읽는 사람이
@@ -628,6 +775,9 @@ def merge_into(
         kind = kinds.get(edge.relation)
         if kind is not None:
             # 이 선은 아직 지는 쪽에 걸려 있어 이긴 쪽 기준의 개수·순환 검사에 안 세어진다.
+            # 끝을 잠그지 않는다(`lock=False`) — 선을 옮겨도 상대 끝의 개수는 그대로이고, 느는
+            # 끝(이긴 쪽)은 `_lock_for_rewrite` 가 이미 FOR UPDATE 로 쥐었다. 잠그면 선마다
+            # 문장이 하나씩 늘고(선이 수만인 병합 작업) id 차례 밖의 잠금이 생긴다.
             try:
                 rel.require_cardinality(
                     db,
@@ -637,6 +787,7 @@ def merge_into(
                     valid_from=edge.valid_from,
                     valid_to=edge.valid_to,
                     skip=edge.id,
+                    lock=False,
                 )
                 rel.require_no_cycle(db, kind, src, dst)
             except AppError:
@@ -659,7 +810,13 @@ def merge_into(
             continue
         if kind is not None:
             try:
-                rel.require_cardinality(db, kind, src_id, dst_id)
+                # 위 관계와 같은 까닭으로 잠그지 않는다 — 원 표 끝의 개수는 그대로다. **옮기는
+                # 그 선 자신은 빼고 센다**(`skip_link` — 위 관계의 `skip` 과 같다). 아직 진
+                # 쪽에 걸려 있어, 안 빼면 바뀌지 않는 원 표 끝에서 그 선 자신이 세어져 부서
+                # 쪽이 하나만인 종류의 선을 다른 선이 없는데도 버렸다(2026-12-19 점검).
+                rel.require_cardinality(
+                    db, kind, src_id, dst_id, skip_link=link.id, lock=False
+                )
             except AppError:
                 db.delete(link)
                 dropped_edges += 1
@@ -674,11 +831,18 @@ def merge_into(
     # 제안된 관계(ADR 0042)도 이긴 쪽으로 — 같은 열린 제안이 되거나 자기 자신으로 가면 버린다.
     proposals_moved, proposals_dropped = proposals.move_on_merge(db, row, target)
 
-    # 지는 쪽의 비어 있는 칸을 이긴 쪽이 채운다 — 값이 있는 칸은 이긴 쪽이 맞다.
+    # 지는 쪽의 비어 있는 칸을 이긴 쪽이 채운다 — 값이 있는 칸은 이긴 쪽이 맞다. 부서를 넘는
+    # 병합에서 이긴 쪽 부서에 같은 값이 있는 유일 칸은 채우지 않고 남긴다(위 「병합의 빈 칸
+    # 채우기와 유일 값」).
     before = dict(target.properties or {})
     filled = dict(before)
+    unfilled: list[dict[str, str]] = []
     for key, value in (row.properties or {}).items():
-        if key not in filled or filled[key] in (None, "", []):
+        if key not in filled or filled[key] in _EMPTY:
+            refused = _unfilled(db, object_type, unique, hold, row, target, key, value)
+            if refused is not None:
+                unfilled.append(refused)
+                continue
             filled[key] = value
     if filled != before:
         target.properties = filled
@@ -723,6 +887,8 @@ def merge_into(
             "proposals_dropped": proposals_dropped,
             **carried,
             **audit.diff({"properties": before}, {"properties": target.properties or {}}),
+            # 채우지 않은 칸 — 칸 키 · 이름 · 까닭(값은 싣지 않는다, `_unfilled`).
+            **({"unfilled": unfilled} if unfilled else {}),
             BECAUSE: marker,
         },
         reason=MERGED_INTO,
@@ -733,6 +899,7 @@ def merge_into(
         "relations_moved": moved_edges,
         "relations_dropped": dropped_edges,
         **{key: value for key, value in carried.items() if isinstance(value, int)},
+        "unfilled": unfilled,
     }
 
 

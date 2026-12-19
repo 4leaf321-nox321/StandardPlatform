@@ -41,6 +41,8 @@ import { ObjectHistory } from '@/modules/objects/ObjectHistory'
 import { DocumentPanel } from '@/modules/objects/DocumentPanel'
 import { isStaleEdit } from '@/modules/objects/staleEdit'
 import { ApiError } from '@/shared/api/client'
+import { useOptionalAuth } from '@/shared/auth/AuthContext'
+import { seesEverything } from '@/shared/auth/roles'
 import { EmptyState } from '@/shared/components/EmptyState'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { PageHeader } from '@/shared/components/PageHeader'
@@ -90,6 +92,12 @@ function ObjectProfile() {
   // 고를 것을 걸러 줄 수 있다.**
   const schema = useResource(() => ontologyApi.schema(), [])
   const objectType = schema.data?.types.find((one) => one.slug === typeSlug)
+  /**
+   * 그래프 지표(밤에 센 값)를 묻나 — 모든 부서 · 모든 칸을 보는 사람만(로그인 정보). 그 밖의 사람에게는
+   * 서버가 늘 403 이라, 묻던 때는 상세를 열 때마다 요청 하나와 콘솔 오류가 쌓였다(2026-12-19 점검).
+   * 로그인 정보가 없는 자리(시험)에서는 묻지 않는다.
+   */
+  const graphMetrics = seesEverything(useOptionalAuth()?.user)
 
   const [editing, setEditing] = useState(false)
   const [label, setLabel] = useState('')
@@ -585,7 +593,7 @@ function ObjectProfile() {
           {!isSystem && <AxisProfile typeSlug={typeSlug} objectId={objectId} />}
 
           {/* 그래프 지표 — 밤에 센 기대는 수 · 다리 역할 · 무리 · 비슷한 것(ADR 0067). 센 것이 없으면 안 그린다. */}
-          {!isSystem && (
+          {!isSystem && graphMetrics && (
             <GraphMetricsPanel
               objectId={objectId}
               relationLabels={Object.fromEntries(

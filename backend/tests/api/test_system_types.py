@@ -434,8 +434,16 @@ def test_부서를_지우기_전에_이은_객체를_센다(
     db.commit()
     w = _world(client, admin)
     _link(client, admin, w["part"], w["bolt"]["id"], w["kind"], str(other.id))
+    _dept, owned = _part_with_owner(client, admin)
+    _make_object(client, admin, owned, label="너트", properties={"owner": str(other.id)})
     refs = client.get(f"/api/workspaces/{other.slug}/references", headers=admin.headers).json()
     assert any(r["table"] == "object_links" and r["count"] == 1 for r in refs)
+    rows = {r["table"]: r for r in refs}
+    assert rows["objects.properties"]["count"] == 1, rows
+    # 자료 이동은 관계 선 · 참조 칸을 옮기지 않는다(값이라 고쳐야 한다) — 삭제 창이 「자료
+    # 이동으로 넘기면 빠진다」 고만 하지 않게 정리하는 길을 함께 준다(2026-12-19 재점검).
+    assert "관계를 해제" in rows["object_links"]["how"], rows["object_links"]
+    assert "다른 부서로 수정" in rows["objects.properties"]["how"], rows["objects.properties"]
 
 
 # --- 승격 --------------------------------------------------------------------

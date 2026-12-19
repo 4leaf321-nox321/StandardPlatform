@@ -724,6 +724,8 @@ def repin(
         by_id = {one.id: one for one in mine}
         strangers = [str(one) for one in relation_ids if one not in by_id]
         if strangers:
+            # 이 말의 모양은 lineage_review._STRANGER_NAMED 가 읽어 결정 기록의 이름을
+            # 가린다 — 말을 바꾸면 정규식도 함께.
             raise NotFound(
                 code("OBJECTS", 135),
                 f"{derived.label}의 원천 계보 선이 아닙니다: {', '.join(strangers)} — "

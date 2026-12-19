@@ -30,6 +30,10 @@ def register(api: APIRouter) -> None:
     # 타입의 키(`tools` · `defect_types` …)는 코드에 박혀 있어, 이름을 바꾸면 확장이 빈 칸을
     # 읽는다.
     extension_points.register_type_guard(services.held_types)
+    # **부서를 지우려 하면 연계 · 인력 · 인프라가 걸린다** — 세 표 모두 FK 가 RESTRICT
+    # 라, 등록하지 않으면 부서 삭제 확인은 「지워도 잃는 자료가 없습니다」 를 말하고 DB 가
+    # 거절한다.
+    extension_points.register_workspace_reference(services.workspace_reference)
     # **기계 자격(PAT)으로 고치려면 이 범위가 있어야 한다.** 등록하지 않으면 어떤 토큰으로도
     # 못 고친다(모르는 것은 막는다) — 읽기는 `read` 로 된다. 토큰을 만들 때 고르는 값이라,
     # 평범한 읽기 토큰은 이 확장을 못 고친다. MCP 도 이 길로 붙는다.

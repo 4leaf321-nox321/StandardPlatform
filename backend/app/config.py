@@ -489,6 +489,15 @@ class Settings(BaseSettings):
     아무 경로나 읽게 두면 데이터 소스 화면이 서버의 모든 파일을 읽는 문이 된다 — 그래서
     이 폴더 아래만. 운영에서는 bind-mount 된 곳(예: `/data/filestore/incoming`)을 적고,
     바깥 시스템이 거기로 파일을 떨어뜨리게 한다."""
+    datasource_file_max_bytes: int = 100 * 1024 * 1024
+    """데이터 소스가 **받는 파일 한 개**(URL · `datasource_dir` 아래)의 상한 — 100MB. 밝힌
+    크기(Content-Length · 파일 크기)가 넘으면 몸통을 받기 전에, 밝히지 않았으면 받다가 넘는
+    자리에서 멈춘다(`datasources/fetchers.py`). 상한이 없던 때는 원천의 내보내기가 200만 행
+    (약 200MB)으로 커지면 동기화도 「미리 보기」 도 파일 전체를 받아 모든 행을 만든 뒤에야
+    5만 행 상한으로 끊었다 — 15MB · 10만 행 CSV 에서 5행 미리 보기가 메모리 157MB 를 썼다
+    (2026-12-19 점검 D7). CSV · Excel 은 5만 행 + 1 에서 읽기를 멈추지만 JSON · Excel 은 파일
+    전체를 메모리에 올려 푼다 — 그래서 표 파일 업로드(`job_file_max_bytes`)와 같은 크기다.
+    0 이면 안 본다."""
 
     backup_dir: Path | None = None
     """백업 스크립트(`deploy/backup.sh`)가 덤프를 남기는 폴더.
@@ -609,8 +618,11 @@ class Settings(BaseSettings):
         return f"/{cleaned}" if cleaned else ""
 
     login_delay_after: int = 5
-    """같은 계정의 로그인 실패가 이 횟수부터 응답을 늦춘다. **잠그지 않는다** —
-    관리자 복구가 서버 콘솔뿐인 시스템에서 잠금은 자해다."""
+    """같은 아이디(계정이 있든 없든)의 로그인 실패가 이 횟수부터, 실패할 때마다 그
+    아이디의 다음 시도를 `LOGIN_DELAY_STEP_SECONDS` 씩 늘려(`LOGIN_DELAY_MAX_SECONDS`
+    까지) 받지 않는다 — 비밀번호를 견주지 않고 곧바로 429 · `Retry-After`. **잠그지
+    않는다** — 관리자 복구가 서버 콘솔뿐인 시스템에서 잠금은 자해다(2026-12-19 점검
+    B2 · B8 전에는 그 요청을 재워 늦췄다)."""
     login_delay_step_seconds: int = 2
     login_delay_max_seconds: int = 30
     login_failure_window_minutes: int = 15

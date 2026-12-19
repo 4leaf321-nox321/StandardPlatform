@@ -8,13 +8,14 @@
  * 답이 선다).
  *
  * 남긴 수는 남긴 사람에게 보이던 부서로 센 것이라, 그만큼 보는 사람만 연다. 못 여는 것은 수만
- * 말한다.
+ * 말한다 — 그중 내가 남겼거나 저장한 분석을 수정할 수 있어 삭제할 수 있는 것은 본문 없이 따로
+ * 보인다(삭제는 본문을 보이지 않는다 — 상한이 찼을 때 비울 길).
  */
 
 import { useState } from 'react'
 import { ArrowLeft, Trash2 } from 'lucide-react'
 
-import type { KeptResult, Metric, SavedAnalysis } from '@/modules/metrics/api'
+import type { KeptHidden, KeptResult, Metric, SavedAnalysis } from '@/modules/metrics/api'
 import { metricsApi } from '@/modules/metrics/api'
 import { KeptResultContext, savedRead } from '@/modules/metrics/analysis/common'
 import { RecipeView } from '@/modules/metrics/analysis/RecipeView'
@@ -122,9 +123,10 @@ export function KeptResultsDialog({ metric, saved, onClose, onChanged }: ListPro
   const [opened, setOpened] = useState<KeptResult | null>(null)
   const [opening, setOpening] = useState(false)
   const [error, setError] = useState<Error | null>(null)
-  const [removing, setRemoving] = useState<KeptResult | null>(null)
+  const [removing, setRemoving] = useState<KeptResult | KeptHidden | null>(null)
   const items = listed.data?.items ?? []
   const hidden = listed.data?.hidden ?? 0
+  const deletable = listed.data?.hidden_deletable ?? []
 
   async function open(one: KeptResult) {
     setOpening(true)
@@ -194,8 +196,38 @@ export function KeptResultsDialog({ metric, saved, onClose, onChanged }: ListPro
             )}
             {hidden > 0 && (
               <p className="text-muted-foreground text-xs">
-                남긴 사람이 보던 부서를 내가 다 보지 못해 열 수 없는 결과가 {hidden}개 더 있습니다.
+                남긴 사람만큼 보지 못해(보던 부서를 다 보지 못하거나 열람 제한이 더 걸려) 열 수 없는
+                결과가 {hidden}개 더 있습니다.
+                {deletable.length > 0 &&
+                  ` 그중 내가 남겼거나 이 저장한 분석을 수정할 수 있는 ${deletable.length}개는 열지 않고 삭제할 수 있습니다.`}
               </p>
+            )}
+            {deletable.length > 0 && (
+              <ul
+                className="text-muted-foreground divide-y text-sm"
+                aria-label="열 수 없는 남긴 결과 목록"
+              >
+                {deletable.map((one) => (
+                  <li key={one.id} className="flex flex-wrap items-center gap-x-3 gap-y-1 py-2">
+                    <span className="tabular-nums">{shownDateTime(one.created_at)}</span>
+                    <span className="text-xs">
+                      {one.mine ? '나' : one.created_by_label || '(삭제된 사용자)'}
+                    </span>
+                    <span className="min-w-0 flex-1 break-words">
+                      {one.note || '(열 수 없는 결과)'}
+                    </span>
+                    <Button
+                      size="icon"
+                      variant="ghost"
+                      className="size-7"
+                      aria-label={`${shownDateTime(one.created_at)} 에 남긴 결과 삭제`}
+                      onClick={() => setRemoving(one)}
+                    >
+                      <Trash2 className="size-4" aria-hidden />
+                    </Button>
+                  </li>
+                ))}
+              </ul>
             )}
           </div>
         )}

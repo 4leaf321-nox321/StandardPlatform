@@ -83,6 +83,9 @@ def _walk(
         "requests",
         types.SimpleNamespace(get=_get, RequestException=OSError, Response=_Response),
     )
+    # 5xx 를 다시 시도하는 사이의 기다림(2초 · 4초)은 건너뛴다 — 시험장의 503 은 그대로
+    # 계속된다.
+    monkeypatch.setattr(kit, "time", types.SimpleNamespace(sleep=lambda _seconds: None))
     compare, dump = _load("compare"), _load("dump_reference")
     out = tmp_path / "out"
     config = tmp_path / "config.ini"
@@ -93,11 +96,25 @@ def _walk(
     while True:
         info = _post(f"{server}/_step")
         args = ["--config", str(config)] + (["--full"] if info["run"] == "처음부터" else [])
-        code = kit.main(args)
+        try:
+            code = kit.main(args)
+        except SystemExit as stopped:
+            # 멈춤(연결 · 서버 오류)은 까닭을 찍고 sys.exit 로 끝난다 — 프로세스라면 끝나는
+            # 값이 1 이다.
+            code = stopped.code if isinstance(stopped.code, int) else 1
         expected = compare.fetch_expected(server)
         yield info, code, compare.diff(expected, dump.dump(out))
         if info["step"] == info["last_step"]:
             return
+
+
+#: 단계의 기대 결과 → 참고 구현의 끝나는 값(README 「끝나는 값」).
+EXIT = {"정상": 0, "실패": 1, "확인 필요": 2}
+
+
+def _skipping_empty(save: Any) -> Any:
+    """비운 기준 시각은 저장하지 않는 `save_state` — 비운 것을 메모리에만 두던 옛 키트."""
+    return lambda cfg, state: save(cfg, state) if state else None
 
 
 def test_참고_구현은_시험장_전_단계를_통과한다(
@@ -108,8 +125,8 @@ def test_참고_구현은_시험장_전_단계를_통과한다(
     for info, code, problems in _walk(server, tmp_path, kit, monkeypatch):
         seen += 1
         assert problems == [], (info["step"], info["title"], problems)
-        assert code == (0 if info["expect_status"] == "정상" else 2), info
-    assert seen == 9
+        assert code == EXIT[info["expect_status"]], info
+    assert seen == 11
 
 
 @pytest.mark.parametrize(
@@ -136,6 +153,11 @@ def test_참고_구현은_시험장_전_단계를_통과한다(
             "다른 타입으로 옮긴 것을 모른다",
             lambda kit: setattr(kit, "moved_types", lambda catalog: {}),
             9,
+        ),
+        (
+            "정의 판이 바뀌어 비운 기준 시각을 받기 전에 저장하지 않는다",
+            lambda kit: setattr(kit, "save_state", _skipping_empty(kit.save_state)),
+            11,
         ),
     ],
 )

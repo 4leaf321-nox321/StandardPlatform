@@ -68,6 +68,14 @@ class SeriesSet:
     excluded: dict[str, int]
     range_dropped: bool = False
     """코호트 축이라 요청의 접수 기간 범위를 쓰지 않았다 — 그렇게 말한다."""
+    later: int = 0
+    """줄에 싣지 않은 그 뒤 기간(그럴듯한 해 뒤 — 「종료 없음」 9999-12-31 · 먼 미래 오타)의
+    기록 수(`query.drawn`) — 주의로 말한다."""
+    earlier: int = 0
+    """줄이 기간 상한(`query.MAX_PERIODS`)을 넘어 **최근 쪽만** 실었을 때 그 앞 부분군의
+    기록 수(`query.line_periods`) — 주의로 말한다."""
+    earliest: date | None = None
+    """그 앞 부분군 가운데 가장 이른 것 — 1970-01-01 같은 「모름」 값인지 말하려고."""
 
     @property
     def per(self) -> float:
@@ -167,14 +175,20 @@ def read(
     keys = sorted(grouped, key=lambda one: -sum(weight[one].values()))
     other_groups = max(0, len(keys) - limit)
     keys = keys[:limit]
-    every = sorted({when for bucket in grouped.values() for when in bucket})
+    # 줄은 첫 기록부터 그럴듯한 해 안의 마지막 기록(과 대수)까지 — 그 뒤 기간(「종료 없음」
+    # 9999-12-31)은 줄의 끝을 정하지 않고 싣지도 않는다(`query.drawn`, 주의로 말한다). 기간
+    # 상한을 넘으면 마지막 기록 뒤(대수만 있는 기간)부터 자르고 최근 쪽 상한 안의 첫
+    # 기록부터다(`query.line_periods`) — 그 앞(날짜를 모를 때 적는 1970-01-01 같은 값)은 싣지
+    # 않고 주의로 말한다. 예전에는 앞에서부터 상한에서 끊겨 관리도 · 변화점 · 「눈여겨볼 것」 ·
+    # 경보가 1997년까지만 보고 오늘을 못 봤다(2026-12-19 점검).
+    every, later = query.drawn(when for bucket in grouped.values() for when in bucket)
     timeline: list[date] = []
     if every:
-        end = axes.next_period(every[-1], grain)
         exposed = _last_exposed(den) if den is not None and not share else None
-        if exposed is not None:
-            end = max(end, axes.next_period(exposed, grain))
-        timeline = query.dense(every[0], end, grain)
+        timeline = query.line_periods(
+            every[0], _end_of(every[-1], exposed, grain), grain, every
+        )
+    ahead = [when for when in every if timeline and when < timeline[0]]
     labels = query.labels_for(db, built, [split], frame.cells) if split is not None else {}
     found = SeriesSet(
         axis=axis,
@@ -189,6 +203,9 @@ def read(
         other_groups=other_groups,
         excluded=excluded,
         range_dropped=dropped,
+        later=sum(bucket.get(when, 0) for bucket in grouped.values() for when in later),
+        earlier=sum(bucket.get(when, 0) for bucket in grouped.values() for when in ahead),
+        earliest=ahead[0] if ahead else None,
     )
     for key in keys:
         bucket = grouped[key]
@@ -224,9 +241,17 @@ def _cohort_ask(ask: query.Ask, dims: list[str], window: int) -> tuple[query.Ask
 
 
 def _last_exposed(den: query.Denominator) -> date | None:
-    """대수가 있는 마지막 부분군 — 줄을 거기까지 잇는다(모듈 설명)."""
+    """대수가 있는 마지막 부분군 — 줄을 거기까지 잇는다(모듈 설명). 그 뒤 기간(그럴듯한 해
+    뒤)의 대수는 줄의 끝을 밀지 않는다(`query.drawn`)."""
     found = [when for (_, when), units in den.values.items() if when is not None and units]
-    return max(found, default=None)
+    shown = query.drawn(found)[0]
+    return shown[-1] if shown else None
+
+
+def _end_of(last: date, exposed: date | None, grain: str) -> date | None:
+    """줄의 끝(「앞까지」) — 마지막 기록 · 마지막 대수 중 늦은 쪽의 다음 기간. 그것이 9999년의
+    마지막 기간이면 None(끝이 열렸다 — 달력 끝까지)."""
+    return axes.next_period(max(last, exposed) if exposed is not None else last, grain)
 
 
 def _subgroups(
@@ -257,6 +282,8 @@ def _subgroups(
             exposure = float(units)
             den_closed = query.is_closed(when, grain, den.before)
         last = query.advance(when, found.window - 1, grain) if axis == "cohort" else when
+        # 창의 끝이 달력 끝을 넘으면(9999년 코호트) 닫히지 않는다 — `is_closed` 가 None
+        # 을 본다.
         closed = query.is_closed(last, grain, found.frame.before) and den_closed
         if not closed:
             found.excluded["open"] += count
@@ -295,6 +322,8 @@ class Totals:
     excluded: dict[str, int]
     other_groups: int = 0
     range_dropped: bool = False
+    later: int = 0
+    """합에 안 든 그 뒤 기간(그럴듯한 해 뒤)의 기록 수 — `SeriesSet.later` 와 같다."""
 
     @property
     def per(self) -> float:
@@ -366,21 +395,33 @@ def totals(
     )
     if not whens:
         return found
-    first, end = min(whens), axes.next_period(max(whens), grain)
+    # 그 뒤 기간(그럴듯한 해 뒤)은 줄의 끝을 정하지 않고 합에도 안 든다(`read` 와 같다 —
+    # `query.drawn`). 그 기록 수는 주의로 말한다.
+    shown, later = query.drawn(whens)
+    found.later = sum(
+        cell.count
+        for cell in frame.cells
+        if (cell.cohort if axis == "cohort" else cell.period) in later
+    )
+    first = shown[0]
+    exposed: date | None = None
     if not share:
         assert den_in is not None
         exposed = _den_last(db, user, den, den_in, ask, axis)
-        if exposed is not None:
-            end = max(end, axes.next_period(exposed, grain))
+    end = _end_of(shown[-1], exposed, grain)
     # 닫힘은 시간에 따라 한 번만 바뀐다(앞은 닫히고 뒤는 열린다) — 처음 열린 부분군에서 끊는다.
+    # 9999년의 마지막 기간은 닫히지 않으므로(`query.is_closed`) 그 다음을 셀 일이 없다.
     cut = first
-    while cut < end and _whole(found, cut):
-        cut = axes.next_period(cut, grain)
+    while (end is None or cut < end) and _whole(found, cut):
+        after = axes.next_period(cut, grain)
+        if after is None:
+            break
+        cut = after
     if axis == "cohort":
-        stop = min(end, ask.cohort_to) if ask.cohort_to is not None else end
+        stop = _earlier(end, ask.cohort_to)
         found.ask = replace(ask, cohort_from=first, cohort_to=stop)
     else:
-        stop = min(end, ask.period_to) if ask.period_to is not None else end
+        stop = _earlier(end, ask.period_to)
         found.ask = replace(ask, period_from=first, period_to=stop)
     if share:
         found.groups, den.truncated = _share_totals(
@@ -395,10 +436,19 @@ def totals(
     found.excluded["open"] = sum(one.open for one in found.groups)
     # 건 보기는 닫힌 부분군만 — 열린 부분군의 기록은 수에 안 들었다.
     if axis == "cohort":
-        found.ask = replace(found.ask, cohort_to=min(cut, stop))
+        found.ask = replace(found.ask, cohort_to=_earlier(cut, stop))
     else:
-        found.ask = replace(found.ask, period_to=min(cut, stop))
+        found.ask = replace(found.ask, period_to=_earlier(cut, stop))
     return found
+
+
+def _earlier(one: date | None, other: date | None) -> date | None:
+    """「앞까지」 의 두 끝 중 이른 쪽 — None 은 끝이 열린 것(가장 늦다)."""
+    if one is None:
+        return other
+    if other is None:
+        return one
+    return min(one, other)
 
 
 def _den_last(
@@ -431,7 +481,9 @@ def _den_last(
         for cell in cells
         if cell.period is not None and (cell.measure(den.spec.measure) or 0) > 0
     ]
-    return max(found, default=None)
+    # 그 뒤 기간(그럴듯한 해 뒤)의 대수는 줄의 끝을 밀지 않는다(`query.drawn`).
+    shown = query.drawn(found)[0]
+    return shown[-1] if shown else None
 
 
 def group_drill(
@@ -511,7 +563,7 @@ def drill(
     start = (
         max(subgroup.when, ask.period_from) if ask.period_from is not None else subgroup.when
     )
-    stop = min(end, ask.period_to) if ask.period_to is not None else end
+    stop = _earlier(end, ask.period_to)
     ranged = replace(ask, period_from=start, period_to=stop)
     return query.drill(built, cell, by=("cohort",), ask=ranged, numerator=True)
 
@@ -551,6 +603,29 @@ def caveats(found: SeriesSet | Totals, caveats_: common.Caveats) -> None:
             "코호트가 덜 들어온 채 닫힌 것으로 셉니다. 코호트를 좁히려면 코호트 범위를 "
             "씁니다(cohort_from · cohort_to).",
             level="info",
+        )
+    if found.later:
+        caveats_.add(
+            "later_excluded",
+            f"{axes.PLAUSIBLE_END.year}년부터의 기간(「종료 없음」 을 9999-12-31 로 적은 값 · "
+            "날짜 오타일 수 있다)은 줄에 싣지 않았습니다 — 줄의 끝은 그 앞의 마지막 "
+            "기간입니다.",
+            level="info",
+            count=found.later,
+        )
+    if isinstance(found, SeriesSet) and found.earlier:
+        since = (
+            f"(가장 이른 기간 {axes.period_label(found.earliest.isoformat(), found.grain)})"
+            if found.earliest is not None
+            else ""
+        )
+        caveats_.add(
+            "earlier_excluded",
+            f"기간이 상한({query.MAX_PERIODS:,}기간)을 넘어 최근 쪽만 줄에 실었습니다 — "
+            f"그 앞의 기록{since}은 계산에서 제외했습니다. 날짜를 모를 때 입력하는 "
+            "1970-01-01 · 0001-01-01 같은 값일 수 있습니다 — 거르기나 기간 범위로 제외하고 "
+            "봅니다.",
+            count=found.earlier,
         )
     if found.other_groups:
         caveats_.add(

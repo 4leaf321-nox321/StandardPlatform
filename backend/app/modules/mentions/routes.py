@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import uuid
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -19,11 +19,13 @@ from app.modules.mentions.schemas import (
     DecideIn,
     DecideOut,
     DocumentNamesOut,
+    DocumentScanOut,
     ObjectMentionsOut,
     ScanOut,
     TargetsIn,
     TargetsOut,
 )
+from app.shared import querycap
 from app.shared.auth import current_user, require_system_admin
 from app.shared.request_context import get_actor_token
 
@@ -33,12 +35,18 @@ router = APIRouter(prefix="/mentions", tags=["mentions"])
 @router.get("/objects/{object_id}", response_model=ObjectMentionsOut)
 def object_mentions(
     object_id: uuid.UUID,
+    offset: int = Query(default=0, ge=0),
+    limit: int | None = Query(default=None, ge=1),
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> ObjectMentionsOut:
-    """이 객체를 언급한 문서 — 본문의 링크(`via=link`)와 사람이 연결한 이름(`via=name`), 그리고
-    이 객체의 이름이 적혔는데 아직 확인 전인 문서(`unconfirmed`). 문서를 볼 수 있는 것만."""
-    return services.object_mentions(db, user, object_id)
+    """이 객체를 언급한 문서 — 본문의 링크(`via=link`)와 사람이 연결한 이름(`via=name`)을
+    최근에 고친 문서부터 한 쪽씩(`limit` 은 100까지, 전체 수는 `mentions_total`), 그리고 이
+    객체의 이름이 적혔는데 아직 확인 전인 문서(`unconfirmed`, 최근 것부터 50건 — 전체 수는
+    `unconfirmed_total`). 문서를 볼 수 있는 것만."""
+    # 객체 상세가 열릴 때마다 부른다 — 이 요청의 질의마다 시간 상한(ADR 0031).
+    querycap.cap(db)
+    return services.object_mentions(db, user, object_id, offset=offset, limit=limit)
 
 
 @router.get("/documents/{object_id}/{key}", response_model=DocumentNamesOut)
@@ -52,18 +60,22 @@ def document_names(
     return services.document_names(db, user, object_id, key, session=get_actor_token() is None)
 
 
-@router.post("/documents/{object_id}/{key}/scan", response_model=DocumentNamesOut)
+# 작업을 넣지만 200 이다 — 답이 작업(JobOut, 202 로 돌려주는 경로들)이 아니라 문서 칸에 넣은
+# 작업을 더한 것이라, 같은 모듈의 `POST /scan`(상태 + 작업, 200)과 같은 모양이다.
+@router.post("/documents/{object_id}/{key}/scan", response_model=DocumentScanOut)
 def scan_document(
     object_id: uuid.UUID,
     key: str,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> DocumentNamesOut:
-    """이 문서를 지금 찾는다 — 그 문서를 수정할 수 있는 사람(`MENTIONS-0002`). 이름을 찾을
-    타입이 없으면 `MENTIONS-0003`."""
-    services.scan_now(db, user, object_id, key)
+) -> DocumentScanOut:
+    """이 문서를 지금 찾는다 — **작업으로**(`job`, 요청 안에서 찾지 않는다). 답의 줄은
+    작업 전의 것이고, 작업이 끝나면(`GET /api/jobs/{id}`) 다시 읽는다. 그 문서를 수정할 수
+    있는 사람(`MENTIONS-0002`). 이름을 찾을 타입이 없으면 `MENTIONS-0003`."""
+    job = services.scan_now(db, user, object_id, key)
     db.commit()
-    return services.document_names(db, user, object_id, key)
+    names = services.document_names(db, user, object_id, key)
+    return DocumentScanOut(**names.model_dump(), job=services.scan_job(job))
 
 
 @router.post("/decide", response_model=DecideOut)

@@ -18,7 +18,7 @@ import { Link } from 'react-router-dom'
 import { actionApi } from '@/modules/actions/api'
 import type { ObjectAction } from '@/modules/actions/api'
 import { MODE_LABELS, flowApi } from '@/modules/flows/api'
-import type { FlowImpact, FlowMode, FlowStep, StateFlow } from '@/modules/flows/api'
+import type { FlowDeletePlan, FlowImpact, FlowMode, FlowStep, StateFlow } from '@/modules/flows/api'
 import type { PropertyDef } from '@/modules/ontology/api'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { Button } from '@/shared/components/ui/button'
@@ -46,6 +46,20 @@ interface FlowEditDialogProps {
 }
 
 const stepKey = (from: string, to: string) => `${from}\u0000${to}`
+
+/**
+ * 삭제 확인의 말 — 함께 삭제되는 기록의 수를 세었으면 그 수를 넣는다(ADR 0121 §3 「삭제 확인에 그
+ * 수」). 수를 모르면(세는 중 · 못 셈) 무엇이 삭제되는지만 말한다.
+ */
+export function deleteMessage(plan: FlowDeletePlan | null): string {
+  if (!plan) {
+    return '이 흐름과 그 변경 기록(흐름 밖 변경 · 머문 날의 근거)을 삭제합니다. 객체의 값은 그대로입니다.'
+  }
+  if (plan.changes === 0) {
+    return '이 흐름을 삭제합니다. 쌓인 변경 기록은 없습니다. 객체의 값은 그대로입니다.'
+  }
+  return `이 흐름과 그 변경 기록 ${plan.changes.toLocaleString()}건(흐름 밖 변경 ${plan.off.toLocaleString()}건 · 머문 날의 근거)을 삭제합니다. 객체의 값은 그대로입니다.`
+}
 
 /** 흐름 밖 변경의 길별 수 · 토큰 · 예 — 미리 보기와 「막기로 바꾸기 전」 이 같이 쓴다. */
 export function ImpactSummary({
@@ -139,6 +153,12 @@ export function FlowEditDialog({
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<Error | null>(null)
   const [deleting, setDeleting] = useState(false)
+  // 삭제를 묻는 동안 — 함께 삭제되는 기록의 수를 센다. 세는 동안은 삭제하지 않는다(수를 보기 전에
+  // 누르지 않게). 못 세면 무엇이 삭제되는지만 말하고 삭제는 막지 않는다.
+  const doomed = useResource(
+    () => (deleting && flow?.id ? flowApi.deletePlan(flow.id) : Promise.resolve(null)),
+    [deleting, flow?.id],
+  )
   // 막기로 바꾸려는 있는 흐름 — 경고만으로 둔 뒤의 흐름 밖 변경을 먼저 본다.
   const toBlock = Boolean(flow?.id) && flow?.mode === 'warn' && mode === 'block'
   const since = useResource(
@@ -351,7 +371,7 @@ export function FlowEditDialog({
                           )}
                           {actionRows.map((one) => (
                             <option key={one.key} value={one.key}>
-                              행동 「{one.label}」 로만{one.is_active ? '' : '(비활성화)'}
+                              행동 「{one.label}」 로만{one.is_active ? '' : '(비활성)'}
                             </option>
                           ))}
                         </select>
@@ -406,9 +426,9 @@ export function FlowEditDialog({
             </div>
             <p className="text-muted-foreground text-xs">
               경고만은 흐름 밖 변경도 받고 기록합니다. 막기는 사람 · AI 의 수정을 거절합니다(그
-              객체의 관리자는 화면에서 사유를 적고 저장합니다). 복원 · 병합 · 파일 가져오기 · 묶음 ·
-              데이터 소스 · 이관은 막지 않고 기록만 합니다. 새 흐름은 경고만으로 두고, 기록을 본 뒤
-              막기로 바꾸기를 권합니다.
+              객체의 관리자는 화면의 수정에서 사유를 적고 저장합니다 — 만들기 · 일괄 수정은 사유로
+              넘지 않습니다). 복원 · 병합 · 파일 가져오기 · 묶음 · 데이터 소스 · 이관은 막지 않고
+              기록만 합니다. 새 흐름은 경고만으로 두고, 기록을 본 뒤 막기로 바꾸기를 권합니다.
             </p>
           </fieldset>
 
@@ -420,10 +440,8 @@ export function FlowEditDialog({
 
           {deleting && (
             <div className="border-destructive/40 space-y-2 rounded-md border p-3 text-sm">
-              <p>
-                이 흐름과 그 변경 기록(흐름 밖 변경 · 머문 날의 근거)을 삭제합니다. 객체의 값은
-                그대로입니다.
-              </p>
+              <p>{deleteMessage(doomed.stale ? null : doomed.data)}</p>
+              {doomed.error && <ErrorNotice error={doomed.error} />}
               <div className="flex justify-end gap-2">
                 <Button
                   type="button"
@@ -439,7 +457,7 @@ export function FlowEditDialog({
                   variant="destructive"
                   size="sm"
                   onClick={remove}
-                  disabled={busy}
+                  disabled={busy || doomed.loading}
                 >
                   삭제
                 </Button>

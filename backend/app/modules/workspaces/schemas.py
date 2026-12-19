@@ -88,6 +88,10 @@ class WorkspaceReferenceOut(BaseModel):
     count: int
     blocks_delete: bool
     """지우려면 먼저 정리해야 하는가. RESTRICT 도 여기 들어간다 — DB 가 거부한다."""
+    how: str = ""
+    """이 줄을 정리하는 길 — 자료 이동으로 비지 않는 줄만(하위 부서 · 관계 · 참조 칸 ·
+    디지털 트윈의 표). 비면 자료 이동으로 넘긴다(막지 않는 줄이면 넘겨야 삭제와 함께 사라지지
+    않는다)."""
 
 
 class WorkspaceContentOut(BaseModel):
@@ -100,6 +104,11 @@ class WorkspaceContentOut(BaseModel):
     kind: str
     label: str
     count: int
+    opt_in: bool = False
+    """화면이 미리 선택하지 않는다 — 건수가 있어도 사람이 골라야 옮긴다(열람 제한처럼 받을
+    부서의 구성원에게 무엇을 넓히는 종류)."""
+    hint: str = ""
+    """그 줄 아래에 적는 한 줄 — 고르면 무엇이 바뀌나."""
 
 
 class WorkspaceReassignRequest(BaseModel):

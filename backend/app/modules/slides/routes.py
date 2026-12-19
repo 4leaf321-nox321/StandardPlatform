@@ -60,8 +60,11 @@ from app.shared.permissions import (
 router = APIRouter(prefix="/slides", tags=["slides"])
 
 PPTX = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
-#: 파일 이름에 못 쓰는 글자 — Windows 가 거절하는 것.
-_UNSAFE = re.compile(r'[\\/:*?"<>|\n\r\t]+')
+#: 파일 이름에 못 쓰는 글자 — Windows 가 거절하는 것과 제어 문자. 제어 문자는 응답
+#: 헤더(`Content-Disposition`)에 실려, 운영의 uvicorn(h11)이 그 헤더를 거절해 받기가 500
+#: 이었다 — 주제 이름(제목의 기본값)에 PowerPoint 에서 복사한 줄바꿈(세로 탭)이 섞인
+#: 경우(2026-12-19 점검).
+_UNSAFE = re.compile(r'[\\/:*?"<>|\x00-\x1f\x7f]+')
 #: 볼 수 없는 주제의 장표 제목(`_shown_title`). 주제 칸은 「(볼 수 없는 객체)」(ADR 0098)인데
 #: 제목은 기본이 「<주제 이름> <틀 이름>」 이라 그 이름을 그대로 냈다 — 목록에도 검색(`q`)에도.
 HIDDEN_SUBJECT = "(볼 수 없는 주제)"

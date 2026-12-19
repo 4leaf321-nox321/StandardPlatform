@@ -24,6 +24,7 @@ from app import schema_version, version
 from app.config import get_settings
 from app.database import engine, get_db
 from app.modules.accounts.models import User
+from app.modules.datasources import services as datasource_services
 from app.modules.metrics import services as metric_services
 from app.modules.ontology import profile as ontology_profile
 from app.modules.review import services as review_services
@@ -278,14 +279,19 @@ def platform_profile_live(
     타입, 지표, 확장) + **낡음**(사람이 쓴 뒤 생기고 없어진 것). 로그인한 사람(토큰)에게 —
     MCP 가 접속 때 그 사람의 토큰으로 읽어 안내문에 싣는다.
 
-    열람 제한(ADR 0112)이 걸리는 사람에게는 「담긴 것」 · 「지표」 를 그 사람의 것으로 바꿔
-    싣는다 — 가려진 타입 · 지표의 이름이 안내문으로 새지 않게. 낡음은 설치 전체의 것으로
-    센다(사람이 쓴 소개와 견주는 일이라 보는 사람과 상관없다)."""
+    열람 제한(ADR 0112)이 걸리는 사람에게는 「담긴 것」 · 「들어오는 곳」 · 「지표」 를 그
+    사람의 것으로 바꿔 싣는다 — 가려진 타입 · 지표의 이름이 안내문으로 새지 않게(가려진 타입을
+    채우는 데이터 소스도 뺀다). 낡음은 설치 전체의 것으로 센다(사람이 쓴 소개와 견주는 일이라
+    보는 사람과 상관없다) — 다만 그 사람에게 가려진 것은 이름 없이 「볼 수 없는 것 N개」 로만
+    싣는다."""
     facts = services.live_facts(db)
+    row = services.profile(db)
     shown = facts
+    hidden: set[str] = set()
     if not sees_everything(user):
         mine = {
             "types": ontology_profile.facts(db, user),
+            "datasources": datasource_services.profile_facts(db, user),
             "metrics": metric_services.profile_facts(db, user),
         }
         shown = []
@@ -294,10 +300,17 @@ def platform_profile_live(
                 shown.extend(mine.pop(one.key))
             else:
                 shown.append(one)
+        # 낡음 줄에서 이름을 뺄 표시 — 지금 설치 전체에는 있는데 그 사람의 것에는 없는
+        # 것(생김), 그리고 사람이 쓴 때의 표시 중 가려진 타입 · 그 소스의 것(없어짐 —
+        # 비활성으로 돌린 것, 이제 없어 가려졌는지 알 수 없는 것까지).
+        hidden = set(services.marks_of(facts)) - set(services.marks_of(shown))
+        written = list(row.facts_seen or {}) if row else []
+        hidden |= ontology_profile.hidden_marks(db, user, written)
+        hidden |= datasource_services.profile_hidden_marks(db, user, written)
     return PlatformProfileLiveOut(
         **_profile_out(db).model_dump(),
         facts=[ProfileFactOut(key=one.key, label=one.label, lines=one.lines) for one in shown],
-        stale=services.stale_reasons(services.profile(db), facts),
+        stale=services.stale_reasons(row, facts, hidden),
     )
 
 

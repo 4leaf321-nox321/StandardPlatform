@@ -16,7 +16,19 @@
 
 전부를 보고 미리 만든 것(밤 확인의 위반)을 그대로 보여도 되는 사람은 `sees_everything` 이다
 (AGENTS.md). 아닌 사람에게는 **적어 둔 위반 가운데 그 사람의 눈으로도 맞는 것만** 센다 — id 로
-좁힌 질의라 빠르다. 그 사람이 못 보는 칸을 쓰는 규칙은 그 사람에게 없다(None).
+좁힌 질의라 빠르다. 지난 확인 · 확인 기록의 수도, 「그 이상」 표시도 그 사람의 수다
+(`own_counts` · `violations`) — 밤 확인의 수는 그 사람이 못 보는 객체 · 칸까지 센 것이라,
+그대로 두면 자기 수와의 차이로 못 보는 것을 셀 수 있다. 밤의 전체 수가 상한(`HITS_MAX`)을
+넘었는지에 따라 서는 것(「새로」 를 못 셈 · 넘었다 내려온 확인의 말)도 그 사람에게는 싣지
+않는다. 그 사람이 못 보는 칸을 쓰는 규칙은 그 사람에게 없다(`absent_for` — 목록에서 빠지고 직접
+물으면 404).
+
+**남는 한 비트** — 그 사람의 수는 적어 둔 위반(최근 수정된 `HITS_MAX` 개) 가운데에서 센다.
+전체가 상한을 넘으면 그 사람이 못 보는 위반이 더 최근일 때 그 사람의 위반이 적어 둔 것에서
+밀려나, 수가 「목록에서 보기」 보다 작아진다 — 「전체가 상한을 넘었다」 는 한 비트다. 걸음
+너머의 값을 이렇게 떠보려면 자기 부서 객체 `HITS_MAX` 개를 그 값에 걸어야 하고 확인 한 번에 한
+비트다. 닫으려면 넘은 규칙을 그 사람의 눈으로 처음부터 세야 하는데, 2천만 건 타입에서 수십 초라
+목록 · 상세에서 하지 않는다(ADR 0120 §5 의 「적어 둔 것 가운데에서」).
 
 ## AI 의 저장 — 미리 본 그 내용에만
 
@@ -430,7 +442,7 @@ def create(db: Session, user: User, found: Draft, *, via: str) -> DataRule:
 
 def get(db: Session, user: User, rule_id: uuid.UUID) -> DataRule:
     row = db.get(DataRule, rule_id)
-    if row is None or not listable(db, user, row):
+    if row is None or not listable(db, user, row) or absent_for(db, user, row):
         raise NotFound(code("RULES", 8), "그 데이터 규칙이 없습니다.")
     return row
 
@@ -568,6 +580,85 @@ def readable(db: Session, user: User, row: DataRule, rule_type: ObjectType) -> b
     return True
 
 
+def absent_for(
+    db: Session, user: User, row: DataRule, rule_type: ObjectType | None = None
+) -> bool:
+    """그 사람이 볼 수 없는 칸(열람 제한의 칸 규칙)을 조건에 쓰는 규칙인가 — **그 사람에게
+    없다**: 목록에서 빠지고 직접 물으면 404(ADR 0120 §5, 지표 · 상태 흐름과 같다). 이름 · 조건
+    값 · 말풀이만으로도 가린 칸의 값이 어디에 몰렸는지(「단가 > 100만」) 드러나고, 그 수는 가린
+    칸으로 센 집계다(OBJECTS-0172 가 막는 것). 수만 비우고 내보이던 때는 그 셋과 지난 확인의
+    수가 나갔다.
+
+    가린 칸은 조건의 주소로 먼저 본다(`_uses_masked` — 그 타입의 칸과 걸음 끝의 칸). 그 밖에
+    **밤의 눈으로는 서는데 그 사람의 눈으로는 안 서는 것**도 없다. 누구의 눈으로도 안 서는
+    규칙(칸이 사라짐 — 「깨짐」)은 숨기지 않는다 — 고칠 사람이 보고 고치거나 지워야 한다. 다만
+    깨졌어도 가린 칸을 쓰면 없다: 깨진 규칙도 이름 · 조건 값이 목록 · 상세에 나간다. 「밤의
+    눈으로도 안 선다」 로만 가리던 때는 다른 조건 하나가 깨지면(없는 칸) 걸음 너머의 가린 칸
+    조건(「부품 › 단가 > 100만」)이 그대로 나갔다(2026-12-19 점검)."""
+    if sees_everything(user):
+        return False
+    if rule_type is None:
+        rule_type = db.get(ObjectType, row.type_id)
+        if rule_type is None:
+            return False
+    conds = conds_of(row.conditions)
+    if _uses_masked(db, user, rule_type, conds):
+        return True
+    if readable(db, user, row, rule_type):
+        return False
+    try:
+        statement(db, rule_type, row.workspace_id, conds, viewer=None)
+    except AppError:
+        return False
+    return True
+
+
+def _uses_masked(
+    db: Session, user: User, rule_type: ObjectType, conds: list[conditions.Condition]
+) -> bool:
+    """조건이 그 사람이 볼 수 없는 칸(열람 제한의 칸 규칙)을 쓰나 — 그 타입의 칸과 **걸음 끝의
+    칸**(`ref.part.price`)을 주소로 본다. 문장을 지어 보는 것이 아니라서 다른 조건이 못 서도
+    (깨짐) 안다. 걸음의 상대가 인터페이스면 구현 타입 하나에서라도 가린 칸이다
+    (`require_readable` 과 같다). 걸음 자체(참조 칸)는 보지 않는다 — 칸 규칙은 참조 칸에 걸지
+    못한다(ADR 0112)."""
+    limits = viewlimits.limits_of(user)
+    if not limits.masked:
+        return False
+    scope = scopes.as_scope(db, rule_type)
+    if limits.masked_in(scope.type_ids) & {one.field for one in conds}:
+        return True
+    resolver: paths.Resolver | None = None
+    for one in conds:
+        if not paths.is_path(one.field):
+            continue
+        if resolver is None:
+            resolver = paths.Resolver(db, scope)
+        try:
+            chain = resolver.parse_chain(one.field)
+        except AppError:
+            continue  # 못 푸는 주소는 아무 칸도 가리키지 않는다 — 그 조건이 깨졌다
+        target = chain.hop.target
+        # 선의 칸(`~`)은 관계 속성이다 — 객체의 칸이 아니라 칸 규칙이 걸리지 않는다.
+        if chain.edge or chain.field is None or target is None:
+            continue
+        if chain.field in limits.masked_in(target.type_ids):
+            return True
+    return False
+
+
+def shown(db: Session, user: User, rows: Sequence[DataRule]) -> list[DataRule]:
+    """그 사람에게 있는 규칙만(`absent_for`) — 전부를 보는 사람에게는 그대로."""
+    if not rows or sees_everything(user):
+        return list(rows)
+    types = {
+        one.id: one
+        for one in db.scalars(
+            select(ObjectType).where(ObjectType.id.in_({one.type_id for one in rows}))
+        )
+    }
+    return [one for one in rows if not absent_for(db, user, one, types.get(one.type_id))]
+
+
 def hit_ids(db: Session, rule_id: uuid.UUID) -> list[uuid.UUID]:
     return list(
         db.scalars(
@@ -642,32 +733,97 @@ def last_ok_totals(db: Session, rule_ids: Sequence[uuid.UUID]) -> dict[uuid.UUID
 def violations(
     db: Session, user: User, row: DataRule, rule_type: ObjectType, total: int | None
 ) -> tuple[int | None, bool, set[uuid.UUID] | None]:
-    """(그 사람의 수, 적어 둔 것을 넘었나, 그 사람에게 보이는 위반 id). 확인 전이면 수가
-    None."""
+    """(그 사람의 수, 수가 「그 이상」 인가, 그 사람에게 보이는 위반 id). 확인 전이면 수가
+    None.
+
+    전부를 보지 않는 사람의 「그 이상」 도 **그 사람의 수로** 정한다 — 다시 센 수가 적어 둔
+    위반의 상한(`HITS_MAX`)에 닿았을 때만. 밤의 전체 수가 넘었는지로 정하면 하나도 못 보는
+    사람에게 「0건 넘음」 이 나왔고, 그 사람이 못 보는 객체가 든 전체 수의 문턱을 아무 수고
+    없이 알려 주었다(조건을 바꿔 가며 「지금 확인」 하면 걸음 너머의 값을 한 비트씩 떠볼 수
+    있다 — 남는 길은 모듈 머리의 「남는 한 비트」). 그 사람의 수는 적어 둔 위반 가운데에서 센
+    것이라, 그보다 많은지는 「목록에서 보기」(그 사람의 눈)가 센다."""
     if total is None:
         return None, False, None
-    over = total > HITS_MAX
     if sees_everything(user):
-        return total, over, None
+        return total, total > HITS_MAX, None
     seen = recheck(db, user, row, rule_type, hit_ids(db, row.id))
     if seen is None:
-        return None, over, None
-    return len(seen), over, seen
+        return None, False, None
+    return len(seen), len(seen) >= HITS_MAX, seen
 
 
-def run_out(run: DataRuleRun) -> DataRuleRunOut:
+def run_out(
+    run: DataRuleRun, *, mine: tuple[int | None, int | None] | None = None
+) -> DataRuleRunOut:
+    """확인 한 번. `mine` 을 주면(전부를 보지 않는 사람) 수는 그 사람의 것(위반, 새로)이고
+    풀림은 비운다 — 밤 확인의 수는 누구의 눈도 아닌 셈이라 그 사람이 못 보는 객체 · 칸까지
+    든다. 끝까지 센 확인의 말도 비운다 — 그 말(「지난 확인의 위반이 5,000건을 넘어 …」 ·
+    「새 위반을 알리지 못했습니다」)은 밤의 전체 수에 따라 서므로, 위반을 하나도 못 보는
+    사람에게도 「전체 수가 상한을 넘었다가 내려왔다」 를 알려 준다. 끝까지 못 센 확인(시간
+    넘음 · 깨짐 · 실패 · 못 돎)의 말은 규칙의 일이라 그대로 싣는다."""
+    if mine is None:
+        total, new, gone, message = run.total, run.new, run.gone, run.message
+    else:
+        total, new = mine
+        gone = None
+        message = "" if run.state == "ok" else run.message
     return DataRuleRunOut(
         started_at=run.started_at,
         finished_at=run.finished_at,
         reason=run.reason,
         state=run.state,
-        total=run.total,
-        new=run.new,
-        gone=run.gone,
+        total=total,
+        new=new,
+        gone=gone,
         baseline=run.baseline,
         seconds=run.seconds,
-        message=run.message,
+        message=message,
     )
+
+
+def own_counts(
+    db: Session, row: DataRule, last: DataRuleRun, seen: set[uuid.UUID] | None
+) -> tuple[int | None, int | None]:
+    """전부를 보지 않는 사람에게 보일 지난 확인의 수 — (위반, 새로). 지난 확인이 끝까지 센
+    것이고 그 사람이 다시 센 위반(`seen`)이 있을 때만 — 적어 둔 위반이 곧 그 확인의 것이라서다.
+
+    새로는 그 확인이 처음 본 위반(처음 본 때 = 그 확인의 시작) 가운데 그 사람의 눈으로도 맞는
+    것이다. 규칙 쪽 기준선(처음 · 조건 수정 · 다시 활성화 · 부서 통폐합 — 누구에게나 같은
+    일)이면 비운다. **밤 확인이 「새로」 를 못 센 확인(적어 둔 위반이 `HITS_MAX` 를 넘었거나
+    넘었다가 내려옴)이어도 센다** — 그것은 밤의 전체 수에 따른 것이라, 비우면 위반을 하나도 못
+    보는 사람에게도 null 과 0 으로 「전체 수가 상한을 넘었나」 가 갈린다(2026-12-19 검토).
+    지난 확인이 넘었던 확인이 새로 적은 위반은 처음 본 때가 지난 확인이라(`check.check_one`)
+    여기에 들지 않는다. 풀림은 적어 둔 것에서 이미 빠져 그 사람의 눈으로 다시 셀 수
+    없다(`run_out` 이 비운다)."""
+    if last.state != "ok" or seen is None:
+        return None, None
+    new = None
+    if not last.baseline:
+        firsts = set(
+            db.scalars(
+                select(DataRuleHit.object_id).where(
+                    DataRuleHit.rule_id == row.id,
+                    DataRuleHit.first_seen_at == last.started_at,
+                )
+            )
+        )
+        new = len(firsts & seen)
+    return len(seen), new
+
+
+def history_out(
+    user: User, runs: Sequence[DataRuleRun], last: DataRuleRunOut | None
+) -> list[DataRuleRunOut]:
+    """상세의 확인 기록(최근 것부터). 전부를 보지 않는 사람에게는 지난 확인(`last` — 그 사람의
+    수로 다시 센 것)만 수를 싣고 그 앞의 확인은 비운다 — 지나간 확인의 위반은 남아 있지 않아 그
+    사람의 눈으로 다시 셀 수 없다. 날마다의 전체 수는 추이(`trend`)와 같아 전부를 보는
+    사람에게만."""
+    if sees_everything(user):
+        return [run_out(one) for one in runs]
+    out = [run_out(one, mine=(None, None)) for one in runs]
+    if out and last is not None and out[0].started_at == last.started_at:
+        out[0] = last
+    return out
 
 
 def outs(db: Session, user: User, rows: Sequence[DataRule]) -> list[DataRuleOut]:
@@ -716,12 +872,21 @@ def outs(db: Session, user: User, rows: Sequence[DataRule]) -> list[DataRuleOut]
     for row in rows:
         rule_type = types[row.type_id]
         workspace = workspaces.get(row.workspace_id) if row.workspace_id else None
-        count, over, _ = (
+        count, over, seen = (
             violations(db, user, row, rule_type, totals.get(row.id))
             if row.is_active
             else (None, False, None)
         )
         last = runs.get(row.id)
+        last_out = None
+        if last is not None:
+            # 지난 확인의 수(화면의 「새 위반 N건」)는 추이와 같은 밤의 전체 수다 — 전부를 보지
+            # 않는 사람에게는 그 사람의 수로.
+            last_out = (
+                run_out(last)
+                if everything
+                else run_out(last, mine=own_counts(db, row, last, seen))
+            )
         out.append(
             DataRuleOut(
                 id=row.id,
@@ -744,7 +909,7 @@ def outs(db: Session, user: User, rows: Sequence[DataRule]) -> list[DataRuleOut]
                 list_url=list_url(rule_type, row.conditions),
                 violations=count,
                 over=over,
-                last_run=run_out(last) if last else None,
+                last_run=last_out,
                 trend=trends.get(row.id, [])[-TREND:],
             )
         )
@@ -1022,10 +1187,47 @@ def workspace_reference(
 
 
 def _move_rules(db: Session, source: uuid.UUID, target: uuid.UUID) -> int:
+    """규칙을 받는 부서로 — **옮긴 규칙의 다음 확인은 기준선이다.** 부서 규칙은 그 부서가 가진
+    객체만 세므로, 옮긴 규칙은 받는 부서의 객체(몇 해째 쌓인 위반)를 처음 본다. 전에는 부서만
+    바꿔 그 전부를 「새 위반 — 한꺼번에 늘었습니다」 로 알렸다(2026-12-19 점검)."""
     moved = db.execute(
-        update(DataRule).where(DataRule.workspace_id == source).values(workspace_id=target)
+        update(DataRule)
+        .where(DataRule.workspace_id == source)
+        .values(workspace_id=target, rebaseline=True)
     )
     return int(getattr(moved, "rowcount", 0) or 0)
+
+
+def _same_names(db: Session, source: uuid.UUID, target: uuid.UUID) -> list[str]:
+    """옮기면 받는 부서에 같은 타입 · 같은 이름의 규칙이 둘이 되는 것 — 한 줄에 하나. 막지는
+    않는다(통폐합의 계획이 경고로 싣는다). 만들기 · 이름 수정은 같은 범위의 같은 이름을 막는데
+    (`_same_name`) 통폐합은 그 검사를 지나지 않는다 — 말하지 않으면 같은 이름 둘이 남아 목록 ·
+    알림에서 어느 것인지 가릴 수 없다."""
+
+    def named(workspace_id: uuid.UUID) -> set[tuple[uuid.UUID, str]]:
+        return {
+            (type_id, name)
+            for type_id, name in db.execute(
+                select(DataRule.type_id, DataRule.name).where(
+                    DataRule.workspace_id == workspace_id
+                )
+            ).tuples()
+        }
+
+    both = named(source) & named(target)
+    if not both:
+        return []
+    labels = {
+        one.id: one.label
+        for one in db.scalars(
+            select(ObjectType).where(ObjectType.id.in_({type_id for type_id, _ in both}))
+        )
+    }
+    return [
+        f"「{name}」({labels.get(type_id, '?')}) — 받는 부서에 같은 이름의 규칙이 있어 같은 "
+        "이름이 둘이 됩니다. 이동한 뒤 한쪽의 이름을 수정하세요."
+        for type_id, name in sorted(both, key=lambda one: (labels.get(one[0], ""), one[1]))
+    ]
 
 
 def workspace_content(
@@ -1043,9 +1245,41 @@ def workspace_content(
     )
     return [
         extensions.WorkspaceContent(
-            kind="data_rules", label="데이터 규칙", count=count, move=_move_rules
+            kind="data_rules",
+            label="데이터 규칙",
+            count=count,
+            move=_move_rules,
+            effects=_same_name_effects,
         )
     ]
+
+
+def _same_name_effects(
+    db: Session, source: uuid.UUID, target: uuid.UUID, kinds: frozenset[str]
+) -> list[str]:
+    """통폐합의 「생기는 일」 — 데이터 규칙을 **옮길 때만** 같은 이름 둘이 생긴다(고르지 않으면
+    규칙은 원본 부서에 그대로라 겹치지 않는다)."""
+    return _same_names(db, source, target) if "data_rules" in kinds else []
+
+
+def workspace_moved(
+    db: Session, source: uuid.UUID, target: uuid.UUID, moved: dict[str, int]
+) -> None:
+    """부서 통폐합이 고른 것을 다 옮긴 뒤 — **객체가 옮겨졌으면 두 부서의 규칙은 다음 확인을
+    기준선으로** 둔다(옮긴 규칙은 `_move_rules` 가 이미 그렇게 했다).
+
+    부서 규칙은 그 부서가 가진 객체만 센다. 받는 부서의 규칙은 옮겨 온 객체의 위반을 처음
+    보는데 그것은 「새로 생긴 일」 이 아니다(기준선을 두는 까닭, ADR 0120). 전에는 그 전부를
+    「새 위반 — 한꺼번에 늘었습니다 — 원천 동기화가 멈췄거나 …」 로 알려 엉뚱한 곳을 살피게
+    했고, 추이에도 가짜 급증이 남았다(2026-12-19 점검). 원본 부서에 남은 규칙도 세는 객체가
+    줄었으니 함께 다시 센다. 커밋하지 않는다 — 통폐합과 같은 트랜잭션이다."""
+    if not moved.get("objects"):
+        return
+    db.execute(
+        update(DataRule)
+        .where(DataRule.workspace_id.in_((source, target)))
+        .values(rebaseline=True)
+    )
 
 
 def rule_counts_for_type(db: Session, type_id: uuid.UUID) -> int:

@@ -1,7 +1,8 @@
 /**
  * 자료 이동(부서 통폐합) 창 — **작업이다**(2026-10-10). 먼저 계획(무엇이 몇 건 · 무엇이 막히나)을
  * 보고, 적용은 그 계획의 작업으로 간다. 막히는 것이 있으면 적용이 잠기고, 도는 동안은 진행률과
- * 「이동 취소」 가 선다.
+ * 「이동 취소」 가 선다. 받을 부서에 무엇을 넓히는 종류(열람 제한)는 미리 선택하지 않고, 계획의
+ * 「확인할 것」 은 적용을 막지 않고 보인다(2026-12-19 점검).
  */
 
 import { render, screen, waitFor } from '@testing-library/react'
@@ -176,6 +177,66 @@ describe('자료 이동', () => {
     await userEvent.click(screen.getByRole('button', { name: '미리 보기 — 7건' }))
     expect(await screen.findByText(/「K-1」/)).toBeInTheDocument()
     expect(screen.getByRole('button', { name: '적용 — 7건 이동' })).toBeDisabled()
+  })
+
+  it('막지 않는 경고는 보이되 적용은 잠그지 않는다', async () => {
+    await open()
+    workspaceApi.reassign.mockResolvedValue(job('p1', 'queued'))
+    jobsApi.waitFor.mockResolvedValueOnce(
+      job(
+        'p1',
+        'done',
+        plan({
+          warnings: [
+            '데이터 규칙: 「양산인데 규격서 없음」(부품) — 받는 부서에 같은 이름의 규칙이 있어 같은 이름이 둘이 됩니다. 이동한 뒤 한쪽의 이름을 수정하세요.',
+          ],
+        }),
+      ),
+    )
+    await userEvent.click(screen.getByRole('button', { name: '미리 보기 — 7건' }))
+    expect(await screen.findByText(/받는 부서에 같은 이름의 규칙이 있어/)).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '적용 — 7건 이동' })).toBeEnabled()
+  })
+
+  it('열람 제한은 미리 선택하지 않고, 계획의 확인할 것은 적용을 막지 않고 보인다', async () => {
+    workspaceApi.contents.mockResolvedValue([
+      { kind: 'members', label: '멤버', count: 2 },
+      { kind: 'objects', label: '객체', count: 5 },
+      {
+        kind: 'view_restrictions',
+        label: '열람 제한',
+        count: 1,
+        opt_in: true,
+        hint: '선택하면 받을 부서도 볼 수 있는 부서로 추가합니다.',
+      },
+    ])
+    const { WorkspaceReassignDialog } = await import('@/modules/workspaces/WorkspaceReassignDialog')
+    render(<WorkspaceReassignDialog source={SOURCE} all={ALL} onClose={vi.fn()} onDone={vi.fn()} />)
+    const restriction = await screen.findByRole('checkbox', { name: '열람 제한 1건' })
+    expect(restriction).not.toBeChecked()
+    expect(screen.getByRole('checkbox', { name: '객체 5건' })).toBeChecked()
+    expect(
+      screen.getByText('선택하면 받을 부서도 볼 수 있는 부서로 추가합니다.'),
+    ).toBeInTheDocument()
+    await userEvent.selectOptions(screen.getByLabelText('받을 부서'), 'new')
+
+    const warning =
+      '열람 제한: 「부품 · 단가(칸)」 — 멤버를 이동하면 이 규칙은 아무에게도 맞지 않습니다.'
+    const note =
+      '열람 제한: 받을 부서를 위 규칙의 볼 수 있는 부서에 추가하려면 「열람 제한」 도 선택하세요.'
+    workspaceApi.reassign.mockResolvedValue(job('p1', 'queued'))
+    jobsApi.waitFor.mockResolvedValueOnce(
+      job('p1', 'done', plan({ warnings: [warning], notes: [note] })),
+    )
+    await userEvent.click(screen.getByRole('button', { name: '미리 보기 — 7건' }))
+    await waitFor(() =>
+      expect(workspaceApi.reassign).toHaveBeenCalledWith('old', 'new', ['members', 'objects']),
+    )
+    expect(await screen.findByText(warning)).toBeInTheDocument()
+    // 어떻게 피하나(안내)는 보이되 「확인할 것」 의 수에는 안 든다 — 규칙 하나면 1.
+    expect(screen.getByText(note)).toBeInTheDocument()
+    expect(screen.getByText('확인할 것 1')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '적용 — 7건 이동' })).toBeEnabled()
   })
 
   it('도는 동안 진행을 보이고 취소하면 아무것도 옮기지 않았다고 말한다', async () => {

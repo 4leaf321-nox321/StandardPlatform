@@ -16,11 +16,28 @@
 객체 끼리 선 하나를 맺는 검사 · 넣기 · 감사는 `add_edge` 하나다. 화면 · API 의 「관계 추가」
 (`routes.add_relation`)와 제안의 확정(`proposals.accept`, ADR 0042)이 함께 부른다 — 두 길이면
 확정이 개수 제약이나 순환 검사 하나를 빠뜨리고, 그 선은 「직접 이으면 거절될 선」 이 된다.
+
+## 함께 맺을 때 — 제한 쪽 끝을 잠근다
+
+개수 제약은 「이미 선이 있나」 를 읽어 본 뒤 넣는다. DB 유일 제약은 출발 · 도착 · 관계가 모두
+같은 선만 막으므로, 같은 부품에 A사와 B사를 **같은 순간에** 맺으면(AI 의 나란한 도구 호출,
+사람과 동기화가 겹침) 둘 다 커밋 전의 「없음」 을 보고 둘 다 넣었다 — 하나만 둘 수 있는
+공급사가 둘이 됐다(2026-12-19 점검). 그래서 세기 전에 **제한 쪽 끝**(하나만 둘 수 있는 쪽)의
+객체 줄을 잠근다(`FOR NO KEY UPDATE` — 같은 끝을 세는 둘째는 첫째의 커밋을 기다렸다가 그 선을
+보고 거절된다). 그 끝을 가리키는 다른 선 · 참조를 넣는 일(외래 키의 `KEY SHARE`)은 막지
+않는다. 끝이 객체 줄이 아니면(원 표 — 부서 · 계정) (관계, 끝)의 자문 잠금으로 같은 일을 한다.
+
+잠그는 차례는 늘 **id 차례**다(`hold_ends`). 관계 파일 적용은 파일 전체의 제한 쪽 끝을 계획
+앞에서 한 번에 잠근다 — 줄마다 파일 차례로 잡던 때는 같은 끝들을 반대 차례로 적은 두 적용이
+서로 기다리다 한쪽이 교착으로 통째로 실패했고, 줄마다 문장이 둘씩 늘어 3,000줄 적용이
+30~50% 느려졌다(2026-12-19 실측 — 한 번에 잠그면 잠그지 않을 때와 같다).
 """
 
 from __future__ import annotations
 
+import hashlib
 import uuid
+from collections.abc import Iterable
 from datetime import date
 from typing import Any
 
@@ -34,6 +51,7 @@ from app.modules.ontology import interfaces
 from app.modules.ontology.models import ObjectType, PropertyDef, RelationType
 from app.modules.ontology.services import validate_properties
 from app.shared import audit
+from app.shared.batches import chunks
 from app.shared.errors import Conflict, NotFound, code
 
 
@@ -93,6 +111,78 @@ def require_end_types_allowed(
     check(dst_slug, kind.dst_type_slugs, "도착")
 
 
+#: 끝 여럿의 자문 잠금 — 배열 차례(번호 차례로 넘긴다)대로 하나씩(`keylock` 과 같은 꼴).
+_LOCK_EACH = text(
+    "SELECT count(pg_advisory_xact_lock(k)) FROM unnest(CAST(:ks AS bigint[])) AS k"
+)
+
+
+def _end_number(kind: RelationType, end_id: uuid.UUID) -> int:
+    """객체 줄이 없는 끝의 잠금 번호 — 64비트(부호 있는), (관계, 끝)마다."""
+    token = f"objects:cardinality:{kind.slug}:{end_id}"
+    digest = hashlib.blake2b(token.encode("utf-8"), digest_size=8).digest()
+    return int.from_bytes(digest, "big", signed=True)
+
+
+def limited_ends(kind: RelationType, src_id: uuid.UUID, dst_id: uuid.UUID) -> list[uuid.UUID]:
+    """**제한 쪽 끝** — 하나만 둘 수 있는 쪽. `one_to_one` · `many_to_one` 이면 출발,
+    `one_to_one` · `one_to_many` 면 도착이다(`many_to_many` 는 없다)."""
+    ends: list[uuid.UUID] = []
+    if kind.cardinality in ("one_to_one", "many_to_one"):
+        ends.append(src_id)
+    if kind.cardinality in ("one_to_one", "one_to_many") and dst_id not in ends:
+        ends.append(dst_id)
+    return ends
+
+
+def hold_ends(
+    db: Session,
+    ends: Iterable[tuple[RelationType, uuid.UUID]],
+    *,
+    also: Iterable[uuid.UUID] = (),
+) -> None:
+    """(관계 종류, 제한 쪽 끝)들을 **한 차례로** 트랜잭션 끝까지 잠근다(모듈 설명의 「함께 맺을
+    때」) — 선 하나(`_hold_limited_ends`)든 관계 파일 전체(`bulk.plan_relations` 가 적용 전에
+    한 번)든 묶음 되돌리기 · 이관 적용이든 같은 차례다.
+
+    객체 줄은 **id 차례로** 덩어리마다 한 문장에 잠근다 — 같은 끝들을 서로 다른 차례로 잡는
+    둘(반대 차례의 관계 파일 둘, `one_to_one` 의 양끝)이 서로 기다리다 교착하지 않게. 이
+    저장소의 다른 줄 잠금(일괄 수정 · 병합의 `_lock_for_rewrite`)도 id 차례다. 줄 잠금은 줄에
+    적혀 잠금 표를 안 쓴다. 줄이 없는 끝(원 표 — 부서 · 계정)만 (관계, 끝)의 자문 잠금을
+    **번호 차례로** 잡는다 — 그 수는 (관계 종류, 원 표의 행)만큼이라 적다. 객체 줄을 먼저,
+    자문 잠금을 뒤에 — 차례가 늘 같다.
+
+    `also` 는 부르는 쪽이 어차피 같은 잠금(`FOR NO KEY UPDATE`)으로 쥘 다른 객체 줄이다 — 끝과
+    **한 id 차례로** 함께 잡는다(묶음 되돌리기가 이 판이 만들거나 고친 객체를 넘긴다). 두
+    문장으로 나눠 잡거나 뒤에 줄마다 잡으면 앞에서 쥔 큰 id 를 든 채 작은 id 를 기다리게 되어,
+    둘 다 쥐려는 id 차례의 다른 쓰기와 서로 기다린다."""
+    pairs = list(ends)
+    extra = set(also)
+    if not pairs and not extra:
+        return
+    locked: set[uuid.UUID] = set()
+    for part in chunks(sorted({end for _, end in pairs} | extra)):
+        locked.update(
+            db.scalars(
+                select(ObjectInstance.id)
+                .where(ObjectInstance.id.in_(part))
+                .order_by(ObjectInstance.id)
+                .with_for_update(key_share=True)
+            )
+        )
+    rest = sorted({_end_number(kind, end) for kind, end in pairs if end not in locked})
+    for part_numbers in chunks(rest):
+        db.execute(_LOCK_EACH, {"ks": part_numbers})
+
+
+def _hold_limited_ends(
+    db: Session, kind: RelationType, src_id: uuid.UUID, dst_id: uuid.UUID
+) -> None:
+    """개수 제약이 있는 종류면 이 선의 **제한 쪽 끝**을 트랜잭션 끝까지 잠근다(`hold_ends`).
+    `require_cardinality` 가 세기 전에 부른다."""
+    hold_ends(db, [(kind, end) for end in limited_ends(kind, src_id, dst_id)])
+
+
 def require_cardinality(
     db: Session,
     kind: RelationType,
@@ -102,6 +192,8 @@ def require_cardinality(
     valid_from: date | None = None,
     valid_to: date | None = None,
     skip: uuid.UUID | None = None,
+    skip_link: uuid.UUID | None = None,
+    lock: bool = True,
 ) -> None:
     """개수 제약을 지키는가.
 
@@ -110,12 +202,31 @@ def require_cardinality(
 
     유효 기간이 있으면 **기간이 겹치는 선만** 센다(ADR 0039) — 「3월부터 공급사가 B 로 바뀜」
     은 A 의 선(~3월)과 B 의 선(3월~)이 함께 있어도 같은 때에는 하나다. 기간이 빈 선은 늘
-    살아 있어 무엇과도 겹친다(꺼진 종류는 예전 그대로). `skip` 은 고치는 그 선 자신.
+    살아 있어 무엇과도 겹친다(꺼진 종류는 예전 그대로). `skip` 은 고치는 그 선 자신,
+    `skip_link` 는 옮기는 원 표 선(`object_links`) 자신이다 — 병합이 진 쪽의 원 표 선을 이긴
+    쪽으로 옮길 때, 그 선은 아직 진 쪽에 걸려 있어 바뀌지 않는 원 표 끝(부서 · 계정)에서
+    세어졌다. 안 빼던 때는 부서 쪽이 하나만인 종류의 선을 다른 선이 없는데도 「하나만」 에
+    걸린 것으로 보고 버렸다(2026-12-19 점검).
+
+    세기 전에 제한 쪽 끝을 잠근다(`_hold_limited_ends`) — 잠금은 트랜잭션이 끝날 때 풀리므로,
+    이 검사 뒤에 넣는 선도 같은 끝을 세는 다른 요청과 겹치지 않는다. `lock=False` 는 둘에만
+    준다:
+
+    - **아무것도 쓰지 않는 미리 보기** — 관계 파일의 계획(10만 줄 계획이 그 객체들의 수정을 몇
+      분씩 막지 않게) · 검토함의 제안 확정 미리 보기. 적용은 다시 세며 잠근다
+      (`bulk.apply_relations` · `proposals.accept`).
+    - **부르는 쪽이 그 끝을 이미 쥐었을 때** — 관계 파일 적용은 파일 전체의 제한 쪽 끝을 계획
+      앞에서 id 차례로 한 번에 잠근다(`bulk._hold_file_ends` — 줄마다 잠그면 문장이 줄마다
+      둘씩 늘고, 파일 차례로 잡아 반대 차례의 적용과 교착했다). 병합의 선 옮기기는 개수가
+      느는 끝(이긴 쪽)을 `_lock_for_rewrite` 가 이미 쥐었다(`lifecycle.merge_into`).
     """
     period = edges.overlaps(ObjectRelation, valid_from, valid_to)
     mine = ObjectRelation.id != skip if skip is not None else true()
+    mine_link = ObjectLink.id != skip_link if skip_link is not None else true()
     src_limited = kind.cardinality in ("one_to_one", "many_to_one")
     dst_limited = kind.cardinality in ("one_to_one", "one_to_many")
+    if lock:
+        _hold_limited_ends(db, kind, src_id, dst_id)
 
     # 선은 두 표에 있다 — 양끝이 객체면 `object_relations`, 한쪽이 system 이면
     # `object_links`. 한쪽만 세면 「공급사는 하나」 가 부서 끝에서 조용히 둘이 된다.
@@ -129,7 +240,7 @@ def require_cardinality(
             )
         ) or db.scalar(
             select(ObjectLink.id).where(
-                ObjectLink.relation == kind.slug, ObjectLink.src_id == src_id
+                ObjectLink.relation == kind.slug, ObjectLink.src_id == src_id, mine_link
             )
         )
         if existing is not None:
@@ -148,7 +259,7 @@ def require_cardinality(
             )
         ) or db.scalar(
             select(ObjectLink.id).where(
-                ObjectLink.relation == kind.slug, ObjectLink.dst_id == dst_id
+                ObjectLink.relation == kind.slug, ObjectLink.dst_id == dst_id, mine_link
             )
         )
         if existing is not None:
@@ -222,10 +333,12 @@ def require_can_add(
     properties: dict[str, Any],
     valid_from: date | None,
     valid_to: date | None,
+    lock: bool = True,
 ) -> dict[str, Any]:
     """`add_edge` 의 검사만 — **넣지 않는다**(제안 확정의 미리 보기가 같은 것을 본다). 검증한
     속성을 돌려준다. 차례는 화면의 「관계 추가」 그대로: 끝 타입 → 같은 선(기간 겹침) → 개수
-    제약 → 순환 → 속성."""
+    제약 → 순환 → 속성. `lock=False` 는 아무것도 쓰지 않는 미리 보기만
+    (`require_cardinality`)."""
     require_endpoints_allowed(db, kind, src, dst)
     # 같은 선 — 꺼진 종류는 하나, 켜진 종류는 기간이 겹치지 않게(ADR 0039). 개수 제약보다
     # 먼저 본다: 같은 선이 이미 있으면 「하나만 맺을 수 있다」 보다 「이미 이어져 있다」 가
@@ -238,7 +351,9 @@ def require_can_add(
         valid_from=valid_from,
         valid_to=valid_to,
     )
-    require_cardinality(db, kind, src.id, dst.id, valid_from=valid_from, valid_to=valid_to)
+    require_cardinality(
+        db, kind, src.id, dst.id, valid_from=valid_from, valid_to=valid_to, lock=lock
+    )
     require_no_cycle(db, kind, src.id, dst.id)
     # 관계 종류가 정한 속성 모양대로 검증한다 — **타입의 속성과 같은 규칙**이다.
     return validate_properties(relation_defs(db, kind), properties, apply_defaults=True)

@@ -166,9 +166,9 @@ export function MetricAreaSource({
           ))}
           {unused.length > 0 && filters.length < FILTERS_MAX && (
             <Select onValueChange={(name) => setFilters([...filters, [name, '']])} value="">
-              <SelectTrigger className="h-8 w-48" aria-label="거르기 더하기">
+              <SelectTrigger className="h-8 w-48" aria-label="거르기 추가">
                 <Plus className="size-3" />
-                <SelectValue placeholder="거르기 더하기" />
+                <SelectValue placeholder="거르기 추가" />
               </SelectTrigger>
               <SelectContent>
                 {unused.map((one) => (
@@ -244,7 +244,7 @@ function FilterRow({
         variant="ghost"
         className="h-8"
         onClick={onRemove}
-        aria-label={`${label} 거르기 빼기`}
+        aria-label={`${label} 거르기 삭제`}
       >
         <Trash2 className="size-3" />
       </Button>

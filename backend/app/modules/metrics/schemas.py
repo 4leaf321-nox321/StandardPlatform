@@ -121,10 +121,25 @@ class KeptResultOut(BaseModel):
     result: dict[str, Any] | None = None
 
 
+class KeptHiddenOut(BaseModel):
+    """내가 열 수 없지만 삭제할 수 있는 남긴 결과 — 본문 · 인자 없이. 메모는 내가 남긴 것만
+    싣는다(남의 메모에는 내가 못 보는 이름이 들었을 수 있다)."""
+
+    id: uuid.UUID
+    created_by_label: str
+    mine: bool
+    note: str = ""
+    created_at: datetime
+
+
 class KeptResultsOut(BaseModel):
     items: list[KeptResultOut]
     hidden: int = 0
-    """남긴 사람이 보던 부서를 내가 다 못 봐서 못 여는 결과 수."""
+    """남긴 사람이 보던 부서를 내가 다 못 보거나 열람 제한이 남긴 사람보다 더 걸려 못 여는
+    결과 수."""
+    hidden_deletable: list[KeptHiddenOut] = Field(default_factory=list)
+    """`hidden` 가운데 내가 삭제할 수 있는 것(내가 남겼거나 그 저장한 분석을 수정할 수 있다) —
+    열 수 없어도 삭제는 된다(삭제는 본문을 보이지 않는다). 상한이 찼을 때 비울 길이다."""
     limit: int
 
 
@@ -472,6 +487,17 @@ class ReadHeader(BaseModel):
     link_missing: list[str] = Field(default_factory=list)
     """요청에 있었지만 화면이 주소로 받지 못해 `link` 에서 빠진 인자 이름 — 비어 있지 않으면 연
     화면은 이 답과 조건이 다르다(예: `cohort_from`, 표의 `by=age`)."""
+    later_count: int = 0
+    """**그 뒤** — 그럴듯한 해 뒤(`later_from` 부터 — 「종료 없음」 9999-12-31 · 먼 미래
+    오타)의 기간(추이) · 코호트(코호트 행렬)에 든 기록 수. 추이 · 행렬은 그 기간을 그리지 않고
+    끝을 그럴듯한 해 안의 마지막 기간에 둔다 — 그 값 하나가 끝을 정하면 9999년의 마지막 기간은
+    다음이 없어 500 이었고, 먼 미래 오타는 빈 기간 수천 개를 0 으로 그렸다. 그럴듯한 해 안의
+    끝(`period_to` · `cohort_to`)을 주면 그 범위를 그대로 그리고 0 이다 — 끝이 그 뒤면
+    (`period_to=9999-12-31` — 「끝 없이」) 끝이 열린 것과 같아 센다. 표(`table`)는 셀을 그대로
+    실어 늘 0, 분석은 주의(`later_excluded`)로 말하고 이 칸은 0."""
+    later_from: date | None = None
+    """그 뒤의 시작일(2100-01-01) — `later_count` 를 셌을 때만. 그 기간의 셀은 표(`table`,
+    `by=period` · `by=cohort`)가 건 보기와 함께 그대로 싣는다."""
 
 
 class TableOut(ReadHeader):
@@ -506,12 +532,42 @@ class LineOut(BaseModel):
     points: list[PointOut]
 
 
+class SeriesTrimOut(BaseModel):
+    """기간이 상한(`max_periods`)을 넘어 **최근 쪽만** 그렸다 — 그때 머리의 `truncated` 도
+    참이다.
+
+    빈 기간을 0 으로 채운 기간 목록은 상한까지만 편다. 예전에는 가장 이른 셀부터 펴다
+    상한에서 멈춰, 날짜를 모를 때 적는 1970-01-01 접수일 하나로 일 단위 추이가 1970 ~
+    1997년만 그리고 최근 자료를 말없이 버렸다(2026-12-19 점검). 자를 때는 **끝의 빈 기간**(범위
+    안의 마지막 기록 뒤)부터 자르고 — 요청한 끝이 기록보다 훨씬 뒤여도 기록을 버리지 않는다 —
+    그래도 넘으면 범위(`period_from`)를 안 주었을 때는 최근 쪽 상한 안의 **첫 기록부터**(줄은
+    첫 기록부터다), 주었을 때는 그 범위의 최근 쪽 상한만큼 그린다. 수는 읽은 셀에서 센다."""
+
+    max_periods: int
+    """기간 상한(1만) — 일 단위 약 27년, 주 단위 약 192년, 월 단위 약 833년."""
+    periods_total: int
+    """자르기 전의 기간 수 — 범위의 시작(없으면 첫 셀)부터 끝까지."""
+    shown_from: date
+    """그린 첫 기간의 시작일 — 이 앞의 셀은 그리지 않았다. 그 앞을 보려면 `period_to` 를 이
+    날로(`period_from` 과 함께) 좁혀 다시 읽는다."""
+    earliest: date | None = None
+    """그리지 않은 셀 가운데 가장 이른 기간 — 1970-01-01 · 1900-01-01 · 0001-01-01 이면 날짜를
+    모를 때 적은 값일 수 있다. 그리지 않은 셀이 없으면 null."""
+    dropped_cells: int
+    """그리지 않은 셀 수(선마다 따로 센다)."""
+    dropped_count: int
+    """그 셀들의 기록 수 — 0 이면 빈 기간만 빠졌다."""
+
+
 class SeriesOut(ReadHeader):
     split: str | None
     lines: list[LineOut]
     lines_truncated: bool
     composition: bool = False
     """점마다 그 기간의 구성비(%)가 실렸나."""
+    trimmed: SeriesTrimOut | None = None
+    """기간이 상한을 넘어 최근 쪽만 그렸으면 그 내역 — 아니면 null. 그린 첫 기간 앞의 기록은
+    선에 없다(`dropped_count`)."""
 
 
 class CohortCellOut(BaseModel):
@@ -531,10 +587,32 @@ class CohortRowOut(BaseModel):
     cells: list[CohortCellOut]
 
 
+class CohortTrimOut(BaseModel):
+    """코호트 x 경과 칸이 상한(`max_cells`)을 넘어 **최근 코호트 · 앞쪽 경과만** 실었다 — 그때
+    머리의 `truncated` 도 참이다. 실은 것은 `rows` · `ages` 이고, 셀이 있는 범위 안에서 자른다
+    (빈 앞쪽 코호트 · 빈 뒤쪽 경과는 싣지 않는다). 수는 읽은 셀에서 센다."""
+
+    max_cells: int
+    """칸 상한 — 읽기 셀 상한(`metrics_max_read_cells`)과 같다."""
+    cohorts_total: int
+    """자르기 전의 코호트 수 — 요청한 범위(없으면 셀이 있는 첫 코호트부터 마지막
+    코호트까지)."""
+    ages_total: int
+    """자르기 전의 경과 칸 수 — 0 부터 가장 긴 경과까지."""
+    dropped_cells: int
+    """싣지 않은 칸 가운데 셀(기록)이 있던 칸 수."""
+    dropped_count: int
+    """그 칸들의 기록 수 — 0 이면 빈 칸만 빠졌다. 몇 건뿐이면 코호트 날짜(판매일 · 생산일)를
+    잘못 넣은 기록일 수 있다(판매일을 모르는 기록의 1900-01-01 같은)."""
+
+
 class CohortOut(ReadHeader):
     cumulative: bool
     ages: list[int]
     rows: list[CohortRowOut]
+    trimmed: CohortTrimOut | None = None
+    """코호트 x 경과 칸이 상한을 넘어 최근 코호트 · 앞쪽 경과만 실었으면 그 내역 — 아니면 null.
+    앞선 코호트는 `cohort_to`(실은 첫 코호트) · `cohort_from` 으로 좁혀 다시 읽는다."""
 
 
 class DimValueOut(BaseModel):

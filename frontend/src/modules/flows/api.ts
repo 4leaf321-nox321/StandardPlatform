@@ -92,6 +92,14 @@ export interface FlowPreview {
   impact: FlowImpact
 }
 
+/** 흐름을 삭제하면 함께 삭제되는 기록 — 삭제 확인이 그 수를 말한다(ADR 0121 §3). */
+export interface FlowDeletePlan {
+  /** 변경 기록 전부 — 흐름 안 · 밖(머문 날의 근거). */
+  changes: number
+  /** 그중 흐름 밖 변경. */
+  off: number
+}
+
 export interface FlowChange {
   id: number
   object_id: string
@@ -164,6 +172,7 @@ export const flowApi = {
   create: (body: FlowInput) => api.post<StateFlow>('/state-flows', body),
   update: (id: string, body: FlowPatch) => api.patch<StateFlow>(`/state-flows/${id}`, body),
   remove: (id: string) => api.delete<void>(`/state-flows/${id}`),
+  deletePlan: (id: string) => api.get<FlowDeletePlan>(`/state-flows/${id}/delete-plan`),
   impact: (id: string) => api.get<FlowImpact>(`/state-flows/${id}/impact`),
   changes: (id: string) => api.get<FlowChange[]>(`/state-flows/${id}/changes`),
   stays: (id: string) => api.get<FlowStay[]>(`/state-flows/${id}/stays`),

@@ -11,19 +11,25 @@
  *   — 기본 12, 1 ~ 120). 모르는 인자는 그림에 쓰지 않고 그 이름을 적는다.
  * - **옛 판에서 열어도 지금 값이다**(`past`) — 그 판을 쓴 때의 값이 아니라는 말을 단다.
  * - 읽지 못하면(없는 지표 · 가려진 지표 · 없는 기준) 캡션과 서버의 말을 적는다 — 문서는 선다.
+ * - **본문은 남이 적은 글이다**(2026-12-19 점검 C5) — slug 가 서버의 꼴이 아니면 부르지 않고
+ *   「읽을 수 없습니다」 를 적는다(`%2F` · `%3F` 를 푼 slug 로 `/api/health` 를 부르게 할 수 있었다).
+ *   받은 답은 추이의 모양인지 보고 그리며, 그래도 그리다 멈추면 이 그림 자리만 까닭을 적는다.
  */
 
 import { useState } from 'react'
 import { Link } from 'react-router-dom'
 
 import { metricsApi } from '@/modules/metrics/api'
+import type { MetricSeries } from '@/modules/metrics/api'
 import { seriesRows } from '@/modules/metrics/MetricHomeWidget'
 import { Chart } from '@/shared/charts'
+import { ErrorBoundary } from '@/shared/components/ErrorBoundary'
 import { Button } from '@/shared/components/ui/button'
 import { Input } from '@/shared/components/ui/input'
 import { useResource } from '@/shared/hooks/useResource'
 import { copyText } from '@/shared/lib/clipboard'
 import { shownDateTime } from '@/shared/lib/datetime'
+import { SLUG_RE } from '@/shared/lib/ids'
 
 /** 문서 속 지표 그림이 끝에서 그리는 기간 수 — 홈 위젯과 같다. */
 export const FIGURE_PERIODS = 12
@@ -42,15 +48,20 @@ export interface MetricSource {
   unknown: string[]
 }
 
-/** 그림 주소가 지표 그림이면 그 물음 — 아니면 null. */
+/**
+ * 그림 주소가 지표 그림이면 그 물음 — 아니면 null. **slug 가 꼴에 맞는지는 그림(`MetricFigure`)이
+ * 부르기 전에 본다** — 꼴이 틀린 표시(빈 slug · 못 푸는 `%` · `/` · `?` 가 든 slug)도 지표 그림이라,
+ * 캡션만 남기지 않고 「읽을 수 없습니다」 로 선다.
+ */
 export function metricSource(src: string): MetricSource | null {
-  const found = /^metric:([^?\s]+)(?:\?(.*))?$/.exec(src.trim())
+  const found = /^metric:([^?]*)(?:\?([\s\S]*))?$/.exec(src.trim())
   if (!found) return null
   let slug: string
   try {
     slug = decodeURIComponent(found[1])
   } catch {
-    return null
+    // 못 푸는 `%` 는 그대로 둔다 — 꼴(`SLUG_RE`)에 안 맞아 그림이 「읽을 수 없습니다」 를 적는다.
+    slug = found[1]
   }
   const search = new URLSearchParams(found[2] ?? '')
   const filters: Record<string, string | null> = {}
@@ -72,26 +83,84 @@ export function metricSource(src: string): MetricSource | null {
   }
 }
 
-export function MetricFigure({
-  source,
-  alt,
-  past = false,
-}: {
+interface FigureProps {
   source: MetricSource
   alt?: string
   /** 옛 판을 보는 중 — 그림은 그래도 지금 값이다. */
   past?: boolean
-}) {
+}
+
+/** 까닭 줄에 싣는 slug — 본문에 적힌 그대로라 비었거나 길 수 있다. */
+function shownSlug(slug: string): string {
+  if (!slug) return '(비어 있음)'
+  return slug.length > 40 ? `${slug.slice(0, 40)}…` : slug
+}
+
+/**
+ * 지표 그림 하나 — **이 그림이 그리다 멈춰도 그 자리만 까닭을 적는다**(경계를 그림마다 두른다).
+ * slug 가 서버의 꼴이 아니면 부르지 않는다 — 경로에 그대로 붙으면 다른 API 를 부른다.
+ */
+export function MetricFigure({ source, alt, past = false }: FigureProps) {
+  return (
+    <ErrorBoundary
+      resetKey={JSON.stringify(source)}
+      fallback={(error) => (
+        <span className="text-muted-foreground my-3 block rounded-md border border-dashed p-3 text-xs">
+          지표 「{shownSlug(source.slug)}」 를 표시하지 못했습니다 —{' '}
+          {error.message || String(error)}
+        </span>
+      )}
+    >
+      {SLUG_RE.test(source.slug) ? (
+        <LiveFigure source={source} alt={alt} past={past} />
+      ) : (
+        <span className="my-3 block rounded-md border p-3" data-testid="metric-figure">
+          <span className="mb-2 block font-medium">{alt || '지표 그림'}</span>
+          <span className="text-muted-foreground block text-xs">
+            지표 「{shownSlug(source.slug)}」 를 읽을 수 없습니다 — 표시의 지표 slug 는 소문자로
+            시작하는 영문 · 숫자 · 밑줄 32자 이내여야 합니다.
+          </span>
+        </span>
+      )}
+    </ErrorBoundary>
+  )
+}
+
+/** 추이의 답인가 — 그리기 전에 모양을 본다. 이름(글자) · 선의 목록, 선마다 이름 · 점의 목록, 점마다
+ *  기간(글자). */
+function isSeries(value: unknown): value is MetricSeries {
+  const found = value as { label?: unknown; lines?: unknown } | null
+  const lines = found?.lines
+  return (
+    typeof found?.label === 'string' &&
+    Array.isArray(lines) &&
+    lines.every(
+      (line: { label?: unknown; points?: unknown } | null) =>
+        typeof line?.label === 'string' &&
+        Array.isArray(line.points) &&
+        line.points.every(
+          (point: { period?: unknown } | null) => typeof point?.period === 'string',
+        ),
+    )
+  )
+}
+
+function LiveFigure({ source, alt, past = false }: FigureProps) {
   const key = JSON.stringify(source)
   const series = useResource(
     () =>
-      metricsApi.series(source.slug, {
-        split: source.split,
-        filters: source.filters,
-        period_from: source.period_from,
-        period_to: source.period_to,
-        composition: source.composition,
-      }),
+      metricsApi
+        .series(source.slug, {
+          split: source.split,
+          filters: source.filters,
+          period_from: source.period_from,
+          period_to: source.period_to,
+          composition: source.composition,
+        })
+        .then((found) => {
+          if (!isSeries(found)) throw new Error('지표 추이가 아닌 답을 받았습니다.')
+          return found
+        }),
     [key],
   )
   const data = series.data

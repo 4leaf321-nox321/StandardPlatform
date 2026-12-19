@@ -40,6 +40,7 @@ from app.modules.actions.schemas import (
     ObjectActionPatch,
 )
 from app.modules.flows import services as flow_services
+from app.modules.objects import keylock
 from app.modules.objects.models import ObjectInstance
 from app.modules.objects.schemas import (
     ConditionOut,
@@ -52,7 +53,7 @@ from app.modules.rules import services as rule_services
 from app.modules.rules.models import DataRule
 from app.shared import audit
 from app.shared.auth import current_user, require_system_admin
-from app.shared.errors import NotFound, code
+from app.shared.errors import AppError, NotFound, code
 from app.shared.permissions import visible_owner_clause
 
 router = APIRouter(prefix="/object-actions", tags=["actions"])
@@ -214,22 +215,32 @@ def action_runs(
     row = _definition(db, action_id)
     runs = services.runs_of_action(db, row.id)
     labels = _labels(db, [one.object_id for one in runs])
-    return [_record_out(user, one, row, labels) for one in runs]
+    ends = services.run_ends(db, user, runs)
+    return [_record_out(user, one, row, labels, ends) for one in runs]
 
 
 # ── 객체에서 ────────────────────────────────────────────────────────────────────────────
 
 
 def _object(
-    db: Session, user: User, object_id: uuid.UUID, *, lock: bool = False
+    db: Session,
+    user: User,
+    object_id: uuid.UUID,
+    *,
+    lock: bool = False,
+    type_id: uuid.UUID | None = None,
 ) -> tuple[ObjectInstance, ObjectType]:
     """볼 수 있는 객체 하나 — 없는 것과 안 보이는 것을 같은 말로. `lock` 이면 줄을
-    잠근다(수정과 같다 — 함께 온 저장이 서로의 칸을 지우지 않게)."""
+    잠근다(수정과 같다 — 함께 온 저장이 서로의 칸을 지우지 않게). `type_id` 를 주면 그 타입의
+    객체만(값을 잠근 뒤 그 사이 다른 타입으로 옮겨졌으면 잠근 값이 맞지 않는다 — 없는 것과
+    같다)."""
     stmt = select(ObjectInstance).where(
         ObjectInstance.id == object_id,
         ObjectInstance.deleted_at.is_(None),
         visible_owner_clause(user, ObjectInstance.owner_workspace_id),
     )
+    if type_id is not None:
+        stmt = stmt.where(ObjectInstance.type_id == type_id)
     if lock:
         stmt = stmt.with_for_update(of=ObjectInstance).execution_options(
             populate_existing=True
@@ -254,6 +265,36 @@ def _action(db: Session, object_type: ObjectType, key: str) -> ObjectAction:
     return row
 
 
+def _hold_values(
+    db: Session, user: User, object_id: uuid.UUID, key: str, payload: ActionRunIn
+) -> uuid.UUID | None:
+    """값 지정이 유일 칸에 쓰려는 값을 잠근다 — 줄을 잠그기 **전에**(`keylock` 의 차례, ADR
+    0105). 잠근 타입의 id — 안 잠갔으면 None.
+
+    안 잠그던 때는 같은 값의 만들기 · 수정(값을 잠근다)과 서로 기다리지 않아 둘 다 「없다」 를
+    보고 같은 값의 객체가 둘 생겼다(2026-12-19 점검). 틀린 것은 여기서 거절하지 않는다 — 뒤의
+    잠근 읽기 · 검사가 지금까지와 같은 차례 · 같은 말로 거절한다. 범위가 부서인 타입만 그
+    객체의 부서를 읽는다 — 타입을 함께 쓰기로 잡은 **뒤에**(객체 수정의 `_hold_patch_values` 와
+    같다: 먼저 읽으면 그사이 일괄 부서 옮기기가 객체를 옮겨 옛 부서의 값을 잠근다)."""
+    try:
+        row, object_type = _object(db, user, object_id)
+        action = _action(db, object_type, key)
+    except AppError:
+        return None
+    defs = properties_of(db, object_type.id)
+    values = services.unique_values(db, user, action, defs, payload.inputs)
+    if not values:
+        return None
+    owner: uuid.UUID | None = None
+    if object_type.key_scope == "workspace":
+        keylock.hold_type_shared(db, object_type)
+        owner = db.scalar(
+            select(ObjectInstance.owner_workspace_id).where(ObjectInstance.id == row.id)
+        )
+    keylock.hold_values(db, object_type, owner_workspace_id=owner, defs=defs, values=values)
+    return object_type.id
+
+
 def _labels(db: Session, ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
     if not ids:
         return {}
@@ -264,10 +305,14 @@ def _labels(db: Session, ids: list[uuid.UUID]) -> dict[uuid.UUID, str]:
 
 
 def _record_out(
-    user: User, one: Any, action: ObjectAction | None, labels: dict[uuid.UUID, str]
+    user: User,
+    one: Any,
+    action: ObjectAction | None,
+    labels: dict[uuid.UUID, str],
+    ends: services.Ends,
 ) -> ActionRunRecordOut:
     inputs, result = services.masked_run(
-        user, action, one.type_id, one.inputs or {}, one.result or {}
+        user, action, one.type_id, one.inputs or {}, one.result or {}, ends
     )
     return ActionRunRecordOut(
         id=one.id,
@@ -324,6 +369,11 @@ def _run_out(
     message: str,
 ) -> ActionRunOut:
     names = services.names_of(db, object_type.id)
+    # 관계 상대는 실행한 사람의 눈으로 — 입력 없는 해제는 그 사람이 못 보는 상대의 선도
+    # 해제한다.
+    ends = services.ends_of(
+        db, user, [one.other_id for one in [*found.linked, *found.unlinked]]
+    )
     return ActionRunOut(
         ran=ran,
         run_id=found.run_id if ran else None,
@@ -338,8 +388,8 @@ def _run_out(
             )
             for one in found.changes
         ],
-        linked=[ActionLinkOut(**one.__dict__) for one in found.linked],
-        unlinked=[ActionLinkOut(**one.__dict__) for one in found.unlinked],
+        linked=[ActionLinkOut(**ends.line(one.__dict__)) for one in found.linked],
+        unlinked=[ActionLinkOut(**ends.line(one.__dict__)) for one in found.unlinked],
         notified=found.notified,
         notes=found.notes,
         flow_warnings=[
@@ -388,8 +438,10 @@ def _preview(
     message: str,
 ) -> ActionRunOut:
     """해 보고 전부 되돌린다 — 값 · 관계 · 알림 · 감사 · 웹훅 · 흐름 기록 어느 것도 안 남는다.
-    실행 표시는 해 보기 **전의** 객체(바뀐 때)로 짓는다."""
-    confirm = services.confirm_for(user, action, row, inputs)
+    실행 표시는 해 보기 **전의** 객체(바뀐 때 · 해제할 선)로 짓는다."""
+    confirm = services.confirm_for(
+        user, action, row, inputs, unlinks=services.unlink_targets(db, row, action, inputs)
+    )
     try:
         found = services.execute(
             db,
@@ -452,7 +504,9 @@ def run_action(
     """실행 — 효과 전부가 한 트랜잭션이다. 토큰(AI · 스크립트)은 `confirm` 이 없으면 실행하지
     않고 미리 보기와 실행 표시를 돌려준다 — **사람이 대화에서 그 미리 보기를 확인한 뒤에만**
     그 표시를 넣어 다시 부른다."""
-    row, object_type = _object(db, user, object_id, lock=True)
+    # 유일 칸에 쓸 값을 **줄을 잠그기 전에** 잠근다(`keylock` 의 차례 — 자문 잠금 → 줄 잠금).
+    held = _hold_values(db, user, object_id, key, payload)
+    row, object_type = _object(db, user, object_id, lock=True, type_id=held)
     action = _action(db, object_type, key)
     services.require_runnable(db, user, object_type, row, action)
     inputs = services.clean_run_inputs(db, user, action, payload.inputs)
@@ -471,7 +525,16 @@ def run_action(
             ),
         )
     if token and payload.confirm:
-        services.check_confirm(user, action, row, inputs, payload.confirm)
+        # 해제할 선은 줄을 잠근 뒤에 다시 모은다 — 이 객체에 닿는 선 추가는 FK 검사(FOR KEY
+        # SHARE)가 이 줄 잠금(FOR UPDATE)을 기다리므로, 모은 뒤 실행이 끝날 때까지 늘지 않는다.
+        services.check_confirm(
+            user,
+            action,
+            row,
+            inputs,
+            payload.confirm,
+            unlinks=services.unlink_targets(db, row, action, inputs),
+        )
     found = services.execute(
         db, user, object_type, row, action, inputs, via="token" if token else "screen"
     )
@@ -498,7 +561,7 @@ def object_runs(
     db: Session = Depends(get_db),
 ) -> list[ActionRunRecordOut]:
     """이 객체의 실행 기록(최근 50) — 객체를 볼 수 있는 사람. 그 사람에게 가려진 칸에 들어간
-    입력은 가린다."""
+    입력은 가리고, 그 사람이 못 보는 관계 상대는 「(볼 수 없는 객체)」 · 빈 id 다."""
     row, _ = _object(db, user, object_id)
     runs = services.runs_of_object(db, row.id)
     actions = {
@@ -510,7 +573,10 @@ def object_runs(
         )
     }
     labels = {row.id: row.label}
+    ends = services.run_ends(db, user, runs)
     return [
-        _record_out(user, one, actions.get(one.action_id) if one.action_id else None, labels)
+        _record_out(
+            user, one, actions.get(one.action_id) if one.action_id else None, labels, ends
+        )
         for one in runs
     ]

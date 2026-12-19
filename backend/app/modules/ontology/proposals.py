@@ -37,6 +37,7 @@ from app.modules.ontology import importer, planview, similar
 from app.modules.ontology.models import OntologyProposal, OntologySnapshot
 from app.shared.audit import record as record_audit
 from app.shared.errors import Conflict, Forbidden, NotFound, code
+from app.shared.permissions import sees_everything
 from app.shared.request_context import get_actor_token
 
 STATUS_LABELS = {
@@ -58,7 +59,25 @@ def _invalid(message: str, **details: Any) -> Conflict:
     return Conflict(code("ONTOLOGY", 107), message, details=details or None)
 
 
-def compute(db: Session, schema: dict[str, Any], *, source: str) -> tuple[importer.Plan, str]:
+def hides_values(proposer: User | None) -> bool:
+    """그 제안자의 계획에서 저장값 · 객체 이름을 가리나 — 모든 객체 · 칸을 보는 사람
+    (`sees_everything` — 시스템 관리자, 또는 부서 범위 · 열람 제한이 하나도 안 걸리는 사람)이
+    아니면 가린다.
+
+    계획은 시스템 관리자 전용이던 정의 가져오기의 계획이라 그 타입의 저장값을 가시성 없이
+    읽고, 오류 · 경고에 변환할 수 없는 값 · 겹치는 유일 값과 객체 이름 · 남은 값의 견본을
+    싣는다. 제안은 로그인한 누구나 내므로, 칸 규칙으로 가린 「단가 비고」 의 값이 종류를 수로
+    바꾸는 제안 한 번에 409 의 말로 나왔다(2026-12-19 점검). 가린 계획도 건수는 그대로다."""
+    return proposer is None or not sees_everything(proposer)
+
+
+def _proposer(db: Session, row: OntologyProposal) -> User | None:
+    return db.get(User, row.proposed_by_id) if row.proposed_by_id else None
+
+
+def compute(
+    db: Session, schema: dict[str, Any], *, source: str, redact: bool
+) -> tuple[importer.Plan, str]:
     """지금 정의로 센 계획과 그 지문. 아무것도 안 바꾼다. 모르는 항목이면 ONTOLOGY-70 —
     정의 가져오기와 같은 말.
 
@@ -66,9 +85,15 @@ def compute(db: Session, schema: dict[str, Any], *, source: str) -> tuple[import
     안에서 센다. 값이 많은 종류 변경은 저장값을 훑지 않고 경고로 말하며, 그 제안은 적용하지
     않는다(`blocker` — 「종류 변경」 작업으로 먼저). 전에는 2,000만 건 타입의 종류 변경이 든
     제안을 검토함에서 고를 때마다 분 단위로 값을 훑어, 그 제안은 검토함에서 적용할 수
-    없었다."""
+    없었다.
+
+    `redact` — 말에 저장값 · 객체 이름을 싣지 않는다(`hides_values`). **제안자로 정한다**(누가
+    세든) — 남기는 계획은 제안자가 읽고, 지문은 말로 세므로 제안 · 다시 셈 · 적용 전의 셈이
+    같은 값이어야 그새 바뀐 것이 없을 때 같은 지문이 나온다."""
     try:
-        prepared = importer.plan(db, schema, source=source, in_request=True)
+        prepared = importer.plan(
+            db, schema, source=source, in_request=True, redact_values=redact
+        )
     except ValueError as caught:
         raise Conflict(code("ONTOLOGY", 70), str(caught)) from None
     return prepared, planview.fingerprint(prepared)
@@ -135,7 +160,7 @@ def propose(
             f"정의가 너무 큽니다({size:,}바이트 — {SCHEMA_MAX_BYTES:,}까지). 나눠서 "
             "제안하세요."
         )
-    prepared, fingerprint = compute(db, schema, source=source)
+    prepared, fingerprint = compute(db, schema, source=source, redact=hides_values(user))
     if prepared.errors:
         raise _invalid(
             "계획에 오류가 있어 제안할 수 없습니다 — 고쳐서 다시 제안하세요: "
@@ -245,7 +270,9 @@ def replan(db: Session, user: User, row: OntologyProposal) -> bool:
     """지금 정의로 계획을 다시 센다 — 달라졌나. **부르는 쪽이 커밋한다.** 오류가 생겨도 남긴다
     (그 계획을 보고 거절하게)."""
     require_open(row)
-    prepared, fingerprint = compute(db, row.schema, source=row.source)
+    prepared, fingerprint = compute(
+        db, row.schema, source=row.source, redact=hides_values(_proposer(db, row))
+    )
     changed = fingerprint != row.fingerprint
     _store_plan(db, row, prepared, fingerprint)
     record_audit(
@@ -272,7 +299,9 @@ def blocker(db: Session, row: OntologyProposal) -> tuple[str | None, importer.Pl
     if row.status != "proposed":
         return f"이미 처리된 제안입니다({STATUS_LABELS.get(row.status, row.status)}).", None
     try:
-        prepared, fingerprint = compute(db, row.schema, source=row.source)
+        prepared, fingerprint = compute(
+            db, row.schema, source=row.source, redact=hides_values(_proposer(db, row))
+        )
     except Conflict as caught:
         return caught.message, None
     if fingerprint != row.fingerprint:

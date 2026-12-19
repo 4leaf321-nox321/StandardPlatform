@@ -16,6 +16,25 @@
   고쳐졌을 수 있다. 되살리기가 남의 객체를 말없이 고치지 않는다.
 - 이 기능 전에 지웠거나 기록이 보관 기한으로 지워진 객체의 별칭.
 
+## 지운 동안 바뀐 정의 — 되살릴 때 맞춘다(2026-12-19 점검)
+
+지운 동안의 정의 변경은 살아 있는 객체만 바꾼다 — 선택할 값 이름 변경 · 승격(`codebook`) ·
+종류 변경(`retype`) · 병합의 참조 다시 쓰기(참조 색인에 지운 객체의 줄이 없다). 그래서 남아
+있던 값이 그대로 돌아오면 지금 정의에 안 맞을 수 있고, 수정은 저장된 값 전체를 지금 정의로
+검사하므로 **다른 칸 하나만 수정해도** 손대지 않은 그 칸 때문에 거절된다. 되살리기는 그것을
+이렇게 맞춘다(`_Fit` — 목록과 되살리기가 같은 판정 · 같은 말):
+
+- **병합된 객체를 가리키는 참조는 남은 객체로 바꿔 적는다** — 병합이 살아 있는 객체에 한 것과
+  같은 규칙(`lifecycle.replace_ref`)이고, 되살림 기록에 바뀐 칸이 남는다. 안 바꾸면 그 칸은
+  지워진 것을 가리켜 남은 객체의 「가리키는 것」 · 삭제 막기에서 빠진다.
+- **나머지 맞지 않는 칸은 막지 않고 칸마다 알린다** — 지운 객체는 수정할 수 없으니 막으면
+  되살릴 길이 없다. 선택할 값 · 종류의 짐작 변환은 하지 않는다(사람이 정할 값이다). 목록이
+  되살리기 전에 같은 말을 미리 보인다. 못 보는 칸(열람 제한)은 말하지 않는다.
+- **지운 동안 삭제한 속성의 남은 저장값(정의에 없는 키)도 알린다** — 화면에는 안 보이고
+  객체를 수정해도 그대로 남는 값이라(`objects.services.patched_properties`, 2026-12-19 점검
+  G1), 말하지 않으면 되살린 사람이 있는 줄 모른다. 값은 지우지 않는다(같은 키로 속성을 다시
+  추가하면 다시 보이는 값이다).
+
 ## 막는 것
 
 - **병합된 객체** — 이긴 쪽에 이미 합쳐졌다(참조 · 관계 · 별칭 · 문서가 옮겨 갔다). 되살리면
@@ -28,6 +47,7 @@
 from __future__ import annotations
 
 import uuid
+from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Literal
 
@@ -39,14 +59,24 @@ from sqlalchemy.orm import Session
 from app.database import get_db
 from app.modules.accounts.models import User
 from app.modules.audit.models import AuditEntry
-from app.modules.objects import access, aliases, keylock, lifecycle, system, uniqueindex
+from app.modules.objects import (
+    access,
+    aliases,
+    display,
+    keylock,
+    lifecycle,
+    system,
+    uniqueindex,
+)
 from app.modules.objects.models import ObjectInstance
 from app.modules.objects.services import properties_of, stored_text
 from app.modules.ontology import managed
 from app.modules.ontology.models import ObjectType, PropertyDef
-from app.shared import audit
+from app.modules.ontology.services import validate_properties
+from app.shared import audit, viewlimits
 from app.shared.auth import current_user
-from app.shared.errors import Conflict, NotFound, code
+from app.shared.batches import chunks
+from app.shared.errors import AppError, Conflict, NotFound, code
 from app.shared.permissions import visible_owner_clause
 from app.shared.text import like_escape
 
@@ -72,6 +102,12 @@ NO_ALIAS_RECORD_NOTE = (
     "삭제할 때의 별칭 기록이 없어 별칭은 돌려놓지 않았습니다(이 기능 전에 삭제했거나 "
     "기록의 보관 기한이 지났습니다)."
 )
+#: 지금 정의에 안 맞는 칸의 알림 끝 — 수정은 저장된 값 전체를 지금 정의로 검사한다.
+FIX_HINT = "다른 칸을 수정할 때 이 칸도 함께 수정해야 저장됩니다."
+#: 병합 사슬을 따라가는 걸음 — 검토함의 대신할 것 찾기(`review._ref_candidates`)와 같다.
+MERGE_HOPS = 5
+#: 알림에 싣는 값의 길이.
+SHOWN_MAX = 40
 
 
 class MergedIntoOut(BaseModel):
@@ -94,6 +130,10 @@ class DeletedObjectOut(BaseModel):
     can_undelete: bool
     blocked: str | None
     """되살릴 수 없으면 그 까닭 한 줄."""
+    notes: list[str] = []
+    """되살리면 맞추거나 알릴 것(되살릴 수 있을 때만) — 병합된 객체를 가리키던 칸은 남은
+    객체로 바꿔 적고, 지금 정의에 맞지 않는 칸(정의에 없는 키 — 삭제한 속성의 남은 저장값
+    포함)은 칸마다 말한다. 되살린 뒤의 `notes` 와 같은 판정이다."""
 
 
 class DeletedPageOut(BaseModel):
@@ -109,6 +149,8 @@ class UndeleteOut(BaseModel):
     aliases_skipped: list[str]
     """그사이 다른 객체가 쓰게 되어 돌려놓지 않은 별칭."""
     notes: list[str]
+    """돌아오지 않은 것 · 되살리며 맞춘 것(병합된 객체를 가리키던 칸 → 남은 객체) · 지금 정의에
+    맞지 않는 칸(정의에 없는 키 포함) — 화면이 그대로 보인다."""
 
 
 def _type(db: Session, slug: str) -> ObjectType:
@@ -187,6 +229,241 @@ def _recorded_aliases(entry: AuditEntry | None) -> list[Any]:
     return found if isinstance(found, list) else []
 
 
+# --- 지금 정의에 맞추기 ---------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class _Moved:
+    """병합된 객체를 가리키던 참조 하나 — 되살릴 때 남은 객체로 바꿔 적는다."""
+
+    definition: PropertyDef
+    old: uuid.UUID
+    new: uuid.UUID
+
+
+def _ref_items(raw: Any) -> list[str]:
+    """참조 칸 값(글자 하나 · 목록)의 글자들."""
+    return [
+        one
+        for one in (raw if isinstance(raw, list) else [raw])
+        if isinstance(one, str) and one
+    ]
+
+
+def _as_id(raw: str) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(raw)
+    except ValueError:
+        return None
+
+
+def _shown(value: Any) -> str:
+    """알림에 싣는 값 — 짧게. 목록은 쉼표로 잇는다."""
+    if value in (None, "", []):
+        return "비어 있음"
+    text = ", ".join(str(one) for one in value) if isinstance(value, list) else str(value)
+    return text if len(text) <= SHOWN_MAX else text[: SHOWN_MAX - 1] + "…"
+
+
+def _merge_ends(db: Session, ids: set[uuid.UUID]) -> dict[uuid.UUID, uuid.UUID]:
+    """ids 중 **병합되어 삭제된** 것 → 병합 사슬 끝의 살아 있는 객체. 사슬이 `MERGE_HOPS`
+    걸음을 넘거나 끝이 살아 있지 않으면 안 든다 — 그 칸은 삭제된 것을 가리키는 칸으로 알린다.
+    걸음마다 질의 하나(덩어리로)."""
+    hop: dict[uuid.UUID, uuid.UUID] = {}
+    for part in chunks(sorted(ids)):
+        for one_id, into in db.execute(
+            select(ObjectInstance.id, ObjectInstance.merged_into_id).where(
+                ObjectInstance.id.in_(part),
+                ObjectInstance.deleted_at.is_not(None),
+                ObjectInstance.merged_into_id.is_not(None),
+            )
+        ):
+            hop[one_id] = into
+    ends: dict[uuid.UUID, uuid.UUID] = {}
+    for _ in range(MERGE_HOPS):
+        if not hop:
+            break
+        state: dict[uuid.UUID, tuple[bool, uuid.UUID | None]] = {}
+        for part in chunks(sorted(set(hop.values()))):
+            for one_id, deleted_at, into in db.execute(
+                select(
+                    ObjectInstance.id, ObjectInstance.deleted_at, ObjectInstance.merged_into_id
+                ).where(ObjectInstance.id.in_(part))
+            ):
+                state[one_id] = (deleted_at is None, into)
+        following: dict[uuid.UUID, uuid.UUID] = {}
+        for origin, at in hop.items():
+            alive, into = state.get(at, (False, None))
+            if alive:
+                ends[origin] = at
+            elif into is not None:
+                following[origin] = into
+        hop = following
+    return ends
+
+
+def _follow(
+    refs: list[PropertyDef], values: dict[str, Any], ends: dict[uuid.UUID, uuid.UUID]
+) -> tuple[dict[str, Any], list[_Moved]]:
+    """참조 칸에서 병합된 것을 남은 객체로 — 병합이 살아 있는 객체에 한 것과 같은 규칙
+    (`lifecycle.replace_ref` — 여러 값이면 그 자리만, 겹치면 하나로)."""
+    out = dict(values)
+    moved: list[_Moved] = []
+    for definition in refs:
+        for item in _ref_items(out.get(definition.key)):
+            found = _as_id(item)
+            new = ends.get(found) if found is not None else None
+            if found is None or new is None:
+                continue
+            out = lifecycle.replace_ref(out, definition.key, item, str(new))
+            moved.append(_Moved(definition, found, new))
+    return out, moved
+
+
+class _Fit:
+    """지운 객체들의 값을 **지금 정의**에 비춰 본다(모듈 설명의 「되살릴 때 맞춘다」) — 목록의
+    한 쪽과 되살리기가 같은 판정 · 같은 말을 쓴다.
+
+        values[id]   병합된 것을 가리키던 참조를 남은 객체로 바꾼 값 — 되살리면 이 값이 된다
+        moved[id]    바꾼 참조들
+        notes(id)    칸마다 알릴 말 — 바꾼 참조 · 지금 정의에 맞지 않는 값 · 삭제된 것을
+                     가리킴 · 정의에 없는 키(남은 저장값)
+
+    맞지 않는 값의 판정은 저장 검사와 같다 — 칸 하나씩 `validate_properties`(선택할 값 ·
+    종류 · 필수 · 여러 값), 가리키는 것이 있나는 `system.missing_refs`(수정이 손대지 않은
+    칸까지 보는 그것). **정의에 없는 키**(지운 동안 삭제한 속성의 남은 저장값)도 말한다 —
+    화면에는 안 보이지만 객체를 수정해도 그대로 남는 값이다(수정은 보낸 칸만 정의로 검사한다,
+    `objects.services.patched_properties` — 2026-12-19 점검 G1). 값은 지우지 않는다 — 같은
+    키로 속성을 다시 추가하면 다시 보이는 값이다(용어집 「남은 저장값」). 못 보는 칸(열람
+    제한)은 말하지 않는다 — 값이 새지 않게."""
+
+    def __init__(
+        self,
+        db: Session,
+        user: User,
+        object_type: ObjectType,
+        defs: list[PropertyDef],
+        rows: list[ObjectInstance],
+    ) -> None:
+        self.defs = defs
+        self.masked = viewlimits.limits_of(user).masked_keys(object_type.id)
+        refs = [one for one in defs if one.data_type == "object_ref"]
+        pointed = {
+            found
+            for row in rows
+            for definition in refs
+            for item in _ref_items((row.properties or {}).get(definition.key))
+            if (found := _as_id(item)) is not None
+        }
+        ends = _merge_ends(db, pointed)
+        self.values: dict[uuid.UUID, dict[str, Any]] = {}
+        self.moved: dict[uuid.UUID, list[_Moved]] = {}
+        for row in rows:
+            self.values[row.id], self.moved[row.id] = _follow(refs, row.properties or {}, ends)
+        # 바꾼 뒤에도 없는 것을 가리키는 칸 — 한 쪽 전부를 한 번에 묻는다.
+        union = {
+            definition.key: [
+                item
+                for values in self.values.values()
+                for item in _ref_items(values.get(definition.key))
+            ]
+            for definition in refs
+        }
+        missing: list[str] = []
+        if any(union.values()):
+            try:
+                missing = system.missing_refs(db, refs, union)
+            except AppError:
+                # 원 표 등록이 빠진 타입을 가리키는 칸(OBJECTS-0070) — 그 칸은 말하지 못해도
+                # 목록 · 되살리기 전체를 멈추지 않는다.
+                missing = []
+        self.missing = {uuid.UUID(one) for one in missing}
+        named = {one.old for many in self.moved.values() for one in many}
+        named |= {one.new for many in self.moved.values() for one in many}
+        self.names = self._names(db, user, named | self.missing)
+
+    @staticmethod
+    def _names(db: Session, user: User, ids: set[uuid.UUID]) -> dict[uuid.UUID, str]:
+        """알림에 쓸 이름 — 보여 줄 이름(ADR 0088), 못 보는 객체는 「(볼 수 없는 객체)」. 객체
+        표에 없는 것(영구 삭제 · 원 표의 행)은 안 든다."""
+        if not ids:
+            return {}
+        labels: dict[uuid.UUID, str] = {}
+        for part in chunks(sorted(ids)):
+            for one_id, label in db.execute(
+                select(ObjectInstance.id, ObjectInstance.label).where(
+                    ObjectInstance.id.in_(part)
+                )
+            ):
+                labels[one_id] = label
+        hidden = system.hidden_objects(db, user, labels)
+        shown = display.labels_for_ids(db, user, [one for one in labels if one not in hidden])
+        return {
+            one: system.HIDDEN_LABEL if one in hidden else shown.get(one, label)
+            for one, label in labels.items()
+        }
+
+    def _name(self, object_id: uuid.UUID) -> str:
+        found = self.names.get(object_id)
+        return f"「{found}」" if found is not None else str(object_id)
+
+    def _problem(self, definition: PropertyDef, values: dict[str, Any]) -> str | None:
+        raw = values.get(definition.key)
+        given = {definition.key: raw} if definition.key in values else {}
+        try:
+            validate_properties([definition], given)
+        except AppError as caught:
+            reason = caught.message.removeprefix(f"{definition.label}: ")
+            return (
+                f"「{definition.label}」 칸의 값({_shown(raw)})이 지금 정의에 맞지 않습니다 — "
+                f"{reason} {FIX_HINT}"
+            )
+        if definition.data_type != "object_ref":
+            return None
+        dead = [
+            found
+            for item in _ref_items(raw)
+            if (found := _as_id(item)) is not None and found in self.missing
+        ]
+        if not dead:
+            return None
+        names = ", ".join(self._name(one) for one in dead)
+        return f"「{definition.label}」 칸이 삭제된 객체를 가리킵니다: {names} — {FIX_HINT}"
+
+    def notes(self, object_id: uuid.UUID, *, done: bool) -> list[str]:
+        """칸 차례로 — 그 칸의 바꾼 참조, 그다음 맞지 않는 값, 끝으로 정의에 없는 키(키
+        차례). `done` 이면 되살린 뒤의 말."""
+        values = self.values[object_id]
+        out: list[str] = []
+        for definition in self.defs:
+            if definition.key in self.masked:
+                continue
+            for one in self.moved[object_id]:
+                if one.definition.key != definition.key:
+                    continue
+                how = (
+                    "가리키던 객체가 그사이 병합되어 남은 객체로 바꿔 적었습니다."
+                    if done
+                    else "가리키던 객체가 그사이 병합되어, 되살리면 남은 객체로 바꿔 적습니다."
+                )
+                out.append(
+                    f"「{definition.label}」 칸: {self._name(one.old)} → "
+                    f"{self._name(one.new)} — {how}"
+                )
+            problem = self._problem(definition, values)
+            if problem:
+                out.append(problem)
+        # 정의에 없는 키 — 속성은 이름째 삭제되어 키로만 부른다. 값은 그대로 둔다(클래스 설명).
+        known = {definition.key for definition in self.defs}
+        for key in sorted(set(values) - known - self.masked):
+            out.append(
+                f"「{key}」 칸은 지금 정의에 없습니다(삭제한 속성의 남은 저장값: "
+                f"{_shown(values[key])}) — 화면에서는 안 보이고 객체를 수정해도 그대로 "
+                "남습니다. 같은 키로 속성을 다시 추가하면 값이 다시 보입니다."
+            )
+        return out
+
+
 @router.get("/{type_slug}/deleted", response_model=DeletedPageOut)
 def deleted_objects(
     type_slug: str,
@@ -234,11 +511,21 @@ def deleted_objects(
         )
     }
     editor = access.Editor(db, user)
+    blocks = {row.id: why_blocked(object_type, row, editor) for row in rows}
+    # 되살릴 수 있는 줄만 — 되살리면 맞추거나 알릴 것을 되살리기 전에 말한다(되살리기와
+    # 같은 판정).
+    fit = _Fit(
+        db,
+        user,
+        object_type,
+        properties_of(db, object_type.id),
+        [row for row in rows if blocks[row.id] is None],
+    )
     items: list[DeletedObjectOut] = []
     for row in rows:
         entry = entries.get(row.id)
         winner = winners.get(row.merged_into_id) if row.merged_into_id else None
-        blocked = why_blocked(object_type, row, editor)
+        blocked = blocks[row.id]
         items.append(
             DeletedObjectOut(
                 id=row.id,
@@ -253,6 +540,7 @@ def deleted_objects(
                 aliases=len(_recorded_aliases(entry)),
                 can_undelete=blocked is None,
                 blocked=blocked,
+                notes=fit.notes(row.id, done=False) if blocked is None else [],
             )
         )
     return DeletedPageOut(items=items, total=total)
@@ -335,7 +623,9 @@ def undelete_object(
     db: Session = Depends(get_db),
 ) -> UndeleteOut:
     """지운 객체를 되살린다 — 값 · 문서 · 첨부 · 관계 · 연도 · 지켜보기는 그대로 있던 것이
-    돌아오고, 별칭은 지울 때 기록한 것 중 그사이 아무도 안 쓰게 된 것만 돌아온다."""
+    돌아오고, 별칭은 지울 때 기록한 것 중 그사이 아무도 안 쓰게 된 것만 돌아온다. 그사이 병합된
+    객체를 가리키던 칸은 남은 객체로 바꿔 적고, 지금 정의에 맞지 않는 칸은 `notes` 로 알린다
+    (모듈 설명의 「되살릴 때 맞춘다」)."""
     object_type = _type(db, type_slug)
     blocked = _type_block(object_type)
     if blocked is not None:
@@ -355,13 +645,15 @@ def undelete_object(
     )
     if peek is None:
         raise NotFound(code("OBJECTS", 11), "지운 객체를 찾을 수 없습니다.")
+    # 유일한 참조 칸이면 남은 객체로 바꾼 값이 되살아날 값이다 — 그 값을 잠근다.
+    ahead = _Fit(db, user, object_type, defs, [peek])
     keylock.hold_values(
         db,
         object_type,
         owner_workspace_id=peek.owner_workspace_id,
         key=peek.key,
         defs=defs,
-        values=peek.properties or {},
+        values=ahead.values[peek.id],
     )
     row = db.scalar(
         select(ObjectInstance)
@@ -391,6 +683,13 @@ def undelete_object(
             details={"merged_into": str(row.merged_into_id)},
         )
     access.require_edit(db, user, object_type, row, code_value=code("OBJECTS", 17))
+    # 잠근 뒤의 값으로 다시 본다. 병합된 객체를 가리키던 칸은 남은 객체로 — 유일 값 겹침도 바꾼
+    # 값으로 본다(남은 객체를 이미 다른 객체가 그 칸에 쓰면 같은 것이 둘이 된다).
+    fit = _Fit(db, user, object_type, defs, [row])
+    moved = fit.moved[row.id]
+    before = dict(row.properties or {})
+    if moved:
+        row.properties = fit.values[row.id]
     _require_free(db, user, object_type, defs, row)
 
     entry = _last_deletions(db, [row.id]).get(row.id)
@@ -413,6 +712,21 @@ def undelete_object(
         notes.append(
             f"별칭 {len(skipped)}개는 그사이 다른 객체가 쓰고 있어 돌려놓지 않았습니다."
         )
+    notes.extend(fit.notes(row.id, done=True))
+    changes: dict[str, Any] = {
+        "how": how,
+        "aliases_restored": restored,
+        "aliases_skipped": skipped[:50],
+    }
+    if moved:
+        # 바꾼 칸만 — 이력이 그 칸만 되짚는다(`keys`, 병합의 참조 다시 쓰기와 같은 모양).
+        keys = sorted({one.definition.key for one in moved})
+        after = row.properties or {}
+        changes["properties"] = {
+            "before": {key: before[key] for key in keys if key in before},
+            "after": {key: after[key] for key in keys if key in after},
+            "keys": keys,
+        }
     audit.record(
         db,
         action="object.undelete",
@@ -421,11 +735,7 @@ def undelete_object(
         target_id=row.id,
         target_label=f"{object_type.slug}:{row.label}",
         workspace_id=row.owner_workspace_id,
-        changes={
-            "how": how,
-            "aliases_restored": restored,
-            "aliases_skipped": skipped[:50],
-        },
+        changes=changes,
     )
     db.commit()
     return UndeleteOut(

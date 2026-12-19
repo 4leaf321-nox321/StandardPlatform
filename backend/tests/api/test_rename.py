@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from sqlalchemy.orm import Session
 
 from app.modules.audit.models import AuditEntry
@@ -326,3 +326,120 @@ def test_개정_칸의_키를_바꿔도_계보_선은_낡지_않고_낡은_것�
     clock_settled()
     _patch(client, admin, world.cad, fresh["id"], properties={"revision": "C"})
     assert _lineage(client, admin, world.mesh, meshes["M-1"]["id"])["state"] == "direct"
+
+
+# --- 값을 옮기는 동안 들어온 객체(2026-12-19 점검) -----------------------------------------
+
+
+def _late_object(type_id: uuid.UUID, properties: dict[str, Any]) -> uuid.UUID:
+    """옛 정의를 보고 **다른 트랜잭션이** 만든 객체 — id 의 앞 네 바이트가 0 이라 어느 uuid4
+    보다 작아, 값을 옮기는 바퀴가 이미 지나간 자리에 든다."""
+    from app.database import SessionLocal
+
+    late = uuid.UUID(int=uuid.uuid4().int >> 32)
+    with SessionLocal() as other:
+        workspace = other.scalar(
+            select(ObjectInstance.owner_workspace_id)
+            .where(ObjectInstance.type_id == type_id)
+            .limit(1)
+        )
+        other.add(
+            ObjectInstance(
+                id=late,
+                type_id=type_id,
+                label=f"늦게 온 것 {_hex()}",
+                description="",
+                properties=properties,
+                owner_workspace_id=workspace,
+            )
+        )
+        other.commit()
+    return late
+
+
+def _racing(
+    monkeypatch: pytest.MonkeyPatch, make: Any, *, on_call: int = 1
+) -> list[uuid.UUID]:
+    """키 변경이 값을 옮기는 사이에 다른 트랜잭션이 객체를 하나 넣게 한다 — `on_call` 번째
+    `move_values` 의 첫 덩어리를 옮긴 직후(`make(그때 옮기던 타입, 앞서 옮긴 타입들)`). 넣은
+    객체의 id 를 담아 돌려준다."""
+    from app.modules.ontology import rename
+
+    monkeypatch.setattr(rename, "CHUNK", 1)
+    real = rename.move_values
+    calls: list[ObjectType] = []
+    late: list[uuid.UUID] = []
+
+    def racing(
+        db: Session, owner: ObjectType, old: str, new: str, *, total: int, progress: Any
+    ) -> None:
+        calls.append(owner)
+
+        def tick(stage: str, done: int, whole: int) -> None:
+            if len(calls) == on_call and not late:
+                late.append(make(owner, calls[:-1]))
+            if progress is not None:
+                progress(stage, done, whole)
+
+        real(db, owner, old, new, total=total, progress=tick)
+
+    monkeypatch.setattr(rename, "move_values", racing)
+    return late
+
+
+def test_키를_바꾸는_동안_옛_키로_들어온_객체도_옮긴다(
+    client: TestClient, admin: Signed, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """값 옮기기가 id 차례로 한 바퀴만 돌던 때는 지나간 자리에 들어온 객체가 옛 키로 남아,
+    화면에 그 값이 안 보이고 그 객체는 어느 칸을 수정해도 「정의되지 않은 속성입니다」 로
+    거절됐다. 한 바퀴가 끝나면 처음부터 다시 훑는다."""
+    part = _make_type(client, admin, label=f"부품 {_hex()}")
+    _make_property(client, admin, part, key="w", label="무게", data_type="number")
+    _make_property(client, admin, part, key="memo", label="메모", data_type="text")
+    for n in range(3):
+        _make_object(client, admin, part, label=f"볼트 {n}", properties={"w": n})
+    late = _racing(monkeypatch, lambda owner, _before: _late_object(owner.id, {"w": 9}))
+
+    done = _rename_key(client, admin, part, "w", "weight", apply=True)
+    assert done.status_code == 200, done.text
+    assert late, "값을 옮기는 사이에 객체를 넣지 못했다"
+    db.expire_all()
+    row = db.get(ObjectInstance, late[0])
+    assert row is not None and row.properties == {"weight": 9}, row.properties if row else None
+    owner = db.scalar(select(ObjectType).where(ObjectType.slug == part))
+    assert owner is not None
+    assert not db.scalar(
+        select(func.count())
+        .select_from(ObjectInstance)
+        .where(ObjectInstance.type_id == owner.id, ObjectInstance.properties.has_key("w"))
+    )
+    # 그 객체의 다른 칸을 수정해도 거절되지 않는다.
+    patched = client.patch(
+        f"/api/objects/{part}/{late[0]}",
+        json={"properties": {"memo": "늦게 온 것"}},
+        headers=admin.headers,
+    )
+    assert patched.status_code == 200, patched.text
+
+
+def test_개정_칸의_키를_바꾸는_동안_들어온_객체의_값을_잃지_않는다(
+    client: TestClient, admin: Signed, db: Session, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """개정 칸은 「복사 → 개정 칸 이름 변경 → 옛 키 삭제」 였다 — 복사가 지나간 자리에 들어온
+    객체는 복사되지 않은 채 옛 키만 지워져 개정 값을 잃었다. 복사도 다시 훑고, 둘째 걸음은
+    옮기기다."""
+    from tests.api.test_lineage import _chain
+
+    world = _chain(client, admin)
+    for name in ("A", "B", "C"):
+        _make_object(client, admin, world.cad, label=f"도면 {name}", properties={"rev": name})
+    late = _racing(monkeypatch, lambda owner, _before: _late_object(owner.id, {"rev": "Z"}))
+
+    done = _rename_key(client, admin, world.cad, "rev", "revision", apply=True)
+    assert done.status_code == 200, done.text
+    assert late, "값을 옮기는 사이에 객체를 넣지 못했다"
+    db.expire_all()
+    row = db.get(ObjectInstance, late[0])
+    assert row is not None and row.properties == {"revision": "Z"}, (
+        row.properties if row else None
+    )

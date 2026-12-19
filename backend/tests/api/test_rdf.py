@@ -3,9 +3,11 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from typing import Any
 
+import httpx
 import pytest
 from fastapi.testclient import TestClient
 from rdflib import DCTERMS, OWL, RDF, RDFS, Graph, URIRef
@@ -343,6 +345,46 @@ def test_너무_큰_그래프는_세우기_전에_거절하고_좁히라고_한�
     assert asked.json()["error"]["details"] == {"objects": 2, "limit": 1}
     data = client.get("/api/rdf/data", params={"type": part}, headers=admin.headers)
     assert data.status_code == 409
+
+
+def test_큰_그래프의_거절은_그_길의_인자로_좁히라고_하고_안내대로_다시_부르면_된다(
+    client: TestClient, admin: Signed, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """내려받기(`GET /data` · `/inferred`)는 주소의 `type`(여러 번), 질의(`POST /query`)는
+    몸통의 `types` 로 좁힌다. 예전에는 셋 다 「`types` 로 좁히세요」 여서, 내려받기에서
+    안내대로 `?types=` 를 붙이면 모르는 인자라 조용히 버려지고 같은 409 를 되풀이해
+    받았다(2026-12-19 점검)."""
+    part = _make_type(client, admin, label="부품", key_policy="required")
+    for key in ("P-1", "P-2"):
+        _make_object(client, admin, part, key=key, label=key)
+    small = _make_type(client, admin, label="공정", key_policy="required")
+    _make_object(client, admin, small, key="S-1", label="S-1")
+    monkeypatch.setattr("app.modules.rdf.export.MAX_OBJECTS", 1)
+
+    def named(refused: httpx.Response) -> str:
+        """409 가 좁히라고 말하는 인자 이름 — 「`types` 로」 · 「`?type=<타입>` 을」 어느
+        꼴이든."""
+        assert refused.status_code == 409, refused.text
+        assert refused.json()["error"]["code"] == code("RDF", 5)
+        found = re.search(r"`\??(\w+)(?:=[^`]*)?`", refused.json()["error"]["message"])
+        assert found is not None, refused.text
+        return found.group(1)
+
+    for path in ("/api/rdf/data", "/api/rdf/inferred"):
+        param = named(client.get(path, headers=admin.headers))
+        followed = client.get(path, params={param: small}, headers=admin.headers)
+        assert followed.status_code == 200, (path, param, followed.text)
+
+    query = "SELECT ?x WHERE { ?x ?p ?o }"
+    field = named(
+        client.post(
+            "/api/rdf/query", json={"query": query, "types": [part]}, headers=admin.headers
+        )
+    )
+    answered = client.post(
+        "/api/rdf/query", json={"query": query, field: [small]}, headers=admin.headers
+    )
+    assert answered.status_code == 200, (field, answered.text)
 
 
 def test_SPARQL_은_types_를_안_주면_기록을_빼고_빠진_기록을_부르면_거절한다(

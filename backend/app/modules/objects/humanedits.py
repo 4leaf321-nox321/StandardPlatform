@@ -90,12 +90,30 @@ def protected(row: ObjectInstance, names: Iterable[str]) -> list[str]:
     return [name for name in names if name in marks]
 
 
-def release(row: ObjectInstance, names: Iterable[str]) -> None:
-    """표시를 지운다 — `overwrite` 로 덮었으면 그 칸은 이제 파일의 값이다."""
+def release(row: ObjectInstance, names: Iterable[str]) -> dict[str, str]:
+    """표시를 지운다 — `overwrite` 로 덮었으면 그 칸은 이제 파일의 값이다. **지운 표시**(칸 →
+    표시한 때)를 돌려준다 — 묶음은 그것을 되돌릴 기록에 적어, 그 판을 되돌리면 표시도 돌린다
+    (`restore`)."""
     marks = of(row)
-    for name in names:
-        marks.pop(name, None)
+    released = {name: marks.pop(name) for name in names if name in marks}
     row.human_edits = marks
+    return released
+
+
+def restore(row: ObjectInstance, marks: Any) -> list[str]:
+    """`release` 가 지운 표시를 **다시 붙인다** — 그 판을 되돌려 칸이 사람의 값으로 돌아갈 때
+    (`bundles/undo.py`). 표시한 때도 그때 그대로다. 지금 있는 표시가 이긴다(그 뒤 사람이 다시
+    고친 때가 더 새것이다). 붙인 칸 이름을 돌려준다.
+
+    표시를 지우는 것은 사람이 그렇게 정했을 때만이다 — 「덮어라」 고 정한 판을 되돌리면 그
+    결정도 무른 것이라, 값만 돌아오고 표시가 없으면 다음 적재가 그 값을 다시 덮는다."""
+    if not isinstance(marks, dict) or not marks:
+        return []
+    current = of(row)
+    fresh = {str(name): str(when) for name, when in marks.items() if name not in current}
+    if fresh:
+        row.human_edits = {**current, **fresh}
+    return sorted(fresh)
 
 
 def label_of(name: str, defs: list[PropertyDef] | None = None) -> str:

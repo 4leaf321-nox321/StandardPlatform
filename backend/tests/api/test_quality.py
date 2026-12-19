@@ -238,3 +238,13 @@ def test_원_표가_사라져도_홈이_멎지_않는다(
     assert made["id"] not in broken
     db.query(ObjectInstance).filter_by(id=made["id"]).delete()
     db.commit()
+    # 만든 두 타입도 지운다 — 등록을 푼 원 표를 가리키는 타입이 시험 DB 에 남으면, 같은 DB
+    # 에서 뒤에 도는 정의 전체 내보내기 · 가져오기 · 스냅샷 복원이 「등록되지 않은 원 표」 로
+    # 걸린다.
+    system_sources.register_system_source(ghost)
+    try:
+        for slug in (part, mirrored):
+            gone_type = client.delete(f"/api/ontology/types/{slug}", headers=admin.headers)
+            assert gone_type.status_code == 204, gone_type.text
+    finally:
+        system_sources._sources.pop("ghost", None)

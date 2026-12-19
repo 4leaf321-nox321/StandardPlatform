@@ -70,7 +70,9 @@ def import_package(
     """꾸러미 올리기 — 계획 작업(`migration_plan`)이 된다. 아무것도 바꾸지 않는다. 결과는
     `{format, source, fingerprint, counts: {objects, relations, documents, attachments:
     {create, update, unchanged}}, definitions, types, workspaces, conflicts, warnings,
-    errors}` — `errors` 가 있으면 적용할 수 없다(충돌도 `errors` 에 오른다)."""
+    errors, missing_restrictions}` — `errors` 가 있으면 적용할 수 없다(충돌도 `errors` 에
+    오른다). `missing_restrictions` 는 이 설치에 없는 열람 제한(ADR 0112)이다 — 적용하면 그
+    객체 · 칸이 이 설치의 모두에게 보인다(화면의 확인 창 · 서버 명령이 확인을 받는다)."""
     name = file.filename or ""
     if not name.lower().endswith(".zip"):
         raise AppError(

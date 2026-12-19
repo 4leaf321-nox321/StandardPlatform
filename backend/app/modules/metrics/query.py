@@ -34,10 +34,10 @@ Python 에서 낸다 — 셀은 기록보다 수백 배 적고, 동적 창 함�
 
 from __future__ import annotations
 
-import calendar
+import math
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field, replace
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
@@ -69,6 +69,9 @@ MAX_LINES = 24
 MAX_LABELS = 50_000
 #: 기준 값 목록(`/dims`)의 상한.
 MAX_DIM_VALUES = 200
+#: 빈 기간을 0 으로 채운 기간 목록(추이의 점 · 분석의 부분군)의 상한 — 일 단위 약 27년, 주 단위
+#: 약 192년, 월 단위 약 833년. 넘으면 **끝(최근) 쪽**을 남긴다(`dense`).
+MAX_PERIODS = 10_000
 #: 셀의 진짜 칸 — 요청의 `by` 가 고른다.
 BY_KEYS = ("period", "cohort", "age")
 #: 구성비를 낼 수 있는 집계 — 더해지는 값(건수 · 합계 · 조건 건수)만.
@@ -138,39 +141,129 @@ def _bad(number: int, message: str) -> AppError:
 # --- 기간 셈 -----------------------------------------------------------------------
 
 
-def _add_months(start: date, months: int) -> date:
-    total = start.year * 12 + (start.month - 1) + months
-    year, month = divmod(total, 12)
-    day = min(start.day, calendar.monthrange(year, month + 1)[1])
-    return date(year, month + 1, day)
+def advance(start: date, steps: int, grain: str) -> date | None:
+    """코호트 시작일에서 `steps` 기간 뒤 — 코호트 x 경과 셀의 기간. **날짜로 적을 수 있는
+    범위(1 ~ 9999년) 밖이면 None**(`axes.shift_period` 와 같은 셈 · 같은 규칙) — 9999년
+    코호트에 경과를 더하거나 0001년에서 앞으로 가면 예전에는 500 이었다(2026-12-19 점검)."""
+    return axes.shift_period(start, grain, steps)
 
 
-def advance(start: date, steps: int, grain: str) -> date:
-    """코호트 시작일에서 `steps` 기간 뒤 — 코호트 x 경과 셀의 기간."""
-    if grain == "day":
-        return start + timedelta(days=steps)
+def year_before(start: date, grain: str) -> date | None:
+    """한 해 전 같은 기간의 시작일 — 전년 동기. 주는 52주 전(요일이 맞는다). **1년이면 None**
+    — 그 앞 해는 날짜로 적을 수 없다(전년 동기는 빈 값이다). 예전에는 `period_from=0001-01-01`
+    하나로 추이가 500 이었다(2026-12-19 점검)."""
     if grain == "week":
-        return start + timedelta(days=7 * steps)
-    return _add_months(start, steps * {"month": 1, "quarter": 3, "year": 12}[grain])
-
-
-def year_before(start: date, grain: str) -> date:
-    """한 해 전 같은 기간의 시작일 — 전년 동기. 주는 52주 전(요일이 맞는다)."""
-    if grain == "week":
-        return start - timedelta(days=364)
+        return axes.shift_period(start, "day", -364)
     if grain == "year":
-        return date(start.year - 1, 1, 1)
-    return _add_months(start, -12)
+        return date(start.year - 1, 1, 1) if start.year > 1 else None
+    return axes.shift_period(start, "month", -12)
 
 
-def dense(start: date, stop: date, grain: str) -> list[date]:
-    """`start` 부터 `stop` **직전**까지의 기간 시작일 — 빈 기간을 0 으로 채우려고."""
+def dense(start: date, stop: date | None, grain: str) -> list[date]:
+    """`start` 부터 `stop` **직전**까지의 기간 시작일 — 빈 기간을 0 으로 채우려고. `stop` 이
+    None 이면 끝이 열렸다 — 달력 끝(9999년의 마지막 기간)까지.
+
+    **상한(`MAX_PERIODS`)을 넘으면 끝(최근) 쪽 상한만큼만** 낸다 — 첫 기간이 `start` 보다 뒤면
+    앞을 자른 것이고, 그 앞의 기록은 부르는 쪽이 센다(추이의 `trimmed` · 분석의 주의
+    `earlier_excluded`). 예전에는 앞에서부터 펴다 상한에서 멈춰, 날짜를 모를 때 적는
+    1970-01-01 접수일 하나로 일 단위 추이 · 분석이 1970 ~ 1997년만 보고 최근 자료를 말없이
+    버렸다(2026-12-19 점검). 기간 수는 펴지 않고 센다(`dense_size`)."""
+    first: date | None = start
+    if dense_size(start, stop, grain) > MAX_PERIODS:
+        first = (
+            axes.shift_period(stop, grain, -MAX_PERIODS)
+            if stop is not None
+            else axes.shift_period(floor_period(date.max, grain), grain, 1 - MAX_PERIODS)
+        )
     out: list[date] = []
-    current = start
-    while current < stop and len(out) < 10_000:
+    current: date | None = start if first is None else first
+    while current is not None and (stop is None or current < stop) and len(out) < MAX_PERIODS:
         out.append(current)
         current = axes.next_period(current, grain)
     return out
+
+
+def dense_size(start: date, stop: date | None, grain: str) -> int:
+    """`dense(start, stop)` 가 상한 없이 낼 기간 수 — 펴지 않고 센다(`periods_between`).
+    `stop` 이 None 이면 달력 끝(9999년의 마지막 기간)까지."""
+    if stop is None:
+        last = floor_period(date.max, grain)
+        return periods_between(start, last, grain) + 1 if start <= last else 0
+    return max(0, periods_between(start, stop, grain)) if start < stop else 0
+
+
+def line_periods(
+    first: date, stop: date | None, grain: str, data: Iterable[date], *, ranged: bool = False
+) -> list[date]:
+    """줄의 기간 — `first`(첫 기록 · 범위의 시작)부터 `stop` 직전까지 빈 기간을 0 으로 채운
+    목록(`dense`). 상한(`MAX_PERIODS`) 안이면 그대로다.
+
+    상한을 넘으면 **먼저 끝의 빈 기간**(범위 안의 마지막 기록 뒤)을 자르고, 그래도 넘으면 최근
+    쪽 상한만큼이다. 끝을 먼저 자르지 않으면 요청한 끝이 기록보다 훨씬 뒤일 때(일 단위
+    `period_to=2100-01-01`, 대수만 먼 뒤까지 있는 분모) 남긴 최근 쪽이 모두 빈 기간이 되어
+    기록을 전부 「그 앞」 으로 버렸다(2026-12-19 점검의 반박 검토).
+
+    범위를 주지 않았으면(`ranged` 거짓) 남은 범위 안의 **첫 기록**(`data` 가운데)부터다 — 줄은
+    첫 기록부터다. 잘린 자리부터 0 을 채우면, 1970-01-01 하나로 일 단위 줄의 앞 27년이 0 이
+    되어 관리도의 중심이 0 가까이 내려앉고 최근 기간이 모두 신호로 선다(그 한 건이 없을 때와
+    결론이 뒤집힌다). 범위를 주었으면 남은 범위 안의 빈 기간도 그린다. 잘린 앞의 기록은 부르는
+    쪽이 센다."""
+    if dense_size(first, stop, grain) <= MAX_PERIODS:
+        return dense(first, stop, grain)
+    inside = sorted(one for one in data if one >= first and (stop is None or one < stop))
+    if not inside:
+        return dense(first, stop, grain)
+    # 끝 — 범위 안의 마지막 기록의 다음 기간(9999년의 마지막 기간이면 다음이 없어 `stop`).
+    after = axes.next_period(inside[-1], grain)
+    end = stop if after is None else after if stop is None else min(after, stop)
+    periods = dense(first, end, grain)
+    if not ranged and periods and periods[0] > first:
+        within = min((one for one in inside if one >= periods[0]), default=None)
+        if within is not None and within > periods[0]:
+            periods = dense(within, end, grain)
+    return periods
+
+
+def drawn(periods: Iterable[date]) -> tuple[list[date], list[date]]:
+    """기간들 → (줄의 끝을 정하는 것, 그 뒤) — 둘 다 차례대로.
+
+    **그럴듯한 해 안(`axes.PLAUSIBLE_END` 앞 — 2099년까지)의 기간만 추이 · 분석 줄의 끝을
+    정한다.** 「종료 없음」 · 「무기한」 을 9999-12-31 로 적는 일이 흔한데, 그 값 하나가 끝을
+    정하면 9999년의 마지막 기간은 다음 기간이 없어 끝을 셀 수 없었고(500), 그보다 앞의 먼 미래
+    오타(3026년)도 빈 기간 수만 개를 0 으로 채우다 기간 목록 상한에서 끊겨 「최근 12기간」 이
+    0 만 그렸다(2026-12-19 점검). 그 뒤 기간은 그리지 않고 부르는 쪽이 따로 센다(`later_count`
+    · 주의). 목록 통계의 시간순 창과 같은 선이다. **모두 그 뒤면**(그 뒤만 거른 읽기) 그것이
+    줄이다."""
+    every = sorted(set(periods))
+    shown = [one for one in every if one < axes.PLAUSIBLE_END]
+    if not shown:
+        return every, []
+    return shown, every[len(shown) :]
+
+
+def periods_between(start: date, stop: date, grain: str) -> int:
+    """`start` 에서 `stop` 까지의 기간 수 — 둘 다 기간의 시작일(`floor_period`)이면 정확하다.
+    날짜를 만들지 않고 셈만 하므로 기간이 아무리 많아도(1년 · 9999년 근처) 펴지 않고 넘치지
+    않는다."""
+    if grain == "day":
+        return (stop - start).days
+    if grain == "week":
+        return (stop - start).days // 7
+    months = (stop.year - start.year) * 12 + (stop.month - start.month)
+    return months // {"month": 1, "quarter": 3, "year": 12}[grain]
+
+
+def cohort_window(cohorts: int, ages: int, limit: int) -> tuple[int, int]:
+    """코호트 x 경과 행렬에 실을 (코호트 수, 경과 칸 수) — 칸이 `limit` 을 넘지 않게.
+
+    넘으면 **코호트는 최근 것부터, 경과는 0 부터** 남긴다. 경과는 √limit 와 (limit ÷ 코호트 수)
+    중 큰 쪽까지 둔다 — 판매월 코호트는 최근 n개 코호트의 경과가 n 안쪽이라 둘을 고르게 두는
+    것이 맞고, 코호트가 적으면 그만큼 경과를 길게 둔다. 남은 칸만큼 코호트를 둔다. 판매일
+    1900-01-01 하나(1,522 코호트 x 1,515 경과)도 상한 2만이면 141 x 141 이다."""
+    if cohorts * ages <= limit:
+        return cohorts, ages
+    keep_ages = max(1, min(ages, max(limit // max(cohorts, 1), math.isqrt(max(limit, 0)))))
+    return max(1, min(cohorts, limit // keep_ages)), keep_ages
 
 
 def _iso(when: date | None) -> str | None:
@@ -243,13 +336,23 @@ def frame_limit() -> int:
 
 
 def read(
-    db: Session, user: User, metric: MetricDef, ask: Ask, *, limit: int | None = None
+    db: Session,
+    user: User,
+    metric: MetricDef,
+    ask: Ask,
+    *,
+    limit: int | None = None,
+    order: tuple[Any, ...] = (),
 ) -> tuple[list[Cell], bool]:
     """보이는 셀을 요청한 축으로 묶어 — (셀들, 잘렸나). 상한은 화면 읽기의 것, 분석은 `frame`
-    이 더 큰 것을 준다."""
+    이 더 큰 것을 준다. `order` 를 주면 그 차례로 읽는다 — 상한에 닿을 때 남는 셀이 그 앞쪽이다
+    (코호트 행렬은 최근 코호트 · 앞쪽 경과부터)."""
     if limit is None:
         limit = get_settings().metrics_max_read_cells
-    rows = db.execute(_statement(user, metric, ask).limit(limit + 1)).all()
+    stmt = _statement(user, metric, ask)
+    if order:
+        stmt = stmt.order_by(*order)
+    rows = db.execute(stmt.limit(limit + 1)).all()
     truncated = len(rows) > limit
     cells: list[Cell] = []
     for row in rows[:limit]:
@@ -286,10 +389,23 @@ def floor_period(day: date, grain: str) -> date:
     return day
 
 
-def _ceil_period(day: date, grain: str) -> date:
-    """「앞까지」 의 끝을 기간 경계로 올린다 — 그 날이 든 기간까지 넣는다."""
+def _ceil_period(day: date, grain: str) -> date | None:
+    """「앞까지」 의 끝을 기간 경계로 올린다 — 그 날이 든 기간까지 넣는다. 그 기간이 9999년의
+    마지막 기간이면 None — 끝이 열렸다(「끝 없이」 를 `period_to=9999-12-31` 로 주는 사람 · AI
+    가 흔하다 — 예전에는 그것이 500 이었다, 2026-12-19 점검)."""
     start = floor_period(day, grain)
     return day if start == day else axes.next_period(start, grain)
+
+
+def _open_far_end(end: date | None) -> date | None:
+    """그럴듯한 해 뒤의 끝(`axes.PLAUSIBLE_END` 뒤)은 **끝이 열린 것과 같다** — None 으로.
+
+    일 단위에서는 `period_to=9999-12-31` 이 이미 기간 경계라 `_ceil_period` 가 그대로 두어,
+    읽기가 `period < 9999-12-31` 로 그날의 셀(「종료 없음」 을 9999-12-31 로 적은 기록)을
+    빠뜨렸다 — 추이는 끝이 열린 것처럼 그리면서 그 기록을 `later_count` 에서 놓치고 표에도
+    싣지 않았다(2026-12-19 재점검). 월 · 주 단위는 9999년의 마지막 기간이라 이미 None 이다.
+    2100-01-01 까지의 끝은 그럴듯한 해 안의 끝이라 그대로 둔다."""
+    return None if end is not None and end > axes.PLAUSIBLE_END else end
 
 
 def check_ask(built: spec_module.Built, ask: Ask) -> None:
@@ -297,7 +413,7 @@ def check_ask(built: spec_module.Built, ask: Ask) -> None:
     읽힌다. 그리고 **기간 범위를 그 지표의 기간 경계로 맞춘다**(시작은 내림, 끝은 올림) —
     화면의 날짜 칸은 아무 날이나 받는데, 셀의 기간은 기간의 시작일이다. 맞추지 않으면 월
     단위 지표에 `2026-01-15` 부터를 주면 추이의 점(01-15, 02-15 …)이 셀(02-01 …)과 하나도
-    안 맞아 전부 0 이 됐다(2026-10-08)."""
+    안 맞아 전부 0 이 됐다(2026-10-08). 그럴듯한 해 뒤의 끝은 비운다(`_open_far_end`)."""
     for name in [*ask.dims, *ask.filters]:
         if built.dim(name) is None:
             raise _bad(
@@ -319,13 +435,13 @@ def check_ask(built: spec_module.Built, ask: Ask) -> None:
         if ask.period_from is not None:
             ask.period_from = floor_period(ask.period_from, grain)
         if ask.period_to is not None:
-            ask.period_to = _ceil_period(ask.period_to, grain)
+            ask.period_to = _open_far_end(_ceil_period(ask.period_to, grain))
     if built.cohort is not None:
         grain = built.cohort.grain
         if ask.cohort_from is not None:
             ask.cohort_from = floor_period(ask.cohort_from, grain)
         if ask.cohort_to is not None:
-            ask.cohort_to = _ceil_period(ask.cohort_to, grain)
+            ask.cohort_to = _open_far_end(_ceil_period(ask.cohort_to, grain))
 
 
 # --- 분모 ----------------------------------------------------------------------
@@ -889,7 +1005,10 @@ def _range_condition(
         if stay.varies:
             conds.miss("stay")
     conds.put(f"f.{axis.key}.gte", start.isoformat(), what)
-    conds.put(f"f.{axis.key}.lt", axes.next_period(when, axis.grain).isoformat(), what)
+    after = axes.next_period(when, axis.grain)
+    if after is not None:
+        # 9999년의 마지막 기간은 다음이 없다 — `gte` 하나가 그 기간 전부다(끝 열림).
+        conds.put(f"f.{axis.key}.lt", after.isoformat(), what)
 
 
 def _dim_condition(conds: _Conds, dim: spec_module.Dim, value: str | None) -> None:
@@ -928,7 +1047,8 @@ def _dim_condition(conds: _Conds, dim: spec_module.Dim, value: str | None) -> No
             conds.miss(dim.name)
             return
         conds.put(f"f.{field_name}.gte", found[0], dim.name)
-        conds.put(f"f.{field_name}.lt", found[1], dim.name)
+        if found[1] is not None:  # 9999년의 마지막 기간은 끝이 열렸다(`axes.period_range`)
+            conds.put(f"f.{field_name}.lt", found[1], dim.name)
         return
     if address == "status":
         conds.params["status"] = value
@@ -1009,9 +1129,12 @@ def closed_before(run: MetricRun | None, settle_days: int) -> date | None:
 
 
 def is_closed(period: date | None, grain: str | None, before: date | None) -> bool:
+    """그 기간이 닫혔나 — 다음 기간의 시작이 `before` 이하. 9999년의 마지막 기간은 끝나지
+    않는다(닫히지 않는다)."""
     if period is None or grain is None or before is None:
         return False
-    return axes.next_period(period, grain) <= before
+    after = axes.next_period(period, grain)
+    return after is not None and after <= before
 
 
 def _stat_date(run: MetricRun | None, key: str) -> date | None:
@@ -1063,7 +1186,8 @@ def has_gap(through: date | None, before: date | None, grain: str | None) -> boo
     if through is None or before is None or grain is None:
         return False
     slack = DAY_SLACK if grain == "day" else 1
-    return axes.next_period(through, grain) < advance(before, -slack, grain)
+    after, edge = axes.next_period(through, grain), advance(before, -slack, grain)
+    return after is not None and edge is not None and after < edge
 
 
 def freshness_of(db: Session, type_ids: list[uuid.UUID]) -> dict[str, list[FreshnessOut]]:
@@ -1310,20 +1434,36 @@ def series(
     measure = built.spec.measure
 
     dated = [one for one in cells if one.period is not None]
+    # **끝이 요청에 없거나 그럴듯한 해 뒤면 끝이 열린 것과 같다** — 「끝 없이」 를
+    # `period_to=9999-12-31` 로 주는 사람 · AI 가 흔하다. 그 뒤 기간(「종료 없음」 9999-12-31 ·
+    # 먼 미래 오타)은 끝을 정하지 않고(`drawn`) 그 기록 수를 머리의 `later_count` 가 말한다.
+    # 그 뒤의 끝은 `check_ask` 가 이미 비운다(`_open_far_end`) — 일 단위의
+    # `period_to=9999-12-31` 이 기간 경계 그대로 남아 그날의 셀을 읽지도 세지도 않던 때가
+    # 있었다(2026-12-19 점검의 반박 검토 · 재점검).
+    open_end = ask.period_to is None or ask.period_to > axes.PLAUSIBLE_END
+    later: set[date] = set()
+    if open_end:
+        later = set(drawn(one.period for one in dated if one.period)[1])
+    later_count = sum(one.count for one in dated if one.period in later)
     by_line: dict[str | None, dict[date, Cell]] = {}
     for cell in dated:
         key = cell.dims.get(split) if split else None
         assert cell.period is not None
+        if cell.period in later:
+            continue
         by_line.setdefault(key, {})[cell.period] = cell
-    start = ask.period_from or (
-        min(one.period for one in dated if one.period) if dated else None
-    )
-    stop = ask.period_to or (
-        axes.next_period(max(one.period for one in dated if one.period), grain)
-        if dated
-        else None
-    )
-    periods = dense(start, stop, grain) if start is not None and stop is not None else []
+    shown = sorted({when for found_cells in by_line.values() for when in found_cells})
+    start = ask.period_from or (shown[0] if shown else None)
+    periods: list[date] = []
+    stop: date | None = None
+    if start is not None and shown:
+        # 끝 — 요청한 범위의 끝, 끝이 열렸으면 그린 마지막 기간의 다음(9999년의 마지막 기간이면
+        # 달력 끝까지). 그릴 셀이 없으면 선도 없다.
+        stop = axes.next_period(shown[-1], grain) if open_end else ask.period_to
+        # 범위를 주면 그 범위를, 안 주면 첫 기록부터 — 기간 상한을 넘으면 끝의 빈 기간부터
+        # 자르고 최근 쪽만(범위를 안 주었으면 그 안의 첫 기록부터, `line_periods`). 요청한 끝이
+        # 기록보다 훨씬 뒤여도(`period_to=2100-01-01`, 일 단위) 기록을 버리지 않는다.
+        periods = line_periods(start, stop, grain, shown, ranged=ask.period_from is not None)
 
     # **범위 앞을 한 해 더 읽는다** — 전기 · 전년 동기는 범위 앞의 기간을 본다. 요청한
     # 범위만 읽던 때는 `period_from=2026-01-01` 이면 2026 의 점 전부의 전년 동기와 첫 점의
@@ -1332,10 +1472,36 @@ def series(
     # 않게 — 예전처럼 빈다).
     behind: dict[str | None, dict[date, Cell]] = {}
     lookback: list[date] = []
-    if ask.period_from is not None:
-        early = replace(
-            ask, period_from=year_before(ask.period_from, grain), period_to=ask.period_from
+    # **기간이 상한(`MAX_PERIODS`)을 넘어 앞을 잘랐으면** 그린 첫 기간 앞의 셀은 선에 싣지
+    # 않고 `trimmed` 로 센다(그때 `truncated` 도 참) — 전기 · 전년 동기의 앞 한 해로만
+    # 쓴다(이미 읽은 셀이라 따로 읽지 않는다). 예전에는 기간 목록이 앞에서부터 상한에서
+    # 멈춰, 1970-01-01 접수일 하나로 일 단위 추이가 1970 ~ 1997년만 그리고 최근을 말없이
+    # 버렸다(2026-12-19 점검).
+    trimmed: schemas.SeriesTrimOut | None = None
+    if periods and start is not None and periods[0] > start:
+        first = periods[0]
+        ahead: dict[str | None, dict[date, Cell]] = {}
+        for key, found_cells in by_line.items():
+            for when in [one for one in found_cells if one < first]:
+                ahead.setdefault(key, {})[when] = found_cells.pop(when)
+        by_line = {key: found_cells for key, found_cells in by_line.items() if found_cells}
+        dropped = [cell for found_cells in ahead.values() for cell in found_cells.values()]
+        trimmed = schemas.SeriesTrimOut(
+            max_periods=MAX_PERIODS,
+            periods_total=dense_size(start, stop, grain),
+            shown_from=first,
+            earliest=min((one.period for one in dropped if one.period), default=None),
+            dropped_cells=len(dropped),
+            dropped_count=sum(one.count for one in dropped),
         )
+        a_year = year_before(first, grain)
+        behind = ahead
+        lookback = dense(start if a_year is None else max(a_year, start), first, grain)
+    # 범위가 1년에서 시작하면 그 앞 해가 없다 — 앞을 읽지 않는다(전년 동기 · 첫 점의 전기는
+    # 빈다).
+    early_from = year_before(ask.period_from, grain) if ask.period_from is not None else None
+    if trimmed is None and ask.period_from is not None and early_from is not None:
+        early = replace(ask, period_from=early_from, period_to=ask.period_from)
         early_cells, early_cut = read(db, user, metric, early)
         if not early_cut and early.period_from is not None:
             for cell in early_cells:
@@ -1371,6 +1537,7 @@ def series(
             cell = found.get(when) or empty(key, when)
             value = cell.measure(measure)
             values[when] = value
+            last_year = year_before(when, grain)
             points.append(
                 schemas.PointOut(
                     period=when.isoformat(),
@@ -1379,7 +1546,7 @@ def series(
                     value=value,
                     ratio=denominator.ratio(value, cell, grain) if denominator else None,
                     prev=previous,
-                    yoy=values.get(year_before(when, grain)),
+                    yoy=values.get(last_year) if last_year is not None else None,
                     closed=is_closed(when, grain, before),
                     drill=drill(built, cell, by=("period",), ask=ask),
                     composition=(
@@ -1397,13 +1564,23 @@ def series(
                 points=points,
             )
         )
-    header = header_of(db, metric, built, run, truncated=truncated, denominator=denominator)
+    header = header_of(
+        db,
+        metric,
+        built,
+        run,
+        truncated=truncated or trimmed is not None,
+        denominator=denominator,
+    )
     return schemas.SeriesOut(
         **header,
         split=split,
         lines=lines,
         lines_truncated=lines_truncated,
         composition=composition,
+        later_count=later_count,
+        later_from=axes.PLAUSIBLE_END if later else None,
+        trimmed=trimmed,
     )
 
 
@@ -1417,14 +1594,20 @@ def cohort(
     cumulative: bool,
 ) -> schemas.CohortOut:
     """코호트 x 경과 행렬 — `age >= 0` 만, 빈 칸은 0, 누적이면 코호트마다 경과순 누적(분자만
-    누적 ÷ 분모)."""
+    누적 ÷ 분모). 칸(코호트 x 경과)도 읽기 상한 안에서만 편다(`_cohort_frame`)."""
     if built.cohort is None:
         raise _bad(7, "이 지표에는 코호트 칸이 없어 코호트 행렬을 낼 수 없습니다.")
     ask.dims = []
     ask.by = ("cohort", "age")
+    # 행렬에 싣지 않는 셀(음수 경과 · 못 읽은 날짜)은 읽을 때 뺀다 — 읽기 상한을 쓰지 않게. 그
+    # 수는 머리의 `negative_age` · `unbucketed` 가 따로 말한다.
+    ask.age_from = 0
     check_ask(built, ask)
     grain = built.cohort.grain
-    cells, truncated = read(db, user, metric, ask)
+    # 최근 코호트 · 앞쪽 경과부터 읽는다 — 읽기 상한에 닿아도 남는 것이 행렬이 싣는 쪽이다.
+    cells, truncated = read(
+        db, user, metric, ask, order=(MetricValue.cohort.desc(), MetricValue.age)
+    )
     denominator = read_denominator(db, user, metric, built, ask)
     run = current_run(db, metric)
     before = closed_before(run, built.spec.settle_days)
@@ -1435,16 +1618,25 @@ def cohort(
         if cell.cohort is None or cell.age is None or cell.age < 0:
             continue
         matrix.setdefault(cell.cohort, {})[cell.age] = cell
-    cohorts: list[date] = []
-    if matrix:
-        start = ask.cohort_from or min(matrix)
-        stop = ask.cohort_to or axes.next_period(max(matrix), grain)
-        cohorts = dense(start, stop, grain)
-    max_age = max((age for ages in matrix.values() for age in ages), default=-1)
-    ages = list(range(max_age + 1))
+    # 그 뒤 코호트(그럴듯한 해 뒤 — 판매일 9999-12-31 같은 표식 · 오타)는 행렬의 끝을 정하지
+    # 않는다(`drawn`) — 싣지 않고 머리의 `later_count` 로 센다. 그럴듯한 해 안의 끝을 주면
+    # 그대로 싣고, 끝이 그 뒤면(`cohort_to=9999-12-31`) 끝이 열린 것과 같다(`series` 와 같다).
+    open_end = ask.cohort_to is None or ask.cohort_to > axes.PLAUSIBLE_END
+    later: list[date] = drawn(matrix)[1] if open_end else []
+    later_count = sum(one.count for when in later for one in matrix.pop(when).values())
+    read_whole = not truncated
+    if not read_whole and len(matrix) > 1:
+        # 읽기 상한에서 끊긴 가장 오래된 코호트는 뒤쪽 경과가 빠졌을 수 있다 — 0 으로 채워
+        # 싣지 않는다(최근 코호트부터 읽으므로 그보다 새 코호트는 온전하다).
+        del matrix[min(matrix)]
+    frame = _cohort_frame(
+        matrix, replace(ask, cohort_to=None) if open_end else ask, grain, whole=read_whole
+    )
+    if frame.trimmed is not None:
+        truncated = True
 
     rows: list[schemas.CohortRowOut] = []
-    for when in cohorts:
+    for when in frame.cohorts:
         found = matrix.get(when, {})
         # **누적은 집계마다 다르다** — 건수 · 합은 더하고, 평균은 (누적 합 / 누적 값 수),
         # 최소 · 최대는 지금까지의 최소 · 최대다. 값을 그대로 더하면 평균 지표의 누적이
@@ -1456,7 +1648,7 @@ def cohort(
         running_max: float | None = None
         out_cells: list[schemas.CohortCellOut] = []
         row_cell = Cell({}, None, when, 0, 0, 0, None, None, None)
-        for age in ages:
+        for age in frame.ages:
             cell = found.get(age) or Cell({}, None, when, age, 0, 0, None, None, None)
             value = cell.measure(measure)
             running_count += cell.count
@@ -1508,7 +1700,102 @@ def cohort(
             )
         )
     header = header_of(db, metric, built, run, truncated=truncated, denominator=denominator)
-    return schemas.CohortOut(**header, cumulative=cumulative, ages=ages, rows=rows)
+    return schemas.CohortOut(
+        **header,
+        cumulative=cumulative,
+        ages=frame.ages,
+        rows=rows,
+        trimmed=frame.trimmed,
+        later_count=later_count,
+        later_from=axes.PLAUSIBLE_END if later else None,
+    )
+
+
+def _periods(start: date, steps: Iterable[int], grain: str) -> list[date]:
+    """`start` 에서 `steps` 기간씩 옮긴 기간들 — 날짜로 적을 수 없는 것(1 ~ 9999년 밖)은 뺀다
+    (셀이 있는 범위 안에서 옮기므로 보통은 없다)."""
+    return [day for step in steps if (day := advance(start, step, grain)) is not None]
+
+
+@dataclass
+class _CohortFrame:
+    """행렬에 싣는 코호트 · 경과 — 자르지 않았으면 `trimmed` 가 None."""
+
+    cohorts: list[date] = field(default_factory=list)
+    ages: list[int] = field(default_factory=list)
+    trimmed: schemas.CohortTrimOut | None = None
+
+
+def _cohort_frame(
+    matrix: dict[date, dict[int, Cell]], ask: Ask, grain: str, *, whole: bool = True
+) -> _CohortFrame:
+    """행렬의 코호트 · 경과 — 빈 칸은 0 으로 채워 빈틈없이 펴되 **칸 수가 읽기 상한
+    (`metrics_max_read_cells`)을 넘지 않게** 한다.
+
+    코호트는 요청한 범위(없으면 셀이 있는 첫 코호트부터 마지막 코호트까지), 경과는 0 부터 가장
+    긴 경과까지다. 예전에는 이 칸 수에 상한이 없었다 — 판매일을 모르는 기록 하나가 1900-01-01
+    로 들어 있으면 1,522 코호트 x 1,515 경과, 약 230만 칸에 칸마다 건 보기 조건까지 만들어
+    요청 하나가 수 GB 를 잡았다(2026-12-19 점검 — 2000-01-01 하나로 5분 넘게 15GB). 읽기 상한은
+    읽는 셀만 자르고, 화면 · MCP 는 범위를 안 보낸다.
+
+    넘으면 **셀이 있는 범위 안에서 최근 코호트 · 앞쪽 경과만** 남기고(`cohort_window`) 그
+    내역을 `trimmed` 로 말한다 — 셀이 없는 앞쪽 코호트 · 뒤쪽 경과는 싣지 않는다(오래된 판매일
+    하나 때문에 잘렸으면 행렬이 그것을 뺀 원래 모양으로 남는다). 기간 수는 날짜를 펴지 않고
+    센다(`periods_between`).
+
+    읽기가 상한에서 끊겼으면(`whole` 거짓) 요청한 범위의 앞쪽을 채우지 않는다 — 읽은 것보다
+    오래된 코호트는 못 읽은 것이지 0 이 아니다."""
+    if not matrix:
+        return _CohortFrame()
+    limit = get_settings().metrics_max_read_cells
+    first, newest = min(matrix), max(matrix)
+    start = ask.cohort_from if whole and ask.cohort_from is not None else first
+    # 「앞까지」 의 끝은 기간 경계라(`check_ask`) 한 기간 앞이 마지막 코호트다 — 셀이 있으면
+    # 그 끝은 첫 코호트보다 뒤라 달력 앞으로 넘치지 않는다.
+    stepped = advance(ask.cohort_to, -1, grain) if ask.cohort_to is not None else None
+    last = stepped if stepped is not None else newest
+    total_cohorts = periods_between(start, last, grain) + 1
+    total_ages = max(age for by_age in matrix.values() for age in by_age) + 1
+    if total_cohorts * total_ages <= limit:
+        return _CohortFrame(
+            _periods(start, range(total_cohorts), grain),
+            list(range(total_ages)),
+        )
+    keep_cohorts, keep_ages = cohort_window(
+        periods_between(first, newest, grain) + 1, total_ages, limit
+    )
+    window = _periods(newest, [-step for step in reversed(range(keep_cohorts))], grain)
+    begin = next(
+        (
+            index
+            for index, when in enumerate(window)
+            if any(age < keep_ages for age in matrix.get(when, {}))
+        ),
+        len(window),
+    )
+    cohorts = window[begin:]
+    reach = max(
+        (age for when in cohorts for age in matrix.get(when, {}) if age < keep_ages),
+        default=-1,
+    )
+    shown = set(cohorts)
+    dropped = [
+        cell
+        for when, by_age in matrix.items()
+        for age, cell in by_age.items()
+        if when not in shown or age > reach
+    ]
+    return _CohortFrame(
+        cohorts,
+        list(range(reach + 1)),
+        schemas.CohortTrimOut(
+            max_cells=limit,
+            cohorts_total=total_cohorts,
+            ages_total=total_ages,
+            dropped_cells=len(dropped),
+            dropped_count=sum(one.count for one in dropped),
+        ),
+    )
 
 
 #: 이름을 DB 가 그대로 드는 축 — 값이 곧 이름이다(글자 · 고르는 값 · 숫자 …).

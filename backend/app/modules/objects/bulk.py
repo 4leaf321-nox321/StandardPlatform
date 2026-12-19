@@ -63,6 +63,7 @@ from app.modules.objects.models import (
 from app.modules.objects.services import (
     audit_state,
     normalize_key,
+    patched_properties,
     properties_of,
     require_key_free,
     require_label_fits,
@@ -71,7 +72,7 @@ from app.modules.objects.services import (
 )
 from app.modules.ontology import conversion, interfaces, managed
 from app.modules.ontology.models import DETACHED_KINDS, ObjectType, PropertyDef, RelationType
-from app.modules.ontology.services import InvalidValue, merge_properties, validate_properties
+from app.modules.ontology.services import InvalidValue, validate_properties
 from app.shared import audit, copyin, tabular, viewlimits
 from app.shared.batches import any_of, chunks
 from app.shared.errors import AppError, Conflict, code
@@ -1247,6 +1248,15 @@ def _column_map(
     return mapping, sorted(unknown)
 
 
+def _unsent(row: dict[str, Any], header: str) -> bool:
+    """그 칸이 「안 보냄」 인가 — 없는 열과 빈 칸(`_patch_of` 와 같은 판정). JSON 의 null 과
+    `\\null` 은 「비움」 이라는 값을 보낸 것이다."""
+    if header not in row:
+        return True
+    raw = row[header]
+    return isinstance(raw, str) and raw.strip() == ""
+
+
 def _linked_header(header: str) -> bool:
     """이어진 칸의 열인가 — `ref.` · `out.` · `in.` 로 시작하는 주소(속성 키에는 점이 없다)."""
     head, dot, rest = header.partition(".")
@@ -1286,8 +1296,9 @@ def plan_objects(
 ) -> Plan:
     """행마다 무엇이 될지 — **아무것도 안 바꾼다.** `source` 는 허브에서 받는 묶음만 적는다.
 
-    열람 제한(ADR 0112) — 넣는 사람에게 가려진 타입이면 넣지 못하고, 가려진 칸의 열이 있으면
-    그 파일을 받지 않는다(못 보는 값을 덮거나 지우는 것도 그 값을 다루는 일이다). `system_feed`
+    열람 제한(ADR 0112) — 넣는 사람에게 가려진 타입이면 넣지 못하고, 가려진 칸의 열에 값이
+    하나라도 있으면 그 파일을 받지 않는다(못 보는 값을 덮거나 지우는 것도 그 값을 다루는
+    일이다). 값이 모두 빈 가린 칸의 열은 「안 보냄」 이라 건너뛴다. `system_feed`
     (데이터 소스 동기화 — 원천이 보낸 것을 그대로 넣는 시스템 일)는 칸 검사를 건너뛴다.
 
     `human_edits` 는 **사람이 화면에서 고친 칸**을 어떻게 할지다. 기본 `keep` 은 비켜 가고 줄에
@@ -1323,7 +1334,17 @@ def plan_objects(
             "템플릿을 받으면 열 이름이 있습니다."
         )
         return plan
-    masked = sorted(limits.masked_keys(object_type.id) & set(mapping.values()))
+    hidden = limits.masked_keys(object_type.id)
+    if hidden and not system_feed:
+        # 값이 모두 빈 가린 칸의 열은 그 열이 없는 것과 같다(빈 칸은 「안 보냄」 — 그
+        # 칸을 읽지도 쓰지도 않는다). 정의로 열을 세우는 붙여넣기 표와 그 칸을 볼 수 있는
+        # 사람이 받은 템플릿이 그 열을 싣고 오는데, 열이 있다는 것만으로 통째로 거절하던
+        # 때는 붙여넣기 표로는 그 타입에 한 줄도 못 넣었다(2026-12-19 점검). 값이 하나라도
+        # 있으면 아래에서 거절한다.
+        for header, key in list(mapping.items()):
+            if key in hidden and all(_unsent(row, header) for row in rows):
+                del mapping[header]
+    masked = sorted(hidden & set(mapping.values()))
     if masked and not system_feed:
         plan.errors.append(
             f"볼 수 없는 칸에는 값을 넣을 수 없습니다: {', '.join(masked)}(열람 제한) — "
@@ -1684,8 +1705,8 @@ def _plan_row(
             )
     cleaned: dict[str, Any] = {}
     if patch:
-        merged = merge_properties(existing.properties or {}, patch)
-        cleaned = validate_properties(defs, merged)
+        # 지금 정의에 없는 저장값(지운 속성의 값)은 검사에서 빼고 그대로 남긴다.
+        cleaned = patched_properties(defs, existing.properties, patch)
         index_data.checked[index] = cleaned
         _require_refs(refs, index_data.ref_defs, cleaned)
         _unique_clash(
@@ -1845,11 +1866,17 @@ def apply_objects(
     evidence: Sequence[dict[str, Any] | None] | None = None,
     system_feed: bool = False,
     flow_path: str = "import",
+    mark: dict[str, Any] | None = None,
 ) -> Plan:
     """계획을 다시 세우고, 오류가 없을 때만 **한 트랜잭션으로** 넣는다.
 
     `flow_path` 는 상태 흐름(ADR 0121)의 기록에 적을 길 — 파일 가져오기(`import`) · 묶음
     (`bundle`) · 데이터 소스(`datasource`). 이 길은 흐름 밖이어도 막지 않고 적기만 한다.
+
+    `mark` 는 만든 · 고친 객체의 기록에 붙이는 표식(`apply_relations` 의 것과 같다 — `_` 로
+    시작하는 키라 이력 · 알림이 칸으로 안 읽는다). 데이터 소스가 제 표식(`_datasource`)을 달아
+    AI 활용 현황이 그 객체를 「데이터 소스」 로 센다 — 예전에는 선에만 달아 같은 동기화의
+    객체가 「작업」 으로 갈렸다(2026-12-19 점검 M4).
 
     `evidence` 는 행과 같은 차례의 근거(ADR 0110 — 묶음의 `sources`) — 그 줄이 만든 · 고친
     객체의 감사 기록에 `_evidence` 로 싣는다. 「그대로」 인 줄은 기록이 없어 안 남는다.
@@ -1963,7 +1990,7 @@ def apply_objects(
                 target_id=made,
                 target_label=name,
                 workspace_id=owner_workspace_id,
-                changes=proof,
+                changes={**(mark or {}), **(proof or {})} or None,
                 reason="일괄 가져오기",
             )
             flows.add(made, None, index_data.fresh[row_plan.row], creating=True)
@@ -2040,7 +2067,21 @@ def apply_objects(
             )
             if free:
                 writes.write_changed()
-                aliases.set_human(db, target, object_type, free, mode="add")
+                was, became = aliases.set_human(db, target, object_type, free, mode="add")
+                if became != was:
+                    # 옛 식별자를 남긴 별칭도 되돌릴 기록에 — 안 적던 때는 판을 되돌려 식별자가
+                    # 옛 값으로 돌아가도 이 별칭이 남았다(2026-12-19 점검). `key` 는 「식별자가
+                    # 이 값으로 돌아갔을 때만 뺀다」 는 표시다(`bundles/undo.py` 의 `_alias`).
+                    journal.changed(
+                        db,
+                        "object_aliases",
+                        target.id,
+                        before={"aliases": was, "key": keep_old_key},
+                        after={"aliases": became},
+                        label=(
+                            f"{object_type.slug}:{target.label} 별칭(옛 식별자 {keep_old_key})"
+                        ),
+                    )
                 _remember(index_data, free, target.id)
         if patch:
             guarded = {_bare(one) for one in guard if one.startswith(humanedits.PROP)}
@@ -2050,22 +2091,26 @@ def apply_objects(
                 # 계획이 **같은 값 · 같은 패치**를 같은 정의로 검증했다 — 그대로 쓴다.
                 target.properties = checked
             elif sending:
-                target.properties = validate_properties(
-                    defs, merge_properties(target.properties or {}, sending)
-                )
+                target.properties = patched_properties(defs, target.properties, sending)
         touched.add(target.id)
         after = audit_state(target)
+        released: dict[str, str] = {}
         if human_edits == "overwrite":
             # 사람이 「덮어라」 고 정했다 — 덮은 칸은 이제 파일의 값이니 표시를 지운다.
-            # 안 지우면 다음 적재가 또 「사람이 고친 칸」 으로 보고 비켜 간다.
-            humanedits.release(target, humanedits.changed_fields(before, after))
+            # 안 지우면 다음 적재가 또 「사람이 고친 칸」 으로 보고 비켜 간다. 지운 표시는
+            # 되돌릴 기록에 함께 적는다 — 이 판을 되돌리면 표시도 돌아온다
+            # (`journal.HUMAN_EDITS`).
+            released = humanedits.release(target, humanedits.changed_fields(before, after))
         moved = audit.diff(before, after)
         flows.add(target.id, before["properties"], after["properties"])
         journal.changed(
             db,
             "objects",
             target.id,
-            before={key: one["before"] for key, one in moved.items()},
+            before={
+                **{key: one["before"] for key, one in moved.items()},
+                **({journal.HUMAN_EDITS: released} if released else {}),
+            },
             after={key: one["after"] for key, one in moved.items()},
             label=f"{object_type.slug}:{target.label}",
         )
@@ -2076,7 +2121,7 @@ def apply_objects(
             target_id=target.id,
             target_label=f"{object_type.slug}:{target.label}",
             workspace_id=target.owner_workspace_id,
-            changes={**moved, **(proof or {})},
+            changes={**moved, **(mark or {}), **(proof or {})},
             reason="일괄 가져오기",
         )
         writes.changed.append(target)
@@ -2495,6 +2540,12 @@ class _RelIndex:
     `pair:<출발>|<도착>`(같은 선 두 번) · `src:<출발>` · `dst:<도착>`(개수 제약) — 기간이
     겹칠 때만 「두 번」 · 「하나만」 이다(ADR 0039). 기간이 없는 종류는 늘 (None, None) 이라
     예전과 같다."""
+    lock_ends: bool = False
+    """참이면 개수 검사의 제한 쪽 끝을 잠근다 — 적용(`apply_relations`)의 계획만. 파일 전체의
+    끝을 계획 앞에서 id 차례로 한 번에 잠그고(`_hold_file_ends`), 줄의 검사 · 쓰기는 그 끝을
+    다시 잠그지 않는다(`_lock_needed`). 미리 보기는 아무것도 쓰지 않아 잠그지 않는다."""
+    held: set[tuple[str, uuid.UUID]] = field(default_factory=set)
+    """`_hold_file_ends` 가 잠근 (관계 종류 slug, 제한 쪽 끝)."""
 
 
 def _existing_edges(
@@ -2763,6 +2814,96 @@ def _load_edges(db: Session, memo: _RelIndex) -> None:
     memo.loaded_src |= starts
 
 
+def _hold_file_ends(
+    db: Session,
+    user: User,
+    kinds: dict[str, RelationType],
+    rows: list[dict[str, Any]],
+    memo: _RelIndex,
+) -> None:
+    """관계 파일을 **적용할 때** — 줄의 개수 검사가 셀 제한 쪽 끝(`relations.limited_ends`)을
+    파일 전체에서 모아 **id 차례로 한 번에** 잠근다(`relations.hold_ends`). 줄의 검사 · 쓰기는
+    그 끝을 다시 잠그지 않는다(`_lock_needed`). 출발점을 미리 찾고 이어진 선을 읽은
+    (`_load_edges`) 뒤에 부른다.
+
+    ⚠️ 줄마다 잠그던 때는 줄마다 문장이 둘씩 늘어(계획 · 쓰기) 새 선 3,000줄 적용이 30~50%
+       느려졌고, 파일 차례로 잡아 같은 끝들을 반대 차례로 적은 두 적용이 교착했다 — 한쪽이
+       다듬지 않은 DB 오류로 통째로 실패했다(2026-12-19 실측). 이제 둘째는 첫째를 기다렸다가
+       그 선을 보고 줄 오류(OBJECTS-0023 · 0024)가 된다.
+
+    **선을 맺지 않을 줄의 끝은 잠그지 않는다** — 같은 기간의 같은 선이 이미 있는 줄(다시 받는
+    동기화의 대다수)까지 잠그면 적용이 도는 동안 그 객체들의 화면 수정이 모두 기다린다. 개수
+    제약이 없는 종류 · 끝을 못 찾은 줄도 뺀다. 도착점은 여기서 찾아 두고(`_try_end`) 줄이
+    그대로 쓴다. 여기서 뺀 끝을 줄이 끝내 세게 되면(그사이 원 표와의 선이 끊긴 드문 경우) 그
+    줄만 따로 잠근다."""
+    by_label: dict[str, list[RelationType]] = {}
+    for one in kinds.values():
+        by_label.setdefault(one.label, []).append(one)
+    wanted: list[tuple[RelationType, ObjectInstance, system.End, Span]] = []
+    for row in rows:
+        slug = str(row.get("relation") or "").strip()
+        kind = kinds.get(slug)
+        if kind is None:
+            named = by_label.get(slug, [])
+            kind = named[0] if len(named) == 1 else None
+        if kind is None or not kind.is_active or kind.cardinality == "many_to_many":
+            continue
+        src = memo.ends.get(("src", str(row.get("src") or "").strip()))
+        dst_text = str(row.get("dst") or "").strip()
+        if not isinstance(src, ObjectInstance) or not dst_text:
+            continue  # 출발점을 못 찾은 줄 — 오류이거나 건너뛴다
+        hint = _dst_hint(row)
+        dst = _try_end(
+            memo,
+            (_dst_memo(kind, hint), dst_text),
+            _dst_maker(db, user, dst_text, kind, memo, hint),
+        )
+        if isinstance(dst, AppError):
+            continue
+        try:
+            period = _row_period(kind, row)
+        except AppError:
+            continue  # 그 줄은 오류다
+        wanted.append((kind, src, dst, period))
+    # 원 표와 이은 선은 출발점마다 한 번에 — 줄마다 묻지 않는다.
+    linked: set[tuple[uuid.UUID, uuid.UUID, str]] = set()
+    slugs = sorted({kind.slug for kind, _, dst, _ in wanted if dst.is_system})
+    starts = sorted({src.id for _, src, dst, _ in wanted if dst.is_system})
+    for part in chunks(starts):
+        linked.update(
+            (one_src, one_dst, relation)
+            for one_src, one_dst, relation in db.execute(
+                select(ObjectLink.src_id, ObjectLink.dst_id, ObjectLink.relation).where(
+                    ObjectLink.src_id.in_(part), ObjectLink.relation.in_(slugs)
+                )
+            )
+        )
+    chosen: dict[tuple[str, uuid.UUID], RelationType] = {}
+    for kind, src, dst, period in wanted:
+        if dst.is_system:
+            if (src.id, dst.id, kind.slug) in linked:
+                continue  # 이미 이어진 선 — 맺지 않는다
+        elif any(
+            (one.valid_from, one.valid_to) == period
+            for one in _existing_edges(db, memo, src.id, kind.slug, dst.id)
+        ):
+            continue  # 같은 기간의 같은 선 — 맺지도 기간을 고치지도 않는다
+        for end in rel.limited_ends(kind, src.id, dst.id):
+            chosen.setdefault((kind.slug, end), kind)
+    rel.hold_ends(db, [(kind, end) for (_, end), kind in chosen.items()])
+    memo.held = set(chosen)
+
+
+def _lock_needed(
+    memo: _RelIndex, kind: RelationType, src_id: uuid.UUID, dst_id: uuid.UUID
+) -> bool:
+    """줄의 개수 검사가 끝을 잠가야 하나 — 적용(`lock_ends`)이고 `_hold_file_ends` 가 잠그지
+    않은 제한 쪽 끝이 있을 때만."""
+    return memo.lock_ends and any(
+        (kind.slug, end) not in memo.held for end in rel.limited_ends(kind, src_id, dst_id)
+    )
+
+
 def _try_end(index: _RelIndex, key: tuple[str, str], make: Callable[[], Any]) -> Any:
     """같은 물음은 한 번만 — 못 찾았으면 **그 오류를 돌려준다**(내지 않는다).
 
@@ -3013,6 +3154,7 @@ def plan_relations(
     skip_missing: bool = False,
     max_rows: int = MAX_ROWS,
     on_progress: Progress = None,
+    lock_ends: bool = False,
 ) -> Plan:
     """관계 파일 — `src, relation, dst, evidence_note` 와 그 종류의 속성 열.
 
@@ -3022,6 +3164,9 @@ def plan_relations(
     `mode="replace"` 면 **파일에 나온 (출발 객체 · 관계 종류) 범위**에서 파일에 없는 선을
     `unlink` 로 계획에 올린다 — 사라진 관계를 정리할 길이 이것 말고 없었다(하나씩 화면에서
     끊는 것뿐).
+
+    `lock_ends` 는 적용(`apply_relations`)만 준다 — 줄이 셀 개수 제약의 끝을 계획 앞에서 id
+    차례로 한 번에 잠근다(`_hold_file_ends`). 미리 보기는 아무것도 잠그지 않는다.
     """
     plan = Plan()
     if len(rows) > max_rows:
@@ -3034,6 +3179,7 @@ def plan_relations(
     index_data = _RelIndex(defs=_relation_defs_all(db, list(kinds.values())))
     index_data.pending = pending or {}
     index_data.skip_missing = skip_missing
+    index_data.lock_ends = lock_ends
     known_props = {one.key for rows in index_data.defs.values() for one in rows}
     headers = {key for row in rows for key in row} - {""}
     unknown = sorted(headers - set(RELATION_RESERVED) - known_props)
@@ -3060,6 +3206,9 @@ def plan_relations(
                 _endpoint_maker(db, user, object_type, text, index_data),
             )
     _load_edges(db, index_data)
+    if lock_ends:
+        # 쓸 계획이다 — 줄이 셀 제한 쪽 끝을 파일 전체에서 모아 id 차례로 한 번에 잠근다.
+        _hold_file_ends(db, user, kinds, rows, index_data)
 
     seen: set[tuple[uuid.UUID, str, uuid.UUID]] = set()
     kept: set[uuid.UUID] = set()
@@ -3283,7 +3432,9 @@ def _plan_relation(
         if found is not None:
             _remember_file_edge(kind, memo, src_token, dst_token)
             return RowPlan(row=index, action="unchanged", label=label, object_id=found.id)
-        rel.require_cardinality(db, kind, src.id, dst.id)
+        rel.require_cardinality(
+            db, kind, src.id, dst.id, lock=_lock_needed(memo, kind, src.id, dst.id)
+        )
         _require_file_limits(kind, memo, src_token, dst_token)
         _remember_file_edge(kind, memo, src_token, dst_token)
         return RowPlan(row=index, action="create", label=label)
@@ -3311,6 +3462,7 @@ def _plan_relation(
                 valid_from=period[0],
                 valid_to=period[1],
                 skip=found_edge.id,
+                lock=_lock_needed(memo, kind, src.id, dst.id),
             )
         if kept is not None:
             kept.add(found_edge.id)
@@ -3322,7 +3474,15 @@ def _plan_relation(
             object_id=found_edge.id,
             changes=sorted(changed),
         )
-    rel.require_cardinality(db, kind, src.id, dst.id, valid_from=period[0], valid_to=period[1])
+    rel.require_cardinality(
+        db,
+        kind,
+        src.id,
+        dst.id,
+        valid_from=period[0],
+        valid_to=period[1],
+        lock=_lock_needed(memo, kind, src.id, dst.id),
+    )
     rel.require_no_cycle(db, kind, src.id, dst.id)
     _require_file_limits(kind, memo, src_token, dst_token, period)
     _remember_file_edge(kind, memo, src_token, dst_token, period)
@@ -3363,6 +3523,9 @@ def apply_relations(
         skip_missing=skip_missing,
         max_rows=max_rows,
         on_progress=on_progress,
+        # 쓸 계획이다 — 개수 검사의 제한 쪽 끝을 파일 전체에서 id 차례로 한 번에 잠근다(함께
+        # 맺는 다른 요청과 겹치지 않게, `_hold_file_ends`).
+        lock_ends=True,
     )
     if not plan.ok:
         return plan
@@ -3372,7 +3535,8 @@ def apply_relations(
     by_label = {row.label: row for row in kinds.values()}
     # **계획이 미리 읽은 것을 그대로 쓴다** — 끝점 · 속성 정의 · 이미 이어진 선. 예전에는
     # 적용이 그것을 처음부터 다시 물었다(줄마다 넷). 방금 세운 계획이라 같은 사실이다.
-    memo = plan.index if isinstance(plan.index, _RelIndex) else _RelIndex()
+    # 계획의 것이 없으면 줄마다 잠근다(`_lock_needed` — 미리 잠근 끝이 없다).
+    memo = plan.index if isinstance(plan.index, _RelIndex) else _RelIndex(lock_ends=True)
     refs = Refs(db, user)
     # **새 선은 모았다가 COPY 로 넣는다**(`_Writes`) — 감사 · 되돌릴 기록도 함께.
     writes = _Writes(db, ObjectRelation.__table__)
@@ -3511,6 +3675,8 @@ def apply_relations(
                 dst,
                 evidence_note=str(row.get("evidence_note") or "").strip(),
                 reason="일괄 가져오기",
+                # 계획 앞에서 잠근 끝은 다시 잠그지 않는다(`_hold_file_ends`).
+                lock=_lock_needed(memo, kind, src.id, dst.id),
             )
             db.flush()
             row_plan.object_id = link.id
@@ -3523,9 +3689,16 @@ def apply_relations(
             writes.write()
             db.flush()
         # 기간 겹침(같은 선 · 이 파일 안)은 계획이 이미 봤다 — 같은 순간의 다른 요청은 DB 가.
+        # 개수 제약의 끝은 계획 앞에서 잠갔다 — 다시 잠그지 않는다(`_hold_file_ends`).
         period = _row_period(kind, row)
         rel.require_cardinality(
-            db, kind, src.id, dst.id, valid_from=period[0], valid_to=period[1]
+            db,
+            kind,
+            src.id,
+            dst.id,
+            valid_from=period[0],
+            valid_to=period[1],
+            lock=_lock_needed(memo, kind, src.id, dst.id),
         )
         rel.require_no_cycle(db, kind, src.id, dst.id)
         # **id 를 여기서 정한다** — 감사 기록이 선이 들어가기를 기다리지 않는다.

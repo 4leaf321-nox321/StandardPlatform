@@ -13,6 +13,7 @@ import {
   defaultOwnerWorkspace,
   managedMemberships,
   ownableMemberships,
+  seesEverything,
 } from '@/shared/auth/roles'
 
 function user(extra: Partial<CurrentUser>): CurrentUser {
@@ -78,5 +79,15 @@ describe('기록은 구성원도 넣는다(ADR 0036)', () => {
     expect(defaultOwnerWorkspace(plain, null, 'log')).toBe('a')
     expect(defaultOwnerWorkspace(plain, 'b', 'log')).toBe('b')
     expect(defaultOwnerWorkspace(plain, null, 'axis')).toBeNull()
+  })
+})
+
+describe('모든 것을 보나(그래프 지표가 설 근거)', () => {
+  it('서버가 로그인 정보에 실은 값을 따르고, 시스템 관리자는 늘 참이다', () => {
+    expect(seesEverything(user({ sees_everything: true }))).toBe(true)
+    // 열람 제한에 걸리거나 부서로 좁힌 설치의 구성원 — 그래프 계산이 늘 403 이다(2026-12-19 점검).
+    expect(seesEverything(user({ sees_everything: false }))).toBe(false)
+    expect(seesEverything(user({ is_system_admin: true, sees_everything: false }))).toBe(true)
+    expect(seesEverything(null)).toBe(false)
   })
 })

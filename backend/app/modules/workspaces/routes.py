@@ -173,6 +173,7 @@ def update_workspace(
         name=payload.name,
         description=payload.description,
         is_active=payload.is_active,
+        actor=admin,
     )
     return services.workspace_out(db, workspace, admin)
 
@@ -299,7 +300,9 @@ def add_member(
 ) -> MemberOut:
     workspace = workspace_by_slug(db, slug)
     require_manager(db, workspace=workspace, user=user)
-    return services.add_member(db, workspace=workspace, email=payload.email, role=payload.role)
+    return services.add_member(
+        db, workspace=workspace, email=payload.email, role=payload.role, actor=user
+    )
 
 
 @router.patch("/{slug}/members/{user_id}", response_model=MemberOut)
@@ -312,7 +315,9 @@ def set_member_role(
 ) -> MemberOut:
     workspace = workspace_by_slug(db, slug)
     require_manager(db, workspace=workspace, user=user)
-    return services.set_role(db, workspace=workspace, user_id=user_id, role=payload.role)
+    return services.set_role(
+        db, workspace=workspace, user_id=user_id, role=payload.role, actor=user
+    )
 
 
 @router.delete("/{slug}/members/{user_id}", status_code=204)
@@ -324,4 +329,4 @@ def remove_member(
 ) -> None:
     workspace = workspace_by_slug(db, slug)
     require_manager(db, workspace=workspace, user=user)
-    services.remove_member(db, workspace=workspace, user_id=user_id)
+    services.remove_member(db, workspace=workspace, user_id=user_id, actor=user)

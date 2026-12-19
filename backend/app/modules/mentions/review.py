@@ -3,11 +3,14 @@
     document_name   문서 속 이름   document_name_links   services.decide_row
 
 - 항목 = 문서 하나에 적힌 이름 하나가 가리킨 객체 하나. 근거 = 그 문장 · 무엇으로 맞았나 · 몇
-  번 · 같은 말에 맞은 다른 객체.
+  번 · 같은 말에 맞은 다른 객체(보는 사람이 볼 수 있는 것만 — 못 보는 것은 수로도 안
+  낸다).
 - 후보 둘 — 「연결」(linked) · 「아님」(dismissed). 본문은 고치지 않는다.
-- **추천은 같은 말에 맞은 다른 객체가 없을 때만 「연결」.** 확신도는 무엇으로 맞았나 —
-  식별자 0.95 · 표기만 다른 식별자 0.9 · 이름 · 별칭 0.85. 그래서 「추천대로 모두」(문턱 0.9)는
-  식별자로 맞은 것만 연결한다 — 이름은 「후면 커버」 처럼 문장의 보통 말과 겹칠 수 있다.
+- **추천은 같은 말에 맞은 다른 객체가 없을 때만 「연결」** — 그 객체도 보이는 것만
+  센다(못 보는 객체로 추천이 빠지면 그 빠짐이 숨은 객체를 알린다, ADR 0122 §5).
+  확신도는 무엇으로 맞았나 — 식별자 0.95 · 표기만 다른 식별자 0.9 · 이름 · 별칭 0.85.
+  그래서 「추천대로 모두」(문턱 0.9)는 식별자로 맞은 것만 연결한다 — 이름은 「후면 커버」
+  처럼 문장의 보통 말과 겹칠 수 있다.
 - 같은 문서의 같은 말은 「같은 것끼리 묶기」 로 접힌다(「N10」 이 모델과 판매 모델에 다 맞으면
   둘이 한 묶음 — 맞는 하나를 연결하고 나머지를 아님으로).
 - 보는 사람: 검토함과 같은 문턱(부서 관리자 이상). 문서를 가진 객체와 가리킨 객체를 둘 다 볼 수
@@ -15,18 +18,21 @@
 - 「무시」 는 결정 기록에만 기억한다 — 지문은 적힌 모양 · 맞은 종류 · 다른 객체라, 그것이
   바뀌면 다시 뜬다.
 - 되돌리기: 연결 · 아님 → 다시 확인 전(그 사이 다른 판단으로 바뀌었으면 건너뜀).
+- 결정 기록의 물음: 보는 사람이 지금 못 보는 객체의 이름은 싣지 않는다 — 가리킨 객체는
+  「(볼 수 없는 객체)」, 문서를 못 보면 이름 없이(`shown_decisions`, ADR 0112).
 """
 
 from __future__ import annotations
 
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from sqlalchemy import func, or_, select
 from sqlalchemy.orm import Session, aliased
 
 from app.modules.accounts.models import User
-from app.modules.mentions import services
+from app.modules.mentions import scan, services
 from app.modules.mentions.models import DocumentNameLink
 from app.modules.objects import access, display, reviewkit, system
 from app.modules.objects.models import ObjectInstance
@@ -41,8 +47,14 @@ from app.modules.review.registry import (
     Filters,
     Item,
 )
+from app.shared import viewlimits
+from app.shared.batches import chunks
 from app.shared.errors import AppError, Conflict, code
-from app.shared.permissions import is_any_manager, visible_owner_clause
+from app.shared.permissions import (
+    is_any_manager,
+    sees_every_department,
+    visible_owner_clause,
+)
 
 KIND = services.KIND
 #: 한 번에 읽는 확인 전 줄 — 추천할 만한 것부터. 처리하면 다음 것이 뜬다.
@@ -84,7 +96,8 @@ def _is_uuid(raw: str) -> bool:
 
 
 def collect(db: Session, user: User, flt: Filters) -> Collected:
-    """확인 전 줄 — 본문에 있고, 문서를 가진 객체와 가리킨 객체가 살아 있고 둘 다 보이는 것."""
+    """확인 전 줄 — 본문에 있고, 문서를 가진 객체와 가리킨 객체가 살아 있고 둘 다 보이는 것.
+    문서 속성을 지운 문서의 줄은 묻지 않는다 — 그 문서는 열 수 없다(I2)."""
     source = aliased(ObjectInstance)
     target = aliased(ObjectInstance)
     stmt = (
@@ -98,6 +111,7 @@ def collect(db: Session, user: User, flt: Filters) -> Collected:
             target.deleted_at.is_(None),
             visible_owner_clause(user, source.owner_workspace_id),
             visible_owner_clause(user, target.owner_workspace_id),
+            scan.document_defined(source.type_id, DocumentNameLink.key),
         )
     )
     if flt.item_ids is not None:
@@ -119,29 +133,17 @@ def collect(db: Session, user: User, flt: Filters) -> Collected:
         return Collected(items=[], total=0)
     rows = list(db.execute(stmt.order_by(*services.review_order()).limit(CAP)).tuples())
     types = {one.id: one for one in db.scalars(select(ObjectType))}
-    rival_ids: set[uuid.UUID] = set()
-    for row, _s, _t in rows:
-        rival_ids.update(uuid.UUID(str(one)) for one in row.rivals or [] if _is_uuid(str(one)))
-    rivals = (
-        {
-            one.id: one
-            for one in db.scalars(
-                select(ObjectInstance).where(
-                    ObjectInstance.id.in_(rival_ids), ObjectInstance.deleted_at.is_(None)
-                )
-            )
-        }
-        if rival_ids
-        else {}
-    )
-    hidden = system.hidden_objects(db, user, rivals)
+    # 같은 말에 맞은 다른 객체 — **보이는 것만**(문서 칸과 같다). 못 보는 객체는 근거에도,
+    # 수에도, 추천에도 들지 않는다 — 「볼 수 없는 객체 N개」 · 빠진 추천이 숨은 객체가
+    # 있음을 알렸다(A21, ADR 0122 §5).
+    rivals = services.rival_objects(db, user, (row for row, _s, _t in rows))
     shown = display.labels(
         db,
         user,
         [
             *(s for _r, s, _t in rows),
             *(t for _r, _s, t in rows),
-            *(one for one in rivals.values() if one.id not in hidden),
+            *rivals.values(),
         ],
     )
     keys = sorted({(s.type_id, r.key) for r, s, _t in rows})
@@ -169,23 +171,17 @@ def collect(db: Session, user: User, flt: Filters) -> Collected:
         document = shown.get(s.id, s.label)
         target_label = shown.get(t.id, t.label)
         surface = services.surface_of(row)
-        recommended, confidence = services.recommend(row)
         others: list[str] = []
-        unseen = 0
         for raw in row.rivals or []:
             other = rivals.get(uuid.UUID(str(raw))) if _is_uuid(str(raw)) else None
-            if other is None:
-                continue
-            if other.id in hidden:
-                unseen += 1
+            if other is None:  # 지운 객체 · 못 보는 객체
                 continue
             other_type = types.get(other.type_id)
             others.append(
                 f"{other_type.label if other_type else ''} "
                 f"「{shown.get(other.id, other.label)}」"
             )
-        if unseen:
-            others.append(f"볼 수 없는 객체 {unseen}개")
+        recommended, confidence = services.recommend(row, len(others))
         evidence = [
             f"문서: {s_type.label} 「{document}」 · "
             f"{labels.get((s.type_id, row.key), row.key)}",
@@ -325,6 +321,110 @@ def undo(db: Session, user: User, data: dict[str, Any], apply: bool) -> tuple[bo
     return True, "다시 「확인 전」 으로"
 
 
+#: 결정 기록의 물음 — 이름을 실을 수 없을 때. 그 줄이 지금 없으면(본문에서 사라진 확인 전 ·
+#: 영구 삭제된 객체의 줄은 지워진다) 무엇을 가리켰는지 다시 확인할 수 없고, 문서를 가진 객체를
+#: 못 보면 적힌 모양과 가리킨 객체도 그 문서의 내용이다.
+GONE_QUESTION = (
+    "문서 속 이름의 판단 — 그 이름을 지금 찾을 수 없어(본문에서 삭제됐거나 문서가 삭제됨) "
+    "문서와 객체의 이름을 표시하지 않습니다"
+)
+HIDDEN_QUESTION = "문서 속 이름의 판단 — 볼 수 없는 객체의 문서라 이름을 표시하지 않습니다"
+
+
+def shown_decisions(
+    db: Session, viewer: User, decisions: Sequence[Any]
+) -> dict[uuid.UUID, registry.Shown]:
+    """결정 기록의 물음을 **보는 사람의 눈으로**(ADR 0112, `Provider.shown_decisions`) — 고른
+    값 이름은 「연결」 · 「아님」 · 「무시」, 말은 이름 없는 거절 까닭이라 그대로 둔다.
+
+    물음은 정한 때의 문서와 가리킨 객체의 이름을 박아 둔다(`services.question`). 결정 기록은
+    정한 사람 말고도 문서 쪽 부서의 관리자가 보는데, 가리킨 객체는 그 관리자에게 타입 · 값
+    규칙으로 가려졌을 수 있다 — 상세가 404 인 객체의 이름이 결정 기록 · 묶음 복원의 미리 보기에
+    섰다(2026-12-19 점검). 그래서 지금 보이는지로 다시 짓는다:
+
+    - 가리킨 객체를 못 보면 그 이름만 「(볼 수 없는 객체)」 로 — 적힌 모양 · 타입은 객체 이력의
+      같은 판단 줄처럼 남긴다(적힌 모양은 보이는 문서의 글이다).
+    - 문서를 가진 객체를 못 보면(그 뒤에 다른 부서로 옮겨 가 가려졌으면) 이름 없는 물음 —
+      적힌 모양과 가리킨 객체도 그 문서의 내용이다.
+    - 그 줄이 지금 없으면 무엇을 가리켰는지 확인할 수 없어 이름 없는 물음.
+
+    못 볼 것이 있을 수 없는 사람(전원 조회 설치에서 타입 · 값 규칙에 안 걸리는 사람)에게는
+    아무것도 묻지 않는다."""
+    if viewer.is_system_admin or not decisions:
+        return {}
+    if not viewlimits.limits_of(viewer).hides_objects and sees_every_department(viewer):
+        return {}
+    wanted = {
+        one.id: uuid.UUID(str(one.item_id)) for one in decisions if _is_uuid(str(one.item_id))
+    }
+    rows: dict[uuid.UUID, DocumentNameLink] = {}
+    for part in chunks(sorted(set(wanted.values()))):
+        rows.update(
+            (row.id, row)
+            for row in db.scalars(
+                select(DocumentNameLink).where(DocumentNameLink.id.in_(part))
+            )
+        )
+    hidden = system.hidden_objects(
+        db, viewer, {one for row in rows.values() for one in (row.object_id, row.target_id)}
+    )
+    # 가리킨 객체의 이름만 가릴 줄 — 문서의 지금 이름과 가리킨 객체의 타입 이름을 읽는다.
+    masked = [
+        row for row in rows.values() if row.object_id not in hidden and row.target_id in hidden
+    ]
+    named: dict[uuid.UUID, ObjectInstance] = {}
+    for part in chunks(
+        sorted({one for row in masked for one in (row.object_id, row.target_id)})
+    ):
+        named.update(
+            (one.id, one)
+            for one in db.scalars(select(ObjectInstance).where(ObjectInstance.id.in_(part)))
+        )
+    shown = display.labels(db, viewer, [one for one in named.values() if one.id not in hidden])
+    types: dict[uuid.UUID, str] = {}
+    if named:
+        types = dict(
+            db.execute(
+                select(ObjectType.id, ObjectType.label).where(
+                    ObjectType.id.in_({one.type_id for one in named.values()})
+                )
+            )
+            .tuples()
+            .all()
+        )
+    questions: dict[uuid.UUID, str] = {}
+    for one in decisions:
+        link_id = wanted.get(one.id)
+        row = rows.get(link_id) if link_id is not None else None
+        if row is None:
+            questions[one.id] = GONE_QUESTION
+            continue
+        if row.object_id in hidden:
+            questions[one.id] = HIDDEN_QUESTION
+            continue
+        if row.target_id not in hidden:
+            continue
+        document = named.get(row.object_id)
+        target = named.get(row.target_id)
+        if document is None or target is None:
+            # 그 사이 지워졌다(영구 삭제) — 줄도 함께 지워지는 것이라 확인할 수 없는 것과 같다.
+            questions[one.id] = GONE_QUESTION
+            continue
+        questions[one.id] = services.question(
+            shown.get(document.id, document.label),
+            row,
+            types.get(target.type_id, ""),
+            system.HIDDEN_LABEL,
+        )
+    return {
+        one.id: registry.Shown(
+            question=questions[one.id], choice_label=one.choice_label, message=one.message
+        )
+        for one in decisions
+        if one.id in questions
+    }
+
+
 DOCUMENT_NAME = registry.Provider(
     kind=KIND,
     label="문서 속 이름",
@@ -336,6 +436,7 @@ DOCUMENT_NAME = registry.Provider(
     check=check,
     apply=apply,
     undo=undo,
+    shown_decisions=shown_decisions,
     order=57,
 )
 

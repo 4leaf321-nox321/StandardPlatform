@@ -54,6 +54,31 @@ from app.shared import vectors
 #: 인덱스와 질의가 **같은 글자**를 써야 인덱스를 탄다(`objects.resolve`).
 NORMALIZED_KEY_SQL = "lower(normalize(regexp_replace(btrim(key), '\\s+', ' ', 'g'), NFKC))"
 
+
+#: 이름의 비교키 식이 빼는 공백 — DB 의 `\s` 에, 파이썬이 공백으로 보는데(`str.isspace`) NFKC
+#: 뒤에도 남고 DB 는 공백으로 안 보는 글자(다음 줄 U+0085 · 정보 구분 U+001C~U+001F)를 더했다.
+LABEL_SPACES_SQL = "[\\s\\u0085\\u001c-\\u001f]+"
+
+
+def label_norm_sql(column: str) -> str:
+    """이름의 비교키를 DB 에서 — NFKC 로 모은 뒤 **공백을 모두 빼고** 소문자로.
+
+    `compare_key`(공백 정리 → NFKC → casefold)와 차례가 다르다. 이름은 받은 그대로
+    저장되는데(API 는 앞뒤를 자르지 않는다), DB 의 공백(`\\s`)은 NBSP(U+00A0)를 모르고
+    `btrim` 은 띄어쓰기만 자른다 — 공백을 DB 에서 먼저 정리하면 웹 · 엑셀에서 붙여 넣어 끝에
+    NBSP 나 줄바꿈이 붙은 이름이 받은 「BRACKET」 과 다른 글자가 됐다. NFKC 가 NBSP · 전각
+    공백을 띄어쓰기로 바꾼 뒤 공백을 **모두** 빼면, 공백 · 전각만 다른 두 이름은 늘 같은 글자가
+    된다(비교키가 다른 「AB」 · 「A B」 도 같은 글자가 되지만 후보일 뿐이다 — 부르는 쪽이
+    `compare_key` 로 다시 거른다). 대소문자는 DB 의 `lower` 라 파이썬의 casefold 와 몇
+    글자(ß · 낱말 끝 시그마 · 점 있는 대문자 I)에서 다르다 — 받은 쪽 모양을 여럿 만들어
+    메운다(`datasources.services._label_forms`). 질의와 색인이 **같은 글자**를 써야 색인을
+    탄다."""
+    return f"lower(regexp_replace(normalize({column}, NFKC), '{LABEL_SPACES_SQL}', '', 'g'))"
+
+
+#: 이름의 비교키 식 — 색인 `ix_objects_type_label_norm` 의 글자(마이그레이션 0124 가 사본이다).
+NORMALIZED_LABEL_SQL = label_norm_sql("label")
+
 #: 글자의 **두 글자 조각** — 「발열 소음」 → {발열, 열 , 소, 소음}. 두 글자 검색이 인덱스를
 #: 타는 자리다(trigram 은 세 글자부터). 소문자로 — `ILIKE` 와 같은 대소문자 무시. 바꾸면
 #: 인덱스를 다시 세워야 하므로 새 이름으로 만든다(0054 가 운영의 사본이다).
@@ -137,6 +162,13 @@ class ObjectInstance(Base):
         ),
         # 이름이 그대로 같은 것 — 대소문자 무시.
         Index("ix_objects_type_label_lower", "type_id", text("lower(label)")),
+        # 이름의 비교키(NFKC · 공백 모두 빼기 · 소문자, `label_norm_sql`) — 데이터 소스가
+        # 처음 만나는 행을 이름으로 찾을 때(`datasources.services._objects_by_name`). 예전에는
+        # 타입의 살아 있는 이름을 전부 읽어 파이썬으로 견줬다(200만 건 타입이면 차례마다 수십
+        # 초, 2026-12-19 점검). 대소문자만 무시하는 위의 색인으로 좁히면, 저장된 이름이 전각
+        # 괄호 · 겹친 공백 · 호환 글자(「포스코㈜」) · NBSP 일 때 받은 「포스코(주)」 가 못
+        # 맞아 같은 이름의 객체를 새로 만든다.
+        Index("ix_objects_type_label_norm", "type_id", text(NORMALIZED_LABEL_SQL)),
         # 「이 글자가 들어간 것」(`ILIKE '%q%'`) — 검색 · 목록 글 검색 · 이름 풀이의 포함 단계.
         # trigram 이라 **세 글자 이상**에서 탄다(두 글자는 조각이 없어 못 탄다). 기록 200만
         # 건에서 검색이 2.7초였다(실측, ADR 0010).

@@ -38,6 +38,8 @@ from typing import Any
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
+from app.modules.flows import services as flow_services
+from app.modules.flows.models import StateFlow
 from app.modules.objects.models import ObjectInstance, ObjectLink, ObjectRelation
 from app.modules.ontology import bounded
 from app.modules.ontology.models import ObjectInterface, ObjectType, PropertyDef, RelationType
@@ -775,7 +777,59 @@ def apply_bindings(db: Session, bindings: Iterable[Binding]) -> None:
         )
         if found is not None:
             _write_shape(found, one.shape)
+            if "enum_options" in one.changed:
+                # 뺀 고를 값은 그 칸의 상태 흐름에서도 뺀다(ADR 0121 §8) — 화면의 속성 수정과
+                # 같은 `follow_options`. 안 빼면 처음 값에 남은 옛 값 때문에 막기에서 새 값의
+                # 만들기 · 빈 값에서의 수정이 모두 거절됐다(2026-12-19 점검).
+                flow_services.follow_options(db, found)
     db.flush()
+
+
+def flow_refusals(
+    db: Session, bindings: Iterable[Binding], *, skip: set[str] | None = None
+) -> list[str]:
+    """인터페이스를 따라 **선택(값 하나)이 아니게 되는** 구현 타입의 속성 가운데 상태 흐름(ADR
+    0121)이 있는 것 — 화면의 속성 수정(ONTOLOGY-124)과 같은 말로 막는다(공통 속성 수정 · 상위
+    인터페이스 변경 · 정의 가져오기). 말없이 바꾸면 흐름이 판정에서 빠져 그 뒤 흐름 밖 수정이
+    모두 저장되고 기록도 남지 않았다(2026-12-19 점검).
+
+    모양이 **바뀌는** 할 일만 본다. `skip` 은 종류 변경의 계획(`retype.plan`)이 같은 말로 막는
+    속성(`<타입>.<키>`)이다."""
+    todo = [
+        one
+        for one in bindings
+        if one.action == "sync"
+        and one.shape is not None
+        and ("multi" in one.changed or "data_type" in one.changed)
+        and flow_services.shape_refusal(
+            one.key, data_type=one.shape.data_type, multi=one.shape.multi
+        )
+        and f"{one.type_slug}.{one.key}" not in (skip or set())
+    ]
+    if not todo:
+        return []
+    flowed = {
+        (slug, key): label
+        for slug, key, label in db.execute(
+            select(ObjectType.slug, PropertyDef.key, PropertyDef.label)
+            .join(StateFlow, StateFlow.type_id == ObjectType.id)
+            .join(PropertyDef, PropertyDef.id == StateFlow.property_id)
+            .where(ObjectType.slug.in_({one.type_slug for one in todo}))
+        )
+    }
+    out: list[str] = []
+    for one in todo:
+        label = flowed.get((one.type_slug, one.key))
+        if label is None or one.shape is None:
+            continue
+        refused = flow_services.shape_refusal(
+            label, data_type=one.shape.data_type, multi=one.shape.multi
+        )
+        out.append(
+            f"속성 {one.type_slug}.{one.key}(인터페이스 {one.interface} 의 공통 속성): "
+            f"{refused}"
+        )
+    return out
 
 
 def _write_shape(row: PropertyDef, shape: Shape | None) -> None:
@@ -845,10 +899,12 @@ def risks(db: Session, bindings: Iterable[Binding]) -> list[str]:
                 - set(one.shape.enum_options or ())
             )
             if removed:
+                flowed = row is not None and flow_services.of_property(db, row.id) is not None
                 out.append(
                     f"속성 {name}: 인터페이스 {one.interface} 를 따라 고를 값에서 "
                     f"{', '.join(removed)} 을(를) 뺍니다. 그 값을 가진 객체는 "
                     "**고칠 때 거절**됩니다."
+                    + (" 상태 흐름의 걸음 · 처음 값에서도 그 값을 뺍니다." if flowed else "")
                 )
     return out
 

@@ -311,6 +311,62 @@ def test_남의_경보는_없는_것이고_틀린_인자는_만들기_전에_거
     assert client.get(base, headers=admin.headers).json() == []
 
 
+def test_지금_확인은_읽기_토큰으로_되고_경보_걸기_고치기_지우기는_정의_쓰기_범위다(
+    client: TestClient, admin: Signed, member: Signed
+) -> None:
+    """지금 확인은 적지도 알리지도 않는 읽기인데 POST 라, 읽기 도구(MCP
+    `metric_alerts(check=True)`)가 `read` 만 고른 토큰으로 AUTH-0106 을 받았다(2026-12-19
+    점검). 사람마다의 쓰기(걸기 · 고치기 · 지우기)는 그대로 지표 아래 쓰기 —
+    `ontology:write`."""
+    from app.shared import scopes
+    from app.shared.errors import code
+
+    w, cases, plant = _sprt_world(client, admin)
+    slug = cases["slug"]
+    plant(4)  # 「나쁨」 이 선 뒤에 건 경보 — 그 결론은 처음부터 있던 것이다
+    params = {"target": w["s_base"], "reference": w["a_base"]}
+    mine = _create(client, member, slug, "sprt", params, name="내 경보")
+    assert mine["events"] == 1
+
+    def token_of(*granted: str) -> dict[str, str]:
+        made = client.post(
+            "/api/auth/tokens",
+            json={"name": f"alert-{uuid.uuid4().hex[:8]}", "scopes": list(granted)},
+            headers=member.headers,
+        )
+        assert made.status_code == 201, made.text
+        return {"Authorization": f"Bearer {made.json()['token']}"}
+
+    reader = token_of("read")
+    base = f"/api/metrics/{slug}/alerts"
+    one = f"{base}/{mine['id']}"
+    checked = client.post(f"{one}/check", headers=reader)
+    assert checked.status_code == 200, checked.text
+    assert [found["new"] for found in checked.json()["findings"]] == [False]
+    # 적지도 알리지도 않는다 — 읽기로 연 까닭이다.
+    (listed,) = client.get(base, headers=member.headers).json()
+    assert listed["events"] == 1
+    assert _notes(client, member, "metric.alert") == []
+
+    # 걸기 · 고치기 · 지우기는 읽기 토큰으로 안 된다 — 정의 쓰기 범위가 있어야 한다.
+    for method, path, body in (
+        ("POST", base, {"name": "AI 경보", "recipe": "sprt", "params": params}),
+        ("PATCH", one, {"name": "AI 가 고침"}),
+        ("DELETE", one, None),
+    ):
+        got = client.request(method, path, json=body, headers=reader)
+        assert got.status_code == 403 and code("AUTH", 106) in got.text, (method, got.text)
+    renamed = client.patch(
+        one, json={"name": "AI 가 고침"}, headers=token_of("read", "ontology:write")
+    )
+    assert renamed.status_code == 200, renamed.text
+
+    # 읽기로 연 것은 그 모양의 POST 만 — API 문서의 범위도 판정을 따른다(ADR 0116).
+    assert scopes.is_reading("PATCH", f"{one}/check") is False
+    assert scopes.is_reading("POST", f"{one}/x/check") is False
+    assert scopes.accepted("POST", "/api/metrics/{slug}/alerts/{alert_id}/check") == ("read",)
+
+
 def test_새_모델_훑기는_최근_출시_모델마다_전작과_견준다(
     client: TestClient, admin: Signed
 ) -> None:
@@ -351,6 +407,72 @@ def test_새_모델_훑기는_최근_출시_모델마다_전작과_견준다(
     )
     assert narrow["baseline"]["findings"] == []
     assert narrow["baseline"]["notes"] == ["최근 6기간 안에 처음 팔린 모델이 없습니다."]
+
+
+def test_판매월_오타_한_건이_최근_출시_창을_미래로_밀지_않는다(
+    client: TestClient, admin: Signed
+) -> None:
+    """분모(판매)의 판매월 오타(2062-09) 한 건이 셀에 들어도 「최근 N기간 안에 처음 팔린 모델」
+    은 계산 시점까지의 판매에서 센다. 셀의 최댓값을 그대로 쓰던 때는 창이 2062 년으로 가 처음
+    팔린 모델이 하나도 없다고 했다 — 새 모델 훑기 경보와 눈여겨볼 것의 「새 모델이 전작보다
+    나쁨」 이 통째로 멎었다(2026-12-19 점검, ADR 0059 의 기록 끝과 같은 선). 오타로만 팔린
+    모델은 처음 팔린 모델이 아니다."""
+    from app.database import SessionLocal
+    from app.modules.metrics.models import MetricDef, MetricValue
+    from tests.api.test_ontology import _make_object
+
+    w, cases, plant = _sprt_world(client, admin)
+    slug = cases["slug"]
+    _prop(
+        client,
+        admin,
+        w["base"],
+        "predecessor",
+        "전작",
+        data_type="object_ref",
+        ref_type_slug=w["base"],
+    )
+    patched = client.patch(
+        f"/api/objects/{w['base']}/{w['s_base']}",
+        json={"properties": {"predecessor": w["a_base"]}},
+        headers=admin.headers,
+    )
+    assert patched.status_code == 200, patched.text
+    plant(2)
+    ghost = _make_object(client, admin, w["base"], label="오타로만 팔린 모델")["id"]
+    with SessionLocal() as db:
+        metric = db.scalars(select(MetricDef).where(MetricDef.slug == slug)).one()
+        den = db.scalars(
+            select(MetricDef).where(MetricDef.slug == metric.spec["denominator"]["metric"])
+        ).one()
+        for base in (w["a_base"], ghost):
+            db.add(
+                MetricValue(
+                    metric_id=den.id,
+                    run_id=den.cells_run_id,
+                    cell_hash=uuid.uuid4(),
+                    workspace_id=None,
+                    period=date(2062, 9, 1),
+                    dims={"base_model": base},
+                    count=1,
+                    value_count=1,
+                    sum=1000.0,
+                    min=1000.0,
+                    max=1000.0,
+                )
+            )
+        db.commit()
+    # 판매는 (오타를 빼면) 2027-12 까지 — 24 달 안에 처음 팔린 것은 여전히 S 하나다.
+    made = _create(
+        client, admin, slug, "sprt", {"launched_within": "24", "reference_via": "predecessor"}
+    )
+    assert made["baseline"]["notes"] == ["최근 24기간 안에 처음 팔린 모델 1개를 봤습니다."]
+    plant(4)
+    assert _after(slug) == {"alerts": 1, "new": 1}
+    (event,) = client.get(
+        f"/api/metrics/{slug}/alerts/{made['id']}/events", headers=admin.headers
+    ).json()
+    assert event["key"] == f"worse:{w['s_base']}"
 
 
 def test_증상마다_훑는_경보는_나빠진_증상을_값과_함께_알린다(

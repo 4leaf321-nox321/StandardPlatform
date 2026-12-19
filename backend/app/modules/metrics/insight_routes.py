@@ -2,7 +2,8 @@
 
 읽기는 누구나(보이는 지표의 것만 — `insights.visible_metric_ids`), 「그만 보기」 · 지표마다
 끄기 · 지금 훑기는 시스템 관리자만. 알림 받기(ADR 0109)는 그 지표의 결론이 보이는 사람이 자기
-것만 켜고 끈다. 개인 토큰은 `ontology:write` 로 처리한다(`app/main.py` —
+것만 켜고 끈다. 열람 제한(ADR 0112)으로 그 사람에게 가려진 지표는 알림 받기에서도 없는 지표와
+같다(404 — 켜 둔 것의 해제만 된다). 개인 토큰은 `ontology:write` 로 처리한다(`app/main.py` —
 처음에는 범위 표에 없어 읽기만 됐다, 2026-10-25 ADR 0032 에서 바꿈). 범위가 있어도 사람의
 권한이 그대로 막는다.
 """
@@ -19,7 +20,7 @@ from sqlalchemy.orm import Session
 
 from app.database import get_db
 from app.modules.accounts.models import User
-from app.modules.metrics import alerts, insights
+from app.modules.metrics import access, alerts, insights
 from app.modules.metrics.models import MetricDef, MetricInsight, MetricInsightWatch
 from app.modules.metrics.schemas import (
     InsightDismissIn,
@@ -33,6 +34,7 @@ from app.modules.metrics.schemas import (
     InsightWatchIn,
     InsightWatchOut,
 )
+from app.shared import viewlimits
 from app.shared.auth import current_user, require_system_admin
 from app.shared.errors import Forbidden, NotFound, code
 
@@ -199,8 +201,13 @@ def watching(
     db: Session = Depends(get_db),
 ) -> list[InsightWatchedOut]:
     """내가 알림 받는 지표 — 켠 차례. `visible=false` 면 지금은 그 지표의 결론을 볼 수 없어
-    알림이 가지 않는다(켜 둔 것은 남는다)."""
-    rows = list(
+    알림이 가지 않는다(켜 둔 것은 남는다).
+
+    열람 제한(ADR 0112)으로 그 사람에게 가려진 지표는 싣지 않는다 — 그 사람에게 없는 지표다.
+    규칙이 생기기 전에 켜 둔 것은 남고(규칙이 풀리면 다시 온다), slug 로 해제만 된다
+    (`set_watch`). 이름을 그대로 싣던 때는 규칙 뒤에도 가려진 지표의 이름이 계속 보였다
+    (2026-12-19 점검)."""
+    found = list(
         db.execute(
             select(MetricInsightWatch.created_at, MetricDef)
             .join(MetricDef, MetricDef.id == MetricInsightWatch.metric_id)
@@ -208,6 +215,8 @@ def watching(
             .order_by(MetricInsightWatch.created_at, MetricDef.slug)
         )
     )
+    shown = {one.id for one in access.open_to(user, [metric for _, metric in found])}
+    rows = [(since, metric) for since, metric in found if metric.id in shown]
     visible = insights.visible_metric_ids(db, user, [metric for _, metric in rows])
     return [
         InsightWatchedOut(
@@ -232,17 +241,33 @@ def set_watch(
     """이 지표에 새 눈여겨볼 것이 서면 알려 달라(또는 그만) — 훑기 한 번에 한 통.
 
     **그 지표의 결론이 보이는 사람만 켠다** — 켜 놓고 아무것도 안 오면 왜인지 모른다. 끄기는
-    언제나 된다(못 보게 된 지표의 알림 받기를 치울 수 있어야 한다)."""
+    언제나 된다(못 보게 된 지표의 알림 받기를 치울 수 있어야 한다).
+
+    **열람 제한(ADR 0112)으로 그 사람에게 가려진 지표는 없는 지표와 같다** — 켜기는 없는 지표와
+    같은 404(METRICS-94), 끄기는 켜 둔 사람만 된다(그 사람은 이미 알던 지표다 — 안 켠 사람의
+    끄기도 404). 지표를 slug 로 바로 찾아 부서 범위용 403(METRICS-93, 이름을 싣는다)을 내던
+    때는 slug 를 바꿔 가며 물어 가려진 지표의 이름과 있음을 모을 수 있었다(2026-12-19 점검).
+    부서 범위로 결론만 못 보는 지표는 그 사람에게도 있는 지표라 그대로 403 이다."""
     metric = db.scalar(select(MetricDef).where(MetricDef.slug == slug))
-    if metric is None or (payload.on and not metric.is_active):
+    row = (
+        db.scalar(
+            select(MetricInsightWatch).where(
+                MetricInsightWatch.metric_id == metric.id,
+                MetricInsightWatch.user_id == user.id,
+            )
+        )
+        if metric is not None
+        else None
+    )
+    hidden = metric is not None and access.blocked(viewlimits.limits_of(user), metric)
+    if (
+        metric is None
+        or (payload.on and not metric.is_active)
+        or (hidden and (payload.on or row is None))
+    ):
         raise NotFound(
             code("METRICS", 94), f"알림을 받을 지표가 없습니다(없거나 비활성): {slug}"
         )
-    row = db.scalar(
-        select(MetricInsightWatch).where(
-            MetricInsightWatch.metric_id == metric.id, MetricInsightWatch.user_id == user.id
-        )
-    )
     if payload.on and row is None:
         if metric.id not in insights.visible_metric_ids(db, user, [metric]):
             raise Forbidden(

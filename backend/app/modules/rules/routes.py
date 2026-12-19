@@ -24,6 +24,7 @@ from app.modules.ontology.models import ObjectType
 from app.modules.rules import check, services
 from app.modules.rules.models import DataRule, DataRuleRun
 from app.modules.rules.schemas import (
+    DataRuleCheckOut,
     DataRuleDetailOut,
     DataRuleIn,
     DataRuleListOut,
@@ -55,7 +56,8 @@ def list_rules(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> DataRuleListOut:
-    """규칙 목록 — 위반 수는 보는 사람의 눈으로(못 보는 칸을 쓰는 규칙은 수가 없다)."""
+    """규칙 목록 — 위반 수 · 지난 확인의 수는 보는 사람의 눈으로(그 사람이 못 보는 칸을 쓰는
+    규칙은 빠진다)."""
     querycap.cap(db)
     stmt = select(DataRule).where(services.listable_clause(db, user))
     if type_slug:
@@ -63,7 +65,7 @@ def list_rules(
         if found is None:
             raise NotFound(code("RULES", 1), f"타입이 없습니다: {type_slug}")
         stmt = stmt.where(DataRule.type_id == found)
-    rows = list(db.scalars(stmt.order_by(DataRule.name)))
+    rows = services.shown(db, user, list(db.scalars(stmt.order_by(DataRule.name))))
     return DataRuleListOut(
         rules=services.outs(db, user, rows), can_create=is_any_manager(db, user)
     )
@@ -160,7 +162,9 @@ def get_rule(
         )
         note = (
             "볼 수 있는 객체로 다시 센 수입니다 — 볼 수 없는 객체와, 볼 수 없는 객체를 "
-            "지나 선 위반은 나오지 않습니다."
+            "지나 선 위반은 나오지 않습니다. 밤 확인이 적어 둔 위반"
+            f"({services.HITS_MAX:,}건까지) 가운데에서 세므로, 그보다 많은지는 「목록에서 "
+            "보기」 가 셉니다."
         )
     runs = list(
         db.scalars(
@@ -173,8 +177,9 @@ def get_rule(
     return DataRuleDetailOut(
         **base.model_dump(),
         objects=services.objects_of(db, user, row, rule_type, seen) if row.is_active else [],
-        runs=[services.run_out(one) for one in runs],
+        runs=services.history_out(user, runs, base.last_run),
         hidden_note=note,
+        check_queued=row.is_active and check.is_queued(db, row.id),
     )
 
 
@@ -206,20 +211,21 @@ def delete_rule(
     return Response(status_code=204)
 
 
-@router.post("/{rule_id}/check", status_code=202)
+@router.post("/{rule_id}/check", status_code=202, response_model=DataRuleCheckOut)
 def check_now(
     rule_id: uuid.UUID,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
-) -> dict[str, str]:
-    """「지금 확인」 — 그 규칙 하나만 작업으로. 고칠 수 있는 사람만."""
+) -> DataRuleCheckOut:
+    """「지금 확인」 — 그 규칙 하나만 작업으로. 고칠 수 있는 사람만. 같은 규칙의 확인이 이미
+    대기 중이면 새로 추가하지 않는다(`already`) — 몇 번을 불러도 대기하는 확인은 하나다."""
     row = services.get(db, user, rule_id)
     services.require_edit(db, user, row, "확인")
     if not row.is_active:
         raise services.refuse(13, "꺼진 규칙입니다 — 먼저 활성화하세요.", status=409)
-    check.enqueue_one(db, user, row, "manual")
+    added = check.enqueue_one(db, user, row, "manual")
     db.commit()
-    return {"status": "queued"}
+    return DataRuleCheckOut(already=not added)
 
 
 @router.put("/{rule_id}/watch", status_code=204)

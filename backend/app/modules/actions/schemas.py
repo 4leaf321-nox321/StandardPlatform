@@ -155,8 +155,11 @@ class ActionLinkOut(BaseModel):
     label: str
     """방향에 맞는 관계의 말."""
     direction: str
-    other_id: uuid.UUID
+    other_id: uuid.UUID | None
+    """상대 객체 — **이 답을 받는 사람이 못 보는 객체면 비었다**(입력 없는 관계 해제는 그
+    사람이 못 보는 상대의 선도 해제한다)."""
     other_label: str
+    """상대의 이름 — 못 보는 객체면 「(볼 수 없는 객체)」."""
 
 
 class ActionRunOut(BaseModel):
@@ -198,4 +201,7 @@ class ActionRunRecordOut(BaseModel):
     """`screen`(화면) · `token`(AI · 스크립트)."""
     inputs: dict[str, Any]
     result: dict[str, Any]
+    """바뀐 칸(`changes`) · 추가 · 해제한 관계(`linked` · `unlinked`) · 알림 받은
+    수(`notified`). 관계의 상대 이름(`other_label`)은 읽는 사람 기준의 지금 이름이다 — 못 보는
+    객체면 `other_id` 가 비고 「(볼 수 없는 객체)」(입력에 남은 그 id 도 같은 말로 가린다)."""
     at: datetime

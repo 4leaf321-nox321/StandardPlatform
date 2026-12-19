@@ -175,7 +175,8 @@ class PlatformProfileLiveOut(PlatformProfileOut):
     facts: list[ProfileFactOut]
     stale: list[str]
     """사람이 쓴 뒤 달라진 것(「생김: 타입 「보고서」」). 비었으면 소개가 지금과 맞다 — 소개가
-    아직 없으면 그것도 한 줄로 말한다."""
+    아직 없으면 그것도 한 줄로 말한다. 열람 제한으로 그 사람에게 가려진 것은 이름 없이 수만
+    싣는다(「생김: 볼 수 없는 것 2개」)."""
 
 
 class PipelineKitOut(BaseModel):

@@ -88,7 +88,9 @@ class User(Base):
     last_failed_login_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True), nullable=True
     )
-    """연속 실패를 세어 응답을 늦춘다. **잠그지는 않는다**(config.login_delay_after)."""
+    """**더는 쓰지 않는다** — 로그인 실패는 계정이 아니라 입력한 아이디마다
+    `auth.models.LoginThrottle` 이 센다(2026-12-19 점검 B2 · B8: 계정 행에 세면 없는 아이디와
+    응답이 갈려 아이디가 있다는 것이 샜다). 0.4.124 까지의 판으로 되돌려도 돌게 칸은 남긴다."""
 
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now()

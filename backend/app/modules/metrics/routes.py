@@ -50,8 +50,9 @@ router = APIRouter(prefix="/metrics", tags=["metrics"])
 RECENT_RUNS = 30
 
 
-def _built(db: Session, metric: MetricDef) -> spec_module.Built:
-    return compute.built_of(db, metric)
+def _built(db: Session, metric: MetricDef, user: User) -> spec_module.Built:
+    """읽기의 정의 — 기준 값의 이름표가 읽는 사람이 못 보는 객체의 이름을 가린다(ADR 0112)."""
+    return compute.built_of(db, metric, viewer=user)
 
 
 @router.get("", response_model=list[MetricOut])
@@ -281,7 +282,7 @@ def metric_values(
         ),
     )
     row = services.get(db, slug, user)
-    built = _built(db, row)
+    built = _built(db, row, user)
     ask = params.ask_from_request(
         request,
         dims=dims,
@@ -316,7 +317,7 @@ def metric_series(
         ("split", "filters", "period_from", "period_to", "composition"),
     )
     row = services.get(db, slug, user)
-    built = _built(db, row)
+    built = _built(db, row, user)
     ask = params.ask_from_request(
         request,
         dims=None,
@@ -345,7 +346,7 @@ def metric_cohort(
         request, "코호트(cohort)", ("cumulative", "filters", "cohort_from", "cohort_to")
     )
     row = services.get(db, slug, user)
-    built = _built(db, row)
+    built = _built(db, row, user)
     ask = params.ask_from_request(
         request,
         dims=None,
@@ -372,7 +373,7 @@ def metric_dim_values(
     # 거르기(`d.<기준>`) · 범위는 받지 않는다 — 주면 422(`refuse_unused`).
     params.refuse_unused(request, "기준 값(dims)", ("name", "q"))
     row = services.get(db, slug, user)
-    built = _built(db, row)
+    built = _built(db, row, user)
     return query.dim_values(db, user, row, built, name, q=q)
 
 

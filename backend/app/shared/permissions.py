@@ -22,6 +22,7 @@ NULL 은 **전역**이다 — 여러 부서가 함께 쓰고, 고치는 것은 �
 from __future__ import annotations
 
 import uuid
+from collections.abc import Iterable
 
 from sqlalchemy import ColumnElement, and_, or_, select, true
 from sqlalchemy.orm import InstrumentedAttribute, Session
@@ -105,6 +106,48 @@ def sees_every_department(user: User) -> bool:
     """이 사람이 **모든 부서의 자료를** 보나 — 시스템 관리자, 또는 조회가 전원에게 열린
     설치(`VIEW_SCOPE=all`, 기본 — ADR 0034)."""
     return user.is_system_admin or get_settings().view_scope == "all"
+
+
+#: 「안 보인다」 의 까닭 — **정하는 사람이 달라** 안내를 따로 둔다(2026-12-19 점검 A25). 늘
+#: 「내 부서 밖」 이라고 말하던 때는 열람 제한에 걸린 사람과 그 AI 가 권한 없는 부서 관리자에게
+#: 요청했다.
+UNSEEN_DEPARTMENT = "department"
+"""조회가 부서로 좁혀진 설치(`VIEW_SCOPE=department`)의 남의 부서 — 그 부서의 관리자가
+구성원으로 들여야 보인다."""
+UNSEEN_RESTRICTION = "view_restriction"
+"""시스템 관리자가 정한 열람 제한(ADR 0112) — 시스템 관리자만 바꾼다."""
+
+
+def unseen_causes(user: User, type_ids: Iterable[uuid.UUID] | None = None) -> list[str]:
+    """이 사람에게 무엇이 안 보일 수 있나, 그 까닭(`UNSEEN_*`) — 부서 범위가 먼저다.
+
+    `type_ids` 를 주면 그 타입들의 **객체**를 가리는 것만 — 열람 제한은 타입 · 값 규칙이 그
+    타입에 걸릴 때다(칸 규칙은 객체를 가리지 않는다). 안 주면 모두를 보고 미리 만든 것
+    (`sees_everything`)을 못 보는 까닭이라 칸 규칙까지 든다."""
+    out: list[str] = []
+    if not sees_every_department(user):
+        out.append(UNSEEN_DEPARTMENT)
+    limits = viewlimits.limits_of(user)
+    if type_ids is None:
+        restricted = not limits.none
+    else:
+        wanted = set(type_ids)
+        restricted = bool(wanted & limits.hidden_types) or any(
+            one.type_id in wanted for one in limits.rows
+        )
+    if restricted:
+        out.append(UNSEEN_RESTRICTION)
+    return out
+
+
+def unseen_reason(user: User) -> str:
+    """`sees_everything` 이 거짓인 까닭을 거절 문구에 넣을 말로 — 「조회가 부서로 좁혀진
+    설치」 · 「시스템 관리자가 정한 열람 제한」(둘 다면 둘 다)."""
+    said = {
+        UNSEEN_DEPARTMENT: "조회가 부서로 좁혀진 설치",
+        UNSEEN_RESTRICTION: "시스템 관리자가 정한 열람 제한",
+    }
+    return " · ".join(said[one] for one in unseen_causes(user))
 
 
 def visible_owner_clause(

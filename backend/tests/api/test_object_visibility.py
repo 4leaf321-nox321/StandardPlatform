@@ -377,6 +377,38 @@ def test_부서_관리자는_자기_부서의_변경_이력만_본다(
     assert defs.json()["items"] == []
 
 
+def test_변경_이력의_관계_기록은_못_보는_끝의_이름을_가린다(
+    client: TestClient, admin: Signed, manager: Signed, db: Session
+) -> None:
+    """자기 부서의 기록이라도 관계 기록은 맺을 때의 양 끝 이름을 박아 둔다 — 객체 이력은
+    가리는데 변경 이력은 남의 부서 객체의 이름을 그대로 냈다(2026-12-19 점검)."""
+    other = _other(db)
+    part = _make_type(client, admin, label="부품")
+    kind = _make_relation(client, admin, "uses", label="씀")
+    mine = _make_object(client, admin, part, label="내 부품")
+    secret = _hidden(client, admin, part, other, label="비밀 부품")
+    assert _link(client, admin, part, mine["id"], kind, secret["id"]).status_code == 201
+
+    def added(who: Signed) -> dict[str, Any]:
+        got = client.get(
+            "/api/audit/entries",
+            params={"action": "object.relation.add", "limit": 200},
+            headers=who.headers,
+        )
+        assert got.status_code == 200, got.text
+        (one,) = [
+            one for one in got.json()["items"] if one["changes"].get("src") == mine["id"]
+        ]
+        return dict(one)
+
+    assert added(admin)["changes"]["dst_label"] == "비밀 부품"
+    seen = added(manager)
+    assert seen["changes"]["dst_label"] == HIDDEN
+    assert seen["changes"]["src_label"] == "내 부품"
+    assert seen["target_label"] == f"내 부품 -{kind}-> {HIDDEN}"
+    assert "비밀" not in json.dumps(seen, ensure_ascii=False), seen
+
+
 # --- 합쳐진 것 · 끊을 선 · 깨진 참조 -----------------------------------------------------
 
 

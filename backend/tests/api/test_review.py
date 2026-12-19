@@ -40,6 +40,7 @@ from app.shared.text import compare_key
 from tests.api.conftest import Signed, _login, _make_user, finish_job
 from tests.api.test_bulk_writes import _last_seq, _since, _Statements
 from tests.api.test_mcp_tools import Bot, server
+from tests.api.test_object_concurrency import _while_other_writes
 from tests.api.test_ontology import _make_object, _make_property, _make_type, _uniq
 
 # --- 손 ---------------------------------------------------------------------------
@@ -1054,6 +1055,171 @@ def test_지워진_것을_가리키는_칸이_많으면_작업으로_바꾸고_�
     )
 
 
+# --- 함께 온 저장 — 지워진 것을 가리키는 칸(2026-12-19 점검) -------------------------------
+#
+# 적용은 줄의 속성에 그 칸만 바꿔 **통째로** 쓴다. 잠그지 않고 읽던 때는 읽기와 쓰기 사이에
+# 저장된 다른 칸(단가)을 먼저 읽은 값으로 되돌렸다 — 묶음 기록에는 공급사 칸만 남아 아무도
+# 몰랐다. 시험은 다른 세션이 그 줄을 고치고 아직 커밋하지 않은 때 요청을 보내고, 요청이 잠금을
+# 기다리는 것을 본 뒤 커밋한다(`test_object_concurrency` 의 길 — 시각에 기대지 않는다).
+
+
+def _cost_world(client: TestClient, admin: Signed, db: Session) -> dict[str, Any]:
+    """공급사 · 제조사 칸이 지워진 「OldCo」 를 가리키는 부품 둘(단가 1200)과 대신할
+    「NewCo」."""
+    vendor, part = _vendor_part(client, admin)
+    _make_property(
+        client,
+        admin,
+        part,
+        key="maker",
+        label="제조사",
+        data_type="object_ref",
+        ref_type_slug=vendor,
+    )
+    _make_property(client, admin, part, key="cost", label="단가", data_type="number")
+    old = _make_object(client, admin, vendor, label="OldCo")["id"]
+    parts = [
+        _make_object(
+            client,
+            admin,
+            part,
+            label=f"볼트 {n}",
+            properties={"vendor": old, "maker": old, "cost": 1200},
+        )["id"]
+        for n in range(2)
+    ]
+    _delete_quietly(db, old)
+    fresh = _make_object(client, admin, vendor, label="NewCo")["id"]
+    workspace = db.scalar(select(Workspace.id).where(Workspace.slug == admin.workspace))
+    return {
+        "vendor": vendor,
+        "old": old,
+        "fresh": fresh,
+        "parts": parts,
+        "item": lambda key: f"{part}:{key}:{old}:{workspace}",
+    }
+
+
+def _choose(world: dict[str, Any], *keys: str) -> list[dict[str, Any]]:
+    return [
+        {
+            "kind": "broken_ref",
+            "item_id": world["item"](key),
+            "action": "choose",
+            "value": world["fresh"],
+        }
+        for key in keys
+    ]
+
+
+def _props(db: Session, object_id: str) -> dict[str, Any]:
+    db.expire_all()
+    row = db.get(ObjectInstance, uuid.UUID(object_id))
+    assert row is not None
+    return dict(row.properties)
+
+
+def test_지워진_것을_가리키는_칸을_바꾸는_사이_저장한_다른_칸을_되돌리지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    world = _cost_world(client, admin, db)
+    first, second = world["parts"]
+    old, fresh = world["old"], world["fresh"]
+    plan = _plan(client, admin, decisions=_choose(world, "vendor"))
+    assert plan["outcomes"][0]["status"] == "apply"
+
+    answer = _while_other_writes(
+        db, first, {"cost": 1300}, lambda: _apply(client, admin, plan)
+    )
+    assert answer.status_code == 200, answer.text
+    assert [(one["status"], one["rows"]) for one in answer.json()["outcomes"]] == [("done", 2)]
+    # 잠그지 않던 때는 단가가 1200 으로 돌아갔다(먼저 읽은 속성에 공급사만 바꿔 덮었다).
+    assert _props(db, first) == {"vendor": fresh, "maker": old, "cost": 1300}
+    assert _props(db, second) == {"vendor": fresh, "maker": old, "cost": 1200}
+
+
+def test_대신할_것이_그_묶음의_줄이어도_잠근_뒤의_값에_바꾼다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """대신할 것(`_ref_target`)은 줄을 잠그기 전에 읽혀 세션에 남는다. 그것이 이 묶음의 줄이면
+    (자기 타입을 가리키는 「대체품」 칸) 잠근 뒤의 값으로 다시 채워야 한다 — 안 채우면 잠그는
+    사이 저장된 단가를 잠그기 전의 값으로 되돌린다."""
+    part = _make_type(client, admin, "part", label="부품", key_policy="optional")
+    _make_property(
+        client,
+        admin,
+        part,
+        key="alt",
+        label="대체품",
+        data_type="object_ref",
+        ref_type_slug=part,
+    )
+    _make_property(client, admin, part, key="cost", label="단가", data_type="number")
+    old = _make_object(client, admin, part, label="단종 볼트")["id"]
+    first, second = (
+        _make_object(
+            client, admin, part, label=f"볼트 {n}", properties={"alt": old, "cost": 1200}
+        )["id"]
+        for n in range(2)
+    )
+    _delete_quietly(db, old)
+    workspace = db.scalar(select(Workspace.id).where(Workspace.slug == admin.workspace))
+    plan = _plan(
+        client,
+        admin,
+        decisions=[
+            {
+                "kind": "broken_ref",
+                "item_id": f"{part}:alt:{old}:{workspace}",
+                "action": "choose",
+                "value": second,
+            }
+        ],
+    )
+    assert plan["outcomes"][0]["status"] == "apply"
+
+    answer = _while_other_writes(
+        db, second, {"cost": 1300}, lambda: _apply(client, admin, plan)
+    )
+    assert answer.status_code == 200, answer.text
+    assert [(one["status"], one["rows"]) for one in answer.json()["outcomes"]] == [("done", 2)]
+    assert _props(db, second) == {"alt": second, "cost": 1300}
+    assert _props(db, first) == {"alt": second, "cost": 1200}
+
+
+def test_검토함_복원도_그_사이_다시_바뀐_줄을_그때_값으로_덮지_않는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """복원은 그 칸만 쓰지만(`rewrite.write_key`), 「그 뒤에 다시 바뀐 줄은 덮어쓰지
+    않는다」 를 잠그지 않고 읽은 값(같은 요청의 계획이 먼저 읽어 둔 것)으로 봤다 — 그 사이
+    그 칸을 다시 저장하면 지워진 것을 가리키던 그때 값으로 덮었다."""
+    world = _cost_world(client, admin, db)
+    first, second = world["parts"]
+    old = world["old"]
+    plan = _plan(client, admin, decisions=_choose(world, "vendor"))
+    done = _apply(client, admin, plan).json()
+    assert done["outcomes"][0]["status"] == "done"
+    third = _make_object(client, admin, world["vendor"], label="ThirdCo")["id"]
+
+    answer = _while_other_writes(
+        db,
+        first,
+        {"vendor": third},
+        lambda: client.post(
+            f"/api/review/batches/{done['batch_id']}/undo",
+            json={"apply": True},
+            headers=admin.headers,
+        ),
+    )
+    assert answer.status_code == 200, answer.text
+    body = answer.json()
+    assert body["counts"] == {"done": 1}
+    assert body["lines"][0]["message"] == "1건을 그때 값으로 · 빼는 줄: 그 뒤에 다시 바뀜 1건"
+    # 잠그지 않던 때는 다시 저장한 ThirdCo 를 지워진 OldCo 로 덮었다.
+    assert _props(db, first)["vendor"] == third
+    assert _props(db, second)["vendor"] == old
+
+
 # --- 병합 후보 ---------------------------------------------------------------------
 
 
@@ -1108,6 +1274,54 @@ def test_병합_후보는_원래_병합으로_가고_복원은_없다고_말한�
         one["id"] for one in _items(client, admin, kind="duplicate", type=vendor)["items"]
     ] == [nut["id"]]
     assert other and other_twin
+
+
+def test_부서를_넘는_병합_후보는_채우지_않은_칸을_결과의_말에_싣는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """검토함의 병합도 같은 병합(`lifecycle.merge_into`)이다 — 이긴 쪽 부서에 같은 유일 값이
+    있으면 그 칸을 채우지 않고, 적용 결과의 말이 그 칸을 알린다(2026-12-19 점검)."""
+    kind = _make_type(
+        client, admin, label="장비", key_policy="optional", key_scope="workspace"
+    )
+    _make_property(
+        client, admin, kind, key="serial", label="시리얼", data_type="text", unique=True
+    )
+    far = Workspace(slug=f"team-{uuid.uuid4().hex[:8]}", name="다른 팀")
+    db.add(far)
+    db.commit()
+    keep = _make_object(client, admin, kind, label="펌프")
+    _make_object(client, admin, kind, label="예비 펌프", properties={"serial": "S-1"})
+    _make_object(
+        client,
+        admin,
+        kind,
+        label="펌프",
+        properties={"serial": "S-1"},
+        workspace_slug=far.slug,
+    )
+
+    (item,) = _items(client, admin, kind="duplicate", type=kind)["items"]
+    plan = _plan(
+        client,
+        admin,
+        decisions=[
+            {
+                "kind": "duplicate",
+                "item_id": item["id"],
+                "action": "choose",
+                "value": keep["id"],
+            }
+        ],
+    )
+    done = _apply(client, admin, plan)
+    assert done.status_code == 200, done.text
+    (outcome,) = done.json()["outcomes"]
+    assert outcome["status"] == "done" and outcome["rows"] == 1
+    assert outcome["message"] == f"채우지 않은 칸: 시리얼({lifecycle.UNFILLED_TAKEN})"
+    db.expire_all()
+    winner = db.get(ObjectInstance, uuid.UUID(keep["id"]))
+    assert winner is not None and "serial" not in (winner.properties or {})
 
 
 # --- 권한 ----------------------------------------------------------------------------

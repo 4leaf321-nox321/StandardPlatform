@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import re
 import uuid
+from collections.abc import Iterable
 from dataclasses import dataclass
 
 from sqlalchemy import select
@@ -89,6 +90,48 @@ def require_names_open(db: Session, object_type: ObjectType) -> None:
         )
 
 
+# --- 이름 · 종류가 바뀔 때 — 규칙은 칸의 키와 값을 **글자로** 쥔다 --------------------
+#
+# 판정(`viewlimits`)은 키 · 값을 글자 그대로 맞춰 본다. 그래서 키 변경(ADR 0093 · 0108) ·
+# 선택할 값 이름 변경 · 종류 변경이 규칙을 함께 수정하지 않으면, 규칙은 옛 이름을 가리킨 채
+# 남아 **아무것도 가리지 않는다** — 가려 두었던 칸과 객체가 모두에게 열리고, 목록에는 규칙이
+# 그대로 있어 관리자는 지켜진다고 믿었다(2026-12-19 점검). 코드표 승격처럼 규칙이 뜻을 잃는
+# 변경은 막는다.
+
+
+def rules_on(db: Session, type_id: uuid.UUID, key: str) -> list[ViewRestriction]:
+    """그 타입의 칸 `key` 를 가리키는 값 · 칸 규칙 — 만든 차례로."""
+    return list(
+        db.scalars(
+            select(ViewRestriction)
+            .where(
+                ViewRestriction.type_id == type_id,
+                ViewRestriction.kind.in_(("row", "field")),
+                ViewRestriction.key == key,
+            )
+            .order_by(ViewRestriction.created_at)
+        )
+    )
+
+
+def rows_with(db: Session, type_id: uuid.UUID, key: str, value: str) -> list[ViewRestriction]:
+    """그 칸의 값 규칙 가운데 값 `value` 를 가진 것."""
+    return [
+        one
+        for one in rules_on(db, type_id, key)
+        if one.kind == "row" and value in (one.values or [])
+    ]
+
+
+def rename_value(db: Session, type_id: uuid.UUID, key: str, old: str, new: str) -> int:
+    """선택할 값 이름 변경 — 값 규칙의 값 `old` 를 `new` 로(객체의 값을 바꾸는 것과 같은
+    트랜잭션). 바뀐 규칙 수."""
+    found = rows_with(db, type_id, key, old)
+    for row in found:
+        row.values = list(dict.fromkeys(new if one == old else one for one in row.values))
+    return len(found)
+
+
 def _type(db: Session, slug: str) -> ObjectType:
     found = db.scalar(select(ObjectType).where(ObjectType.slug == slug))
     if found is None:
@@ -107,10 +150,10 @@ def _workspaces(db: Session, slugs: list[str]) -> list[Workspace]:
     if not wanted:
         raise InvalidValue(
             code("ONTOLOGY", 119),
-            "볼 수 있는 부서를 하나 이상 고르세요 — 없으면 아무도 못 봅니다.",
+            "볼 수 있는 부서를 하나 이상 선택하세요 — 없으면 아무도 못 봅니다.",
         )
     if len(set(wanted)) > WORKSPACES_MAX:
-        raise InvalidValue(code("ONTOLOGY", 119), f"부서는 {WORKSPACES_MAX}개까지 고릅니다.")
+        raise InvalidValue(code("ONTOLOGY", 119), f"부서는 {WORKSPACES_MAX}개까지 선택합니다.")
     found = {
         row.slug: row
         for row in db.scalars(select(Workspace).where(Workspace.slug.in_(wanted)))
@@ -147,7 +190,14 @@ def _require_maskable(object_type: ObjectType, definition: PropertyDef) -> None:
         )
 
 
-def _row_values(definition: PropertyDef, values: list[str]) -> list[str]:
+def _row_values(
+    definition: PropertyDef, values: list[str], *, kept: Iterable[str] = ()
+) -> list[str]:
+    """값 규칙의 값을 다듬고 검사한다. `kept` 는 규칙에 이미 든 값(수정할 때)이고, 선택지에서
+    빠졌어도 받는다. 속성 수정으로 선택지를 줄여도 그 값을 가진 객체는 옛 값으로 남아
+    (ADR 0121) 이 규칙이 계속 가린다 — 그 값을 거절하던 때는 화면이 걸러 보내야만 저장됐고,
+    그때 규칙이 말없이 좁아져 그 객체가 모두에게 보였다(2026-12-19). 새로 적는 값만 지금
+    선택지로 본다."""
     cleaned = list(dict.fromkeys(one.strip() for one in values if one and one.strip()))
     if not cleaned:
         raise InvalidValue(code("ONTOLOGY", 119), "가릴 값을 하나 이상 적으세요.")
@@ -164,12 +214,12 @@ def _row_values(definition: PropertyDef, values: list[str]) -> list[str]:
                 f"{', '.join(strangers)}",
             )
     if definition.data_type == "enum":
-        options = set(definition.enum_options or [])
+        options = set(definition.enum_options or []) | set(kept)
         strangers = sorted(set(cleaned) - options)
         if strangers:
             raise InvalidValue(
                 code("ONTOLOGY", 119),
-                f"{definition.label}의 고를 것이 아닙니다: {', '.join(strangers)} — 오타면 "
+                f"{definition.label}의 선택할 값이 아닙니다: {', '.join(strangers)} — 오타면 "
                 "그 규칙은 아무것도 가리지 않습니다.",
             )
     return cleaned
@@ -198,7 +248,7 @@ def create(db: Session, user: User, body: RuleIn) -> ViewRestriction:
             if definition.data_type not in ROW_KINDS:
                 raise InvalidValue(
                     code("ONTOLOGY", 119),
-                    f"값 규칙은 글 · 고르기 · 참/거짓 칸에 겁니다 — {definition.label}"
+                    f"값 규칙은 글 · 선택 · 예/아니요 칸만 견줍니다 — {definition.label}"
                     f"({definition.data_type}).",
                 )
             values = _row_values(definition, body.values)
@@ -256,7 +306,9 @@ def update(
     if values is not None:
         if row.kind != "row":
             raise InvalidValue(code("ONTOLOGY", 119), "값은 값 규칙에만 있습니다.")
-        row.values = _row_values(_definition(db, object_type, row.key), values)
+        row.values = _row_values(
+            _definition(db, object_type, row.key), values, kept=row.values or []
+        )
     if workspaces is not None:
         row.workspace_ids = [str(one.id) for one in _workspaces(db, workspaces)]
     if note is not None:

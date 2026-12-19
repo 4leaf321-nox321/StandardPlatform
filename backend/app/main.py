@@ -62,6 +62,7 @@ from app.modules.migration import routes as migration_routes
 from app.modules.notices import routes as notices_routes
 from app.modules.notifications import routes as notifications_routes
 from app.modules.objects import attachments as objects_attachments
+from app.modules.objects import auditview as objects_auditview
 from app.modules.objects import documents as objects_documents
 from app.modules.objects import lineage_review as objects_lineage_review
 from app.modules.objects import misses as objects_misses
@@ -77,6 +78,7 @@ from app.modules.ontology import profile as ontology_profile
 from app.modules.ontology import proposal_review as ontology_proposal_review
 from app.modules.ontology import proposal_routes as ontology_proposal_routes
 from app.modules.ontology import restriction_routes as ontology_restriction_routes
+from app.modules.ontology import restriction_workspaces as ontology_restriction_workspaces
 from app.modules.ontology import routes as ontology_routes
 from app.modules.rdf import routes as rdf_routes
 from app.modules.review import links as review_links
@@ -257,6 +259,12 @@ def _register_extensions() -> None:
     # **부서를 지울 때 그 부서 소유의 객체가 목록에 뜬다.** 안 걸면 사람은
     # 아무것도 안 걸린 줄 알고 지우려 하는데, FK 가 RESTRICT 라 500 이 난다.
     extensions.register_workspace_reference(objects_services.workspace_reference)
+    # **데이터 소스 · 함께 쓰는 저장한 분석 · 그 분석에 남긴 결과 · 홈의 지표도 뜬다**
+    # (2026-12-19 점검). 데이터 소스는 FK 가 RESTRICT 라 안 걸면 500 이고, 지표의 셋은
+    # CASCADE 라 안 걸면 부서와 함께 말없이 사라진다 — 둘 다 「지워도 잃는 자료가 없습니다」
+    # 라고 말해 놓고서. 막는다 — 자료 이동으로 넘긴 뒤에 지운다.
+    extensions.register_workspace_reference(datasources_services.workspace_reference)
+    extensions.register_workspace_reference(metrics_services.workspace_reference)
     # **부서를 통폐합할 때 자료를 넘기는 길.** 안 걸면 그 표는 옮기기 화면에 안 뜨고,
     # 사람은 없어지는 부서를 비울 방법이 없어 삭제도 보관도 못 한다.
     extensions.register_workspace_content(objects_services.workspace_content)
@@ -265,6 +273,14 @@ def _register_extensions() -> None:
     extensions.register_workspace_content(metrics_services.workspace_content)
     # 객체에 붙는 첨부 — 객체가 있나 · 고칠 수 있나 · 파일 칸인가 · 이미지만인가(ADR 0012).
     extensions.register_attachment_owner("objects", objects_attachments.owner)
+    # 읽는 길도 — 그 객체를 지금 볼 수 있어야(지우지 않았고 열람 제한에 안 가려졌어야,
+    # ADR 0112) 첨부의 목록 · 내용 · 미리보기가 열린다. 안 걸면 객체는 404 인데 파일은
+    # id 만으로 받아진다.
+    extensions.register_attachment_reader("objects", objects_attachments.readable)
+    # 변경 이력(감사 목록)을 보는 사람의 눈으로 — 가린 칸의 값 · 못 보는 객체의 이름을
+    # 뺀다(ADR 0112, 객체 이력과 같은 판정). 안 걸면 칸 규칙으로 못 보는 값이 부서 관리자의
+    # 변경 이력에 선다.
+    extensions.register_audit_view(objects_auditview.shown)
     # 객체를 병합하면 장표의 주제 · 고른 기록도 이긴 쪽으로(ADR 0106). 안 걸면 장표가 지운 진
     # 쪽을 들고 「주제가 없습니다」 를 말한다.
     extensions.register_object_merge(slides_services.move_on_merge)
@@ -334,6 +350,15 @@ def _register_extensions() -> None:
     extensions.register_maintenance(rules_services.maintenance)
     extensions.register_workspace_reference(rules_services.workspace_reference)
     extensions.register_workspace_content(rules_services.workspace_content)
+    # 통폐합이 객체를 옮기면 두 부서 규칙의 다음 확인은 기준선 — 옮겨 온 객체의 오래된 위반은
+    # 「새 위반」 이 아니다(규칙을 고르지 않고 객체만 옮겨도).
+    extensions.register_workspace_moved(rules_services.workspace_moved)
+    # 열람 제한(ADR 0112)의 「볼 수 있는 부서」 — 통폐합이 멤버만 옮기면 원본 부서만 적은
+    # 규칙이 아무에게도 안 맞는다. 계획이 그것을 말하고, 고르면 받을 부서를 추가한다(미리
+    # 선택하지 않는다 — 받을 부서의 구성원 모두에게 넓힌다). 부서가 모두 보관 · 0명인 규칙은
+    # 홈에.
+    extensions.register_workspace_content(ontology_restriction_workspaces.workspace_content)
+    extensions.register_maintenance(ontology_restriction_workspaces.maintenance)
     extensions.register_stats(metrics_services.stats)
     # 플랫폼 자기소개의 자동 요약(ADR 0019) — 담긴 것 · 들어오는 곳 · 지표. 서버 모듈은
     # 모으기만 한다(도메인 표를 모른다).
@@ -427,6 +452,13 @@ def _register_extensions() -> None:
     # (확장 켜기)는 토큰에 열지 않는다.
     scopes.register_write_scope("/api/server/profile", "ontology:write")
     scopes.register_read_only_post("/api/metrics/plan")
+    # **경보의 「지금 확인」 도 읽기다**(`POST /api/metrics/{slug}/alerts/{id}/check`) —
+    # 지금 셀에서 결론을 세어 보이기만 하고 적지도 알리지도 않는다(`alert_routes`). 안
+    # 열면 읽기 도구(MCP `metric_alerts(check=True)`)가 `read` 만 고른 토큰으로 AUTH-0106 을
+    # 받았다 — 읽기 하나를 위해 정의까지 고칠 수 있는 토큰을 새로 만들게 된다(2026-12-19
+    # 점검). 사람마다 하는 쓰기(경보 걸기 · 고치기, 분석 저장 · 결과 남기기, 알림 받기)는
+    # 그대로 지표 아래 쓰기라 `ontology:write` 다 — 그 삭제는 토큰이면 시스템 관리자만(아래).
+    scopes.register_read_only_post_pattern("/api/metrics/*/alerts/*/check")
     # 검토함의 적용 · 복원은 객체를 고치는 일이다 — 같은 범위. 미리 보기는 POST 지만 읽기다
     # (결정 수백 개를 본문에 싣는다).
     scopes.register_write_scope("/api/review", "objects:write")
@@ -501,6 +533,7 @@ _TOKEN_ADMIN_ONLY: tuple[tuple[str, str], ...] = (
     ("POST", "/api/ontology/*/*/properties/*/retype"),
     ("POST", "/api/ontology/*/*/properties/*/retype/job"),
     ("POST", "/api/ontology/*/*/properties/*/rename-option"),
+    ("POST", "/api/ontology/*/*/properties/*/rename-option/job"),
     ("POST", "/api/ontology/types/*/rename"),
     ("POST", "/api/ontology/types/*/properties/*/rename-key"),
     ("POST", "/api/ontology/types/*/properties/*/rename-key/job"),
@@ -515,9 +548,17 @@ _TOKEN_ADMIN_ONLY: tuple[tuple[str, str], ...] = (
     ("POST", "/api/review/apply"),
     ("POST", "/api/review/bulk"),
     ("POST", "/api/review/batches/*/undo"),
-    # 설정 삭제 — 지표 · 경보 · 데이터 소스 · 저장된 뷰 · 장표 · 장표 틀
+    # 설정 삭제 — 지표 · 경보 · 저장한 분석 · 데이터 소스 · 저장된 뷰 · 장표 · 장표 틀. `*` 는
+    # 마디 하나라 지표의 모양(`/api/metrics/*`)이 그 아래 자리를 덮지 않는다 — 저장한
+    # 분석(ADR 0118)이 이 목록보다 늦게 생기면서 빠져, MCP 의 `config_delete` 만 막고 같은
+    # 토큰의 REST 는 열려 있었다(2026-12-19 점검).
     ("DELETE", "/api/metrics/*"),
     ("DELETE", "/api/metrics/*/alerts/*"),
+    # 저장한 분석을 지우면 거기 남긴 결과(ADR 0119 — 그때 센 답이라 다시 셀 수 없다)도 함께
+    # 사라진다. 남긴 결과 하나의 삭제는 MCP 도구가 부르지 않지만 되살릴 길이 없기는 같다.
+    # 남기기(`POST …/results`)는 그대로 정의 쓰기 범위의 토큰에 열려 있다(ADR 0118).
+    ("DELETE", "/api/metrics/*/saved-analyses/*"),
+    ("DELETE", "/api/metrics/*/saved-analyses/*/results/*"),
     ("DELETE", "/api/datasources/*"),
     ("DELETE", "/api/objects/*/views/*"),
     ("DELETE", "/api/slides/*"),

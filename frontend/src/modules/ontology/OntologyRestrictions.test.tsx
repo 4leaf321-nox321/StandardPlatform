@@ -4,7 +4,8 @@
  * 지키는 것: 규칙마다 타입 · 가리는 것 · 볼 수 있는 부서 · 까닭을 보이는가, 추가 창이 종류에 맞는
  * 칸만 고르게 하는가(값 규칙은 글 · 고르기 · 예/아니요, 칸 규칙은 이름에 쓰이는 칸을 못 고름),
  * 고르기 칸의 값은 고르게 하는가(오타 값은 아무것도 안 가린다), 수정은 종류 · 타입 · 칸을 못 바꾸는가,
- * 삭제가 확인을 거치는가, 원 표를 비추는 타입은 빠지는가.
+ * 수정 창이 선택지에서 빠진 값도 체크된 줄로 보이고 값을 바꾸지 않으면 값을 보내지 않는가(그 값을 가진
+ * 객체가 말없이 모두에게 보이지 않게), 삭제가 확인을 거치는가, 원 표를 비추는 타입은 빠지는가.
  */
 
 import { render, screen, waitFor, within } from '@testing-library/react'
@@ -198,6 +199,96 @@ describe('열람 제한', () => {
     expect(within(confirm).getByText(/모든 사람에게 다시 보입니다/)).toBeInTheDocument()
     await userEvent.click(within(confirm).getByRole('button', { name: '삭제' }))
     await waitFor(() => expect(viewRestrictionsApi.remove).toHaveBeenCalledWith('r1'))
+  })
+
+  /** 보안등급의 선택지에서 「극비」 를 뺀 뒤의 값 규칙 — 극비인 객체는 옛 값으로 남아 여전히 가려진다. */
+  function staleRule() {
+    return rule({
+      kind: 'row',
+      kind_label: '값이 맞는 객체',
+      key: 'level',
+      key_label: '보안등급',
+      values: ['대외비', '극비'],
+      workspaces: [{ slug: 'sec', name: '보안팀' }],
+      note: '',
+    })
+  }
+
+  it('수정 창은 선택지에서 빠진 값도 체크된 줄로 보이고, 부서만 바꾸면 값을 보내지 않는다', async () => {
+    viewRestrictionsApi.list.mockResolvedValue({ items: [staleRule()], total: 1 })
+    viewRestrictionsApi.update.mockResolvedValue(staleRule())
+    open()
+    expect(await screen.findByText('「보안등급」 이(가) 대외비 · 극비 인 객체')).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: '수정' }))
+    const dialog = await screen.findByRole('dialog')
+    expect(within(dialog).getByLabelText(/극비/)).toBeChecked()
+    expect(within(dialog).getByText('(지금 선택지에 없음)')).toBeInTheDocument()
+    expect(within(dialog).getByLabelText('대외비')).toBeChecked()
+    expect(within(dialog).getByLabelText('공개')).not.toBeChecked()
+    await userEvent.click(await within(dialog).findByLabelText(/구매팀/))
+    await userEvent.click(within(dialog).getByRole('button', { name: '저장' }))
+    // 값을 바꾸지 않았으니 values 가 없다 — 서버가 「대외비 · 극비」 를 그대로 둔다.
+    await waitFor(() =>
+      expect(viewRestrictionsApi.update).toHaveBeenCalledWith('r1', {
+        workspaces: ['sec', 'buy'],
+        note: '',
+      }),
+    )
+  })
+
+  it('선택지에서 빠진 값은 사람이 직접 해제해야 규칙에서 빠진다', async () => {
+    viewRestrictionsApi.list.mockResolvedValue({ items: [staleRule()], total: 1 })
+    viewRestrictionsApi.update.mockResolvedValue(staleRule())
+    open()
+    await userEvent.click(await screen.findByRole('button', { name: '수정' }))
+    const dialog = await screen.findByRole('dialog')
+    const gone = within(dialog).getByLabelText(/극비/)
+    await userEvent.click(gone)
+    expect(gone).not.toBeChecked()
+    // 해제해도 줄은 남는다 — 다시 선택할 수 있다.
+    expect(within(dialog).getByText('(지금 선택지에 없음)')).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '저장' }))
+    await waitFor(() =>
+      expect(viewRestrictionsApi.update).toHaveBeenCalledWith('r1', {
+        values: ['대외비'],
+        workspaces: ['sec'],
+        note: '',
+      }),
+    )
+  })
+
+  it('글 칸의 값 규칙도 값을 바꿀 때만 값을 보낸다', async () => {
+    const typed = rule({
+      kind: 'row',
+      kind_label: '값이 맞는 객체',
+      key: 'model',
+      key_label: '모델',
+      values: ['X1', 'X2'],
+    })
+    viewRestrictionsApi.list.mockResolvedValue({ items: [typed], total: 1 })
+    viewRestrictionsApi.update.mockResolvedValue(typed)
+    open()
+    await userEvent.click(await screen.findByRole('button', { name: '수정' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.type(within(dialog).getByLabelText('까닭'), ' 추가')
+    await userEvent.click(within(dialog).getByRole('button', { name: '저장' }))
+    await waitFor(() =>
+      expect(viewRestrictionsApi.update).toHaveBeenLastCalledWith('r1', {
+        workspaces: ['buy'],
+        note: '구매 계약 단가 추가',
+      }),
+    )
+    await userEvent.click(screen.getByRole('button', { name: '수정' }))
+    const again = await screen.findByRole('dialog')
+    await userEvent.type(within(again).getByLabelText('이 값이면 가린다'), '{Enter}X3')
+    await userEvent.click(within(again).getByRole('button', { name: '저장' }))
+    await waitFor(() =>
+      expect(viewRestrictionsApi.update).toHaveBeenLastCalledWith('r1', {
+        values: ['X1', 'X2', 'X3'],
+        workspaces: ['buy'],
+        note: '구매 계약 단가',
+      }),
+    )
   })
 
   it('이름에 쓰이는 칸 — 이름 틀 · 앞머리 · 개정 칸', () => {

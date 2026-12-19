@@ -11,6 +11,7 @@
 
 from __future__ import annotations
 
+import re
 import uuid
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -37,6 +38,15 @@ _actor: ContextVar[dict[str, str | None] | None] = ContextVar("actor", default=N
 
 HEADER = "X-Request-ID"
 _HEADER_BYTES = HEADER.lower().encode()
+
+#: 들어온 요청 ID 를 **이어 쓸 모양** — 아니면 버리고 새로 만든다. 감사 · 접근 로그 · 요청 시간
+#: 기록의 요청 ID 칸이 40자다. 검사 없이 쓰던 때 41자 넘는 머리 하나로 그 요청의 감사 저장이
+#: 실패해 로그인 늦추기가 영영 시작되지 않았고(실패 횟수가 감사와 함께 롤백), 접근 로그 줄이
+#: 빠지고, 같은 워커의 요청 시간 기록이 묶음째 버려졌다(2026-12-19 점검 B1). nginx 의
+#: `$request_id`(32자) · UUID(36자)는 그대로 맞는다. 자르지 않는다 — 앞만 같은 ID 는 프록시
+#: 로그와 이어 주지 못하면서 이어진 것처럼 보인다. **글자나 숫자가 하나는 있어야 한다** — 요청
+#: 밖(워커)의 기록은 요청 ID 가 「-」 이고 AI 사용 · 상태 흐름 통계가 그것으로 작업을 가른다.
+_INCOMING_ID = re.compile(rb"(?=[._-]*[A-Za-z0-9])[A-Za-z0-9._-]{1,40}")
 
 #: 호출자가 스스로 밝히는 통로. **보안 경계가 아니라 감사 표식이다** —
 #: 누구나 적을 수 있고, 그래도 "이 변경은 스크립트로 들어왔다" 를 남기는 값은 있다.
@@ -98,13 +108,19 @@ class RequestIdMiddleware:
             await self.app(scope, receive, send)
             return
 
-        # 역방향 프록시나 클라이언트가 id 를 들고 오면 그대로 이어 쓴다.
+        # 역방향 프록시나 클라이언트가 id 를 들고 오면 이어 쓴다 — **모양이 맞을 때만**
+        # (`_INCOMING_ID`). 아무나 적는 머리다.
         incoming = dict(scope.get("headers") or {}).get(_HEADER_BYTES)
-        rid = incoming.decode() if incoming else uuid.uuid4().hex[:12]
+        if incoming and _INCOMING_ID.fullmatch(incoming):
+            rid = incoming.decode("ascii")
+        else:
+            rid = uuid.uuid4().hex[:12]
         token = _request_id.set(rid)
 
+        # UTF-8 로 못 푸는 바이트는 바꿔 읽는다 — 풀다가 터지면 그 머리 하나로 요청이 500 이다.
         client = dict(scope.get("headers") or {}).get(_CLIENT_BYTES)
-        actor = _actor.set({"client": client.decode()[:40] if client else None, "token": None})
+        label = client.decode("utf-8", "replace")[:40] if client else None
+        actor = _actor.set({"client": label, "token": None})
 
         async def send_wrapper(message: Message) -> None:
             if message["type"] == "http.response.start":

@@ -31,4 +31,12 @@ describe('문서의 그림 표시', () => {
     expect(usesOf(body, ONE)).toBe(2)
     expect(photoIdsIn(body)).toEqual([ONE, TWO])
   })
+
+  it('「![」 만 잔뜩 든 본문도 글 길이만큼만 걸린다 — 편집 중에는 그릴 때마다 돈다', () => {
+    // 캡션 칸이 `[` 를 받던 때는 자리마다 줄 끝까지 다시 훑어 이 본문 하나에 2초 남짓 걸렸다.
+    const noise = '!['.repeat(40_000)
+    const started = performance.now()
+    expect(photoIdsIn(`${noise}\n글 ![![가](photo:${ONE}) 글`)).toEqual([ONE])
+    expect(performance.now() - started).toBeLessThan(200)
+  })
 })

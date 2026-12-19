@@ -434,6 +434,12 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
   // 삭제의 대상이 됐다 — 그 사이에는 고르기도 막는다.
   const pageIds = new Set((list.stale ? [] : (list.data?.items ?? [])).map((one) => one.id))
   const chosenIds = [...picked].filter((id) => pageIds.has(id))
+  /**
+   * 이 타입이 열람 제한의 타입 규칙(ADR 0112)으로 나에게 가려졌나 — 목록 답이 말한다. 그러면 보이는 것은
+   * 내 부서가 가진 객체뿐이고, 생성 · 일괄 입력은 서버가 거절한다(OBJECTS-0171). 빈 안내와 「생성」 을
+   * 보이던 때는 가려진 사람이 빈 타입으로 읽고 만들려다 403 을 받았다(2026-12-19 점검).
+   */
+  const restricted = Boolean(list.data?.restricted_types?.includes(typeSlug))
 
   /** 내보내기 · 통계에 그대로 넘기는 필터 — 쪽(offset)만 뺀다. 파일은 전부다. */
   const exportQuery: ObjectQuery = {
@@ -625,10 +631,12 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
                     </Button>
                     {!managed && canBulk && (
                       <>
-                        <Button size="sm" variant="outline" onClick={() => setImporting(true)}>
-                          <FileUp className="mr-1 size-4" />
-                          일괄 입력
-                        </Button>
+                        {!restricted && (
+                          <Button size="sm" variant="outline" onClick={() => setImporting(true)}>
+                            <FileUp className="mr-1 size-4" />
+                            일괄 입력
+                          </Button>
+                        )}
                         {/* 사진은 객체를 고치는 일이라 일괄 입력과 같은 자리 · 같은 문턱
                             이다(객체마다의 권한은 계획이 「권한 없음」 으로 가른다). */}
                         {type.properties.some((def) => def.data_type === 'file') && (
@@ -651,7 +659,7 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
                         지운 객체
                       </Button>
                     )}
-                    {!managed && canCreateObject(user, type.usage) && (
+                    {!managed && !restricted && canCreateObject(user, type.usage) && (
                       <Button size="sm" onClick={() => setCreating(true)}>
                         <Plus className="mr-1 size-4" />
                         생성
@@ -795,6 +803,14 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
           </p>
         )}
 
+        {/* 가려진 타입인데 내 부서 것이 보이면 — 목록이 전부가 아니라고 말한다(비면 빈 안내가 말한다). */}
+        {restricted && (list.data?.items.length ?? 0) > 0 && (
+          <p className="text-muted-foreground mb-4 text-sm">
+            이 타입은 열람 제한으로 볼 수 있는 부서가 정해져 있습니다 — 여기에는 내 부서가 가진 객체만
+            표시하며, 객체를 추가할 수 없습니다.
+          </p>
+        )}
+
         {/* 조건 줄 — 칸 안 OR, 칸끼리 AND. 주소에 남고, 뷰로 저장된다. */}
         {type && !isSystem && (
           <div className="mb-4 flex flex-wrap items-center gap-2">
@@ -906,10 +922,13 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
                       (one) =>
                         one.exclude || !(one.field === propertyKey && ranged.includes(one.op)),
                     )
+                    // 끝이 열린 기간(9999년의 마지막 기간)은 `gte` 하나가 그 기간 전부다.
                     setConditions([
                       ...rest,
                       { field: propertyKey, op: 'gte', value: range.gte },
-                      { field: propertyKey, op: 'lt', value: range.lt },
+                      ...(range.lt
+                        ? [{ field: propertyKey, op: 'lt' as const, value: range.lt }]
+                        : []),
                     ])
                     setOffset(0)
                     return
@@ -950,21 +969,30 @@ function TypeListPage({ schema }: { schema: Resource<OntologySchema> }) {
 
         {list.data && list.data.items.length === 0 ? (
           <EmptyState
-            title={narrowed ? '필터에 맞는 것이 없습니다' : '아직 아무것도 없습니다'}
+            title={
+              restricted
+                ? '열람 제한으로 볼 수 없는 타입입니다'
+                : narrowed
+                  ? '필터에 맞는 것이 없습니다'
+                  : '아직 아무것도 없습니다'
+            }
             hint={
               /* **비어 있는 이유를 말한다.** 데이터가 없는 것인지, 필터가 좁은
-               것인지, 권한 때문인지는 해야 할 일이 전혀 다르다. */
-              narrowed
-                ? under
-                  ? '고른 가지 아래에 맞는 것이 없습니다. 왼쪽에서 「전체 보기」 를 누르거나 필터를 줄여 보세요.'
-                  : staleOnly
-                    ? '낡은 것이 없습니다 — 원천이 고정 뒤에 바뀐 파생물이 없거나 다른 조건(연도 · 검색어)이 좁습니다. 「낡은 것만」 을 해제하면 다시 표시합니다.'
-                    : yearApplies && year !== null
-                      ? `${year}년에 해당하는 것이 없습니다. 「전체 연도」 로 바꿔 보세요.`
-                      : '찾는 말이나 필터를 줄여 보세요.'
-                : isSystem
-                  ? '비추는 원 표가 비어 있습니다.'
-                  : '「생성」 로 첫 항목을 넣거나, 다른 부서의 것이라면 그 부서 사람에게 물어보세요.'
+               것인지, 권한 때문인지는 해야 할 일이 전혀 다르다. 가려진 타입이면 그것이
+               먼저다 — 필터를 줄여도 내 부서 것밖에 안 나온다. */
+              restricted
+                ? '이 타입은 열람 제한으로 볼 수 있는 부서가 정해져 있습니다 — 객체가 없는 것이 아니라 볼 수 없는 것입니다. 내 부서가 가진 객체만 표시하며, 객체를 추가할 수 없습니다. 열람이 필요하면 열람 제한을 정하는 시스템 관리자에게 요청하세요.'
+                : narrowed
+                  ? under
+                    ? '고른 가지 아래에 맞는 것이 없습니다. 왼쪽에서 「전체 보기」 를 누르거나 필터를 줄여 보세요.'
+                    : staleOnly
+                      ? '낡은 것이 없습니다 — 원천이 고정 뒤에 바뀐 파생물이 없거나 다른 조건(연도 · 검색어)이 좁습니다. 「낡은 것만」 을 해제하면 다시 표시합니다.'
+                      : yearApplies && year !== null
+                        ? `${year}년에 해당하는 것이 없습니다. 「전체 연도」 로 바꿔 보세요.`
+                        : '찾는 말이나 필터를 줄여 보세요.'
+                  : isSystem
+                    ? '비추는 원 표가 비어 있습니다.'
+                    : '「생성」 로 첫 항목을 넣거나, 다른 부서의 것이라면 그 부서 사람에게 물어보세요.'
             }
             action={
               narrowed ? (

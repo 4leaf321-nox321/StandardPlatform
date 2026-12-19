@@ -209,6 +209,37 @@ def test_처리_못_한_예외도_500_으로_남는다(probe: TestClient, db: Se
     ]
 
 
+def test_한_줄이_칸에_안_맞아도_같은_묶음의_다른_줄은_남는다(db: Session) -> None:
+    """묶음을 한 문장으로 넣다 실패하면 묶음째 버리던 때는, 요청 하나의 머리(41자 넘는 요청
+    ID)로 그 워커의 몇 초치 기록이 남의 것까지 사라졌다(2026-12-19 점검 B1). 한 줄씩 다시 넣어
+    나쁜 줄만 버린다."""
+    route = _route()
+
+    def row(request_id: str) -> dict[str, Any]:
+        return {
+            "created_at": datetime.now(UTC),
+            "method": "GET",
+            "route": route,
+            "path": route,
+            "status_code": 200,
+            "duration_ms": 1,
+            "response_bytes": 1,
+            "content_type": None,
+            "user_id": None,
+            "request_id": request_id,
+            "tool": None,
+            "tool_call": None,
+            "empty": None,
+            "error_code": None,
+        }
+
+    writer.add(SessionLocal, row("ok-1"))
+    writer.add(SessionLocal, row("x" * 64))
+    writer.add(SessionLocal, row("ok-2"))
+    assert writer.flush() == 2
+    assert sorted(one.request_id or "" for one in _rows(db, route=route)) == ["ok-1", "ok-2"]
+
+
 # --- 묶음 · 최악 사례 ----------------------------------------------------------------
 
 

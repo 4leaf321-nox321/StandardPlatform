@@ -40,6 +40,7 @@ import app.all_models  # noqa: F401,E402
 from app.database import SessionLocal  # noqa: E402
 from app.modules.accounts.models import User  # noqa: E402
 from app.modules.auth import security  # noqa: E402
+from app.modules.auth import services as auth_services  # noqa: E402
 from app.modules.auth.models import RefreshToken  # noqa: E402
 from app.modules.workspaces.models import Workspace, WorkspaceMember  # noqa: E402
 
@@ -96,8 +97,8 @@ def main() -> int:
         user.is_system_admin = True
         user.status = "active"
         user.deleted_at = None
-        user.failed_logins = 0
-        user.last_failed_login_at = None
+        # 로그인 시도 제한(아이디마다)에 막힌 동안이어도 곧바로 들어오게.
+        auth_services.forget_login_failures(db, email)
         # **기본은 강제하지 않는다.** 관리자가 아는 비밀번호를 직접 넣는 자리라,
         # 강제를 켜면 로그인하자마자 또 바꾸라고 한다. 그러면 사람은 "바꿨는데 또
         # 뜬다" 를 반복하게 된다 — 임시 비밀번호를 남에게 넘겨줄 때만 켠다.

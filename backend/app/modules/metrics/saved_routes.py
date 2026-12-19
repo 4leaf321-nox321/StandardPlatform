@@ -2,11 +2,14 @@
 
 읽기는 로그인한 누구나(보이는 것만 — 내 것 · 내 부서와 함께 쓰는 것). 쓰기는 지표 아래 쓰기와
 같다 — 토큰이면 정의 쓰기 범위(`ontology:write`)가 있어야 하고(경보 저장과 같다), 부서와 함께
-쓰는 것은 사람이든 토큰이든 그 부서의 관리자만.
+쓰는 것은 사람이든 토큰이든 그 부서의 관리자만. **삭제(저장한 분석 · 남긴 결과)는 토큰이면
+시스템 관리자만**이다(AUTH-0109 — `main.py` 의 `_TOKEN_ADMIN_ONLY`, 경보 삭제와 같다).
 
-남긴 결과(`/{id}/results`)는 저장한 분석을 볼 수 있는 사람 누구나 남기고, 남긴 사람이 보던
-부서를 다 보는 사람만 연다(`kept.opens`). 부서 홈(`/{id}/home`)은 부서와 함께 쓰는 것만, 그
-부서의 관리자가 올리고 내린다.
+남긴 결과(`/{id}/results`)는 저장한 분석을 볼 수 있는 사람 누구나 남기고, 남긴 사람만큼 보는
+사람 — 남긴 사람이 보던 부서를 다 보고, 열람 제한이 남긴 사람보다 더 걸리지 않는 사람 — 만
+연다(`kept.opens`). 삭제는 남긴 사람과 그 저장한 분석을 수정할 수 있는 사람이 하고, 열 수 없는
+것도 삭제한다. 부서 홈(`/{id}/home`)은 부서와 함께 쓰는 것만, 그 부서의 관리자가 올리고
+내린다.
 """
 
 from __future__ import annotations
@@ -109,14 +112,17 @@ def list_kept(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> KeptResultsOut:
-    """남긴 결과 — 새것부터, 결과 본문 없이. 남긴 사람이 보던 부서를 내가 다 못 보는 것은
-    빼고 그 수만 `hidden` 으로."""
+    """남긴 결과 — 새것부터, 결과 본문 없이. 남긴 사람이 보던 부서를 내가 다 못 보거나 열람
+    제한이 남긴 사람보다 더 걸려 못 여는 것은 빼고 그 수만 `hidden` 으로 — 그중 내가 삭제할
+    수 있는 것(내가 남겼거나 그 저장한 분석을 수정할 수 있다)은 본문 없이
+    `hidden_deletable` 로."""
     metric = services.get(db, slug, user)
     row = saved.get(db, user, metric, saved_id)
-    shown, hidden = kept.listing(db, user, row)
+    shown, closed = kept.split(db, user, row)
     return KeptResultsOut(
         items=kept.outs(db, user, row, shown, with_result=False),
-        hidden=hidden,
+        hidden=len(closed),
+        hidden_deletable=kept.hidden_outs(db, user, row, closed),
         limit=KEPT_RESULTS_PER_ANALYSIS,
     )
 
@@ -161,9 +167,11 @@ def delete_kept(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> None:
+    """남긴 사람이나 그 저장한 분석을 수정할 수 있는 사람만 — 내가 열 수 없는 결과도 삭제한다
+    (삭제는 본문을 보이지 않는다, `kept` 머리말)."""
     metric = services.get(db, slug, user)
     row = saved.get(db, user, metric, saved_id)
-    kept.delete(db, user, metric, row, kept.get(db, user, row, result_id))
+    kept.delete(db, user, metric, row, kept.find(db, row, result_id))
     db.commit()
 
 

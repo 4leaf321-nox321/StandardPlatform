@@ -27,6 +27,7 @@ print(json.dumps({
     "before": before,
     "contents": sorted(one.__module__ for one in extensions._contents),
     "owners": sorted(extensions._attachment_owners),
+    "moved": sorted(f"{one.__module__}.{one.__name__}" for one in extensions._workspace_moved),
     "listeners": sorted(f"{one.__module__}.{one.__name__}" for one in events._listeners),
     "summary_only": sorted(f"{one.__module__}.{one.__name__}" for one in events._summary_only),
 }))
@@ -65,6 +66,8 @@ def test_워커는_앱과_같은_등록으로_돌고_웹훅은_작업마다_요�
     assert found["owners"] == ["board_posts", "jv_rows", "objects"]
     # 부서 통폐합(작업)이 확장의 표도 옮긴다 — 워커가 모르면 회의가 원래 부서에 남는다.
     assert "app.extensions.jajuverify.services" in found["contents"]
+    # 옮긴 뒤 따라 할 일도 — 워커가 모르면 옮겨 온 객체의 오래된 위반이 「새 위반」 으로 간다.
+    assert "app.modules.rules.services.workspace_moved" in found["moved"]
     # 변경 이벤트도 앱과 같이 듣는다 — 예전에는 비워 둬서 작업으로 한 일은 웹훅 · 지켜보기
     # 알림이 하나도 안 갔다. 웹훅은 작업 안에서 줄마다 말고 요약 한 건만(2026-10-10).
     assert found["listeners"] == [

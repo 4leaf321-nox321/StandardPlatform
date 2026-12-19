@@ -60,15 +60,18 @@ def add(
     properties: dict[str, Any] | None = None,
     evidence_note: str = "",
     reason: str | None = None,
+    lock: bool = True,
 ) -> ObjectLink:
     """선 하나. **부르는 쪽이 커밋한다.** 허용 타입·중복·개수 제약을 여기서 본다 —
-    객체끼리의 선과 같은 규칙이 두 자리에서 다르게 서면 어느 쪽이 맞는지 알 수 없다."""
+    객체끼리의 선과 같은 규칙이 두 자리에서 다르게 서면 어느 쪽이 맞는지 알 수 없다.
+    `lock=False` 는 부르는 쪽이 제한 쪽 끝을 이미 잠갔을 때만(관계 파일 적용 —
+    `relations.require_cardinality`)."""
     if not (src.is_system or dst.is_system):
         raise Conflict(code("OBJECTS", 71), "양끝이 모두 객체인 선은 관계로 맺습니다.")
     rel.require_end_types_allowed(db, kind, src.type_slug, dst.type_slug)
     if existing(db, src.id, dst.id, kind.slug) is not None:
         raise Conflict(code("OBJECTS", 29), "이미 이어져 있습니다.")
-    rel.require_cardinality(db, kind, src.id, dst.id)
+    rel.require_cardinality(db, kind, src.id, dst.id, lock=lock)
 
     link = ObjectLink(
         src_type=src.type_slug,

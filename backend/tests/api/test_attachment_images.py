@@ -311,3 +311,34 @@ def test_객체의_부서가_바뀌면_첨부도_따라간다(
     assert moved.json()["applied"] is True
     row = db.get(Attachment, uuid.UUID(made["id"]))
     assert row is not None and row.workspace_id is None
+
+
+def test_지운_객체의_첨부는_목록_내용_미리보기가_없다(
+    client: TestClient, admin: Signed
+) -> None:
+    """객체를 지우면 상세는 404 인데 첨부는 첨부의 부서만 봐 그 객체의 id 만으로 목록 ·
+    내려받기 · 미리보기가 되었다(2026-12-19 점검). 되살리면 다시 열린다 — 첨부 행은
+    그대로다."""
+    w = _world(client, admin)
+    made = _attach(client, admin, w["id"], content=_png())
+    assert made.status_code == 201, made.text
+    file_id = made.json()["id"]
+    listing = {"owner_table": "objects", "owner_id": w["id"]}
+
+    deleted = client.delete(f"/api/objects/{w['type']}/{w['id']}", headers=admin.headers)
+    assert deleted.status_code == 204, deleted.text
+    listed = client.get("/api/attachments", params=listing, headers=admin.headers)
+    assert listed.status_code == 404, listed.text
+    assert listed.json()["error"]["code"].endswith("FILES-0011")
+    for path in ("content", "thumbnail"):
+        got = client.get(f"/api/attachments/{file_id}/{path}", headers=admin.headers)
+        assert got.status_code == 404, (path, got.text)
+        assert got.json()["error"]["code"].endswith("FILES-0004")
+
+    undone = client.post(f"/api/objects/{w['type']}/{w['id']}/undelete", headers=admin.headers)
+    assert undone.status_code == 200, undone.text
+    listed = client.get("/api/attachments", params=listing, headers=admin.headers)
+    assert [one["id"] for one in listed.json()] == [file_id]
+    for path in ("content", "thumbnail"):
+        got = client.get(f"/api/attachments/{file_id}/{path}", headers=admin.headers)
+        assert got.status_code == 200, (path, got.text)

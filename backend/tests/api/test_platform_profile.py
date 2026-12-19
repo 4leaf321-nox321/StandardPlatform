@@ -7,18 +7,25 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterator
+import time
+import uuid
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, select, text
 from sqlalchemy.orm import Session
 
 from app.config import get_settings
 from app.modules.audit.models import AuditEntry
+from app.modules.datasources.models import DataSource
+from app.modules.ontology.models import ObjectType
 from app.modules.server.models import PlatformProfile
 from tests.api.conftest import Signed, maintenance_counts
-from tests.api.test_ontology import _make_type
+from tests.api.test_ontology import _make_object, _make_property, _make_type
+from tests.api.test_view_scope import _elsewhere
 
 PATH = "/api/server/profile"
 
@@ -113,6 +120,182 @@ def test_지금_담긴_것은_로그인한_사람에게만_읽을_때_센다(
     types = next(one for one in body["facts"] if one["key"] == "types")
     assert types["label"] == "담긴 것" and types["lines"][0].startswith(("기록 — ", "축 — "))
     assert body["stale"] == ["자기소개를 아직 안 적었다"]
+
+
+def _incoming(client: TestClient, who: Signed) -> tuple[str, int]:
+    """그 사람의 「지금 담긴 것」 전부(글)와 「들어오는 곳」 이 말하는 소스 수(늘어놓은 것과
+    「그 밖에 N곳」)."""
+    live = client.get(f"{PATH}/live", headers=who.headers)
+    assert live.status_code == 200, live.text
+    facts = live.json()["facts"]
+    line = next((one["lines"][0] for one in facts if one["key"] == "datasources"), "")
+    head, _, rest = line.partition(" · 그 밖에 ")
+    count = head.count(" → ") + (int(rest.removesuffix("곳")) if rest else 0)
+    return " / ".join(" ".join(one["lines"]) for one in facts), count
+
+
+@contextmanager
+def _hr_source(
+    client: TestClient, admin: Signed, db: Session
+) -> Iterator[tuple[str, DataSource, Callable[[], None]]]:
+    """「인사 평가」 타입과 그 타입을 채우는 활성 REST 소스, 그리고 그 타입을 회원이 속하지
+    않은 부서만 보게 하는 타입 규칙(열람 제한)을 다는 함수. 끝나면 규칙과 (남았으면) 소스를
+    지운다."""
+    from tests.api.test_view_scope import _elsewhere
+
+    slug = _make_type(client, admin, label="인사 평가", key_policy="optional")
+    tag = slug[-6:]
+    source = DataSource(
+        slug=f"hr_{tag}",
+        name=f"인사평가 연동 {tag}",
+        kind="rest",
+        entity_set="E",
+        type_id=db.scalar(select(ObjectType.id).where(ObjectType.slug == slug)),
+        mapping={},
+    )
+    db.add(source)
+    db.commit()
+    source_id = source.id
+    rules: list[str] = []
+
+    def hide() -> None:
+        made = client.post(
+            "/api/ontology/view-restrictions",
+            json={
+                "type_slug": slug,
+                "kind": "type",
+                "workspaces": [_elsewhere(client, admin)],
+            },
+            headers=admin.headers,
+        )
+        assert made.status_code == 201, made.text
+        rules.append(made.json()["id"])
+
+    try:
+        yield slug, source, hide
+    finally:
+        for rule_id in rules:
+            gone = client.delete(
+                f"/api/ontology/view-restrictions/{rule_id}", headers=admin.headers
+            )
+            assert gone.status_code == 204, gone.text
+        left = db.get(DataSource, source_id)
+        if left is not None:
+            db.delete(left)
+            db.commit()
+
+
+def _stale(client: TestClient, who: Signed) -> list[str]:
+    live = client.get(f"{PATH}/live", headers=who.headers)
+    assert live.status_code == 200, live.text
+    return list(live.json()["stale"])
+
+
+def test_들어오는_곳은_그_사람에게_가려진_타입을_채우는_소스를_싣지_않는다(
+    client: TestClient, admin: Signed, member: Signed, db: Session
+) -> None:
+    """열람 제한(ADR 0112)의 타입 규칙에 걸린 사람에게는 「담긴 것」 처럼 「들어오는 곳」 도 그
+    타입을 채우는 소스를 뺀다. 안 빼면 MCP 안내문에 「인사평가 연동(REST) → 인사 평가」 가
+    실려, 「담긴 것」 에서 뺀 타입의 이름과 원천이 드러났다. 시스템 관리자는 그대로 다 본다."""
+    with _hr_source(client, admin, db) as (_, source, hide):
+        _, before = _incoming(client, member)
+        _, everyone = _incoming(client, admin)
+        hide()
+
+        shown, after = _incoming(client, member)
+        assert after == before - 1, shown
+        assert source.name not in shown, shown
+        _, still = _incoming(client, admin)
+        assert still == everyone
+
+
+def test_소개를_쓴_뒤_생긴_가려진_타입과_소스는_낡음에_이름_없이_수만_싣는다(
+    client: TestClient, admin: Signed, member: Signed, db: Session, fresh: None
+) -> None:
+    """낡음(사람이 쓴 뒤 달라진 것)은 설치 전체로 세지만, 타입 규칙에 걸린 사람에게는 가려진
+    타입과 그 소스의 이름을 싣지 않고 수만 싣는다. 안 그러면 「담긴 것」 · 「들어오는 곳」 에서
+    뺀 이름이 MCP 안내문의 「⚠ 사람이 쓴 소개는 그 뒤 달라진 것을 반영하지 않았다 — 생김:
+    데이터 소스 「인사평가 연동」 · 생김: 타입 「인사 평가」」 로 실렸다."""
+    saved = client.put(PATH, json={"summary": "해석 기록"}, headers=admin.headers)
+    assert saved.status_code == 200, saved.text
+    with _hr_source(client, admin, db) as (_, source, hide):
+        named = [f"생김: 데이터 소스 「{source.name}」", "생김: 타입 「인사 평가」"]
+        assert _stale(client, member) == named  # 규칙이 없으면 누구나 그대로 본다
+        hide()
+        assert _stale(client, member) == ["생김: 볼 수 없는 것 2개"]  # 낡았다는 것은 남는다
+        assert _stale(client, admin) == named
+
+
+def test_소개를_쓴_뒤_없어진_가려진_타입과_소스도_낡음에_이름을_싣지_않는다(
+    client: TestClient, admin: Signed, member: Signed, db: Session, fresh: None
+) -> None:
+    """「없어짐」 도 같다 — 쓴 때의 표시는 지금의 「담긴 것」 과 견줄 수 없으므로 slug 로 찾아,
+    가려진 타입 · 그 소스의 것(정본이 바뀜 · 비활성으로 돌림)과 이제 없어 무엇이었는지 알 수
+    없는 것(삭제한 소스)은 이름 없이 센다. 볼 수 있는 타입을 비활성으로 돌린 것은 그대로
+    이름을 싣는다."""
+    seen_slug = _make_type(client, admin, label="보이는 기록", key_policy="optional")
+
+    def write() -> None:
+        saved = client.put(PATH, json={"summary": "해석 기록"}, headers=admin.headers)
+        assert saved.status_code == 200, saved.text
+        assert _stale(client, member) == [] == _stale(client, admin)
+
+    with _hr_source(client, admin, db) as (slug, source, hide):
+        hide()
+        kinds = {
+            one.slug: one
+            for one in db.scalars(
+                select(ObjectType).where(ObjectType.slug.in_([slug, seen_slug]))
+            )
+        }
+        hr = kinds[slug]
+        name = source.name
+        try:
+            hr.managed_by = "HR시스템"
+            db.commit()
+            write()
+            hr.managed_by = "새 HR시스템"
+            db.commit()
+            assert _stale(client, member) == [
+                "생김: 볼 수 없는 것 1개",
+                "없어짐: 볼 수 없는 것 1개",
+            ]
+            assert _stale(client, admin) == [
+                "생김: 「인사 평가」 의 정본이 새 HR시스템",
+                "없어짐: 「인사 평가」 의 정본이 HR시스템",
+            ]
+            hr.managed_by = ""
+            db.commit()
+            write()
+
+            source.is_active = False
+            db.commit()
+            assert _stale(client, member) == ["없어짐: 볼 수 없는 것 1개"]
+            assert _stale(client, admin) == [f"없어짐: 데이터 소스 「{name}」"]
+
+            db.delete(source)
+            db.commit()
+            assert _stale(client, member) == ["없어짐: 볼 수 없는 것 1개"]
+            assert _stale(client, admin) == [f"없어짐: 데이터 소스 「{name}」"]
+
+            for one in kinds.values():
+                one.is_active = False
+            db.commit()
+            assert _stale(client, member) == [
+                "없어짐: 타입 「보이는 기록」",
+                "없어짐: 볼 수 없는 것 2개",
+            ]
+            assert sorted(_stale(client, admin)) == sorted(
+                [
+                    f"없어짐: 데이터 소스 「{name}」",
+                    "없어짐: 타입 「인사 평가」",
+                    "없어짐: 타입 「보이는 기록」",
+                ]
+            )
+        finally:
+            for one in kinds.values():
+                one.is_active, one.managed_by = True, ""
+            db.commit()
 
 
 def test_사람이_쓴_뒤_타입이_생기면_낡았다고_알리고_다시_쓰면_비운다(
@@ -214,3 +397,170 @@ def test_들어오는_곳은_앞_몇_곳만_늘어놓고_낡음은_전부로_가
         for one in made:
             db.delete(one)
         db.commit()
+
+
+@pytest.fixture
+def restricted(client: TestClient, admin: Signed) -> Iterator[Callable[[str, list[str]], str]]:
+    """열람 제한 값 규칙(보안등급 = 대외비 → 먼 부서만 본다)이 걸린 타입을 만든다 — 객체는 전역
+    (소유 부서 예외 없음)이고 보안등급은 `levels` 차례로. 규칙은 설치 전체에 걸리므로 끝나면
+    지운다."""
+    far = _elsewhere(client, admin)
+    rules: list[str] = []
+
+    def make(label: str, levels: list[str]) -> str:
+        slug = _make_type(client, admin, label=label)
+        _make_property(
+            client,
+            admin,
+            slug,
+            key="level",
+            label="보안등급",
+            data_type="enum",
+            enum_options=["공개", "대외비"],
+        )
+        for i, level in enumerate(levels):
+            _make_object(
+                client,
+                admin,
+                slug,
+                label=f"{label}-{i}",
+                workspace_slug=None,
+                properties={"level": level},
+            )
+        rule = client.post(
+            "/api/ontology/view-restrictions",
+            json={
+                "type_slug": slug,
+                "kind": "row",
+                "key": "level",
+                "values": ["대외비"],
+                "workspaces": [far],
+            },
+            headers=admin.headers,
+        )
+        assert rule.status_code == 201, rule.text
+        rules.append(rule.json()["id"])
+        return slug
+
+    yield make
+    for one in rules:
+        client.delete(f"/api/ontology/view-restrictions/{one}", headers=admin.headers)
+
+
+def _types_lines(client: TestClient, who: Signed) -> tuple[list[str], float]:
+    """「담긴 것」 의 줄과 걸린 시간(초)."""
+    started = time.monotonic()
+    got = client.get(f"{PATH}/live", headers=who.headers)
+    took = time.monotonic() - started
+    assert got.status_code == 200, got.text
+    lines = next(one for one in got.json()["facts"] if one["key"] == "types")["lines"]
+    return list(lines), took
+
+
+def _slowed(real: Any, sleep_sql: str) -> Any:
+    """수백만 건을 세는 대신 — 보이는 수를 세는 질의가 `sleep_sql` 만큼 걸리게 한다."""
+
+    def clause(user: Any, column: Any) -> Any:
+        return and_(real(user, column), text(sleep_sql))
+
+    return clause
+
+
+def test_값_규칙에_걸린_사람은_보이는_것만_세고_시간_안에_못_세면_셀_수_없음이다(
+    client: TestClient,
+    admin: Signed,
+    member: Signed,
+    restricted: Callable[[str, list[str]], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """열람 제한 값 규칙에 걸린 사람의 「담긴 것」 은 그 자리에서 센 보이는 수다(ADR 0112 §4 —
+    계수표는 가려진 것까지 센다). 그 셈에 상한이 없어, 수백만 건 타입이면 MCP 가 접속 때
+    기다리는 2초를 넘겨 안내문에서 자기소개가 통째로 빠지고 끊긴 셈은 백엔드에서 끝까지 돌았다
+    (2026-12-19 점검 L2). 이제 상한을 넘은 타입만 「셀 수 없음」 이고 나머지는 그대로다."""
+    from app.database import SessionLocal
+    from app.modules.accounts.models import User
+    from app.modules.ontology import profile
+    from app.shared.permissions import visible_owner_clause as real
+
+    tag = uuid.uuid4().hex[:6]
+    report = f"불량보고{tag}"
+    restricted(report, ["공개", "공개", "대외비"])
+    plain = _make_type(client, admin, label=f"시험기록{tag}")
+    _make_object(client, admin, plain, label=f"시험{tag}", workspace_slug=None)
+    # 시험 DB 에 쌓인 남의 타입에 밀려 「그 밖에 N종」 으로 들어가지 않게.
+    monkeypatch.setattr(profile, "SHOWN", 100_000)
+
+    lines, _ = _types_lines(client, member)
+    joined = "\n".join(lines)
+    assert f"{report} 2" in joined, "계수표의 3건이 아니라 그 사람에게 보이는 2건"
+    assert f"시험기록{tag} 1" in joined and "셀 수 없음" not in joined
+
+    monkeypatch.setattr(
+        profile, "visible_owner_clause", _slowed(real, "(SELECT true FROM pg_sleep(3))")
+    )
+    monkeypatch.setattr(profile, "COUNT_SECONDS", 0.3, raising=False)
+    lines, took = _types_lines(client, member)
+    joined = "\n".join(lines)
+    assert took < 2.0, (
+        f"MCP 가 기다리는 2초 안에 답한다(전에는 셈이 끝날 때까지): {took:.2f}초"
+    )
+    assert f"{report}(셀 수 없음)" in joined, joined
+    assert f"시험기록{tag} 1" in joined, "못 센 타입만 빠지고 나머지는 그대로"
+    assert any(
+        line.startswith("셀 수 없음 — ") and report in line and "0건이 아니다" in line
+        for line in lines
+    ), lines
+    # 규칙이 안 걸리는 사람은 계수표를 그대로 — 세지 않는다.
+    assert f"{report} 3" in "\n".join(_types_lines(client, admin)[0])
+
+    # 상한은 그 셈에만 — 끊겨도 다 세어도 요청의 원래 상한으로 돌아온다.
+    with SessionLocal() as own:
+        user = own.scalar(select(User).where(User.email == member.email))
+        assert user is not None
+        own.execute(text("SELECT set_config('statement_timeout', '45s', true)"))
+        cut = "\n".join(profile.facts(own, user)[0].lines)
+        assert f"{report}(셀 수 없음)" in cut
+        assert own.scalar(text("SHOW statement_timeout")) == "45s"
+        monkeypatch.setattr(profile, "visible_owner_clause", real)
+        counted = "\n".join(profile.facts(own, user)[0].lines)
+        assert f"{report} 2" in counted
+        assert own.scalar(text("SHOW statement_timeout")) == "45s"
+
+
+def test_값_규칙_셈은_작은_타입부터_모두_합쳐_상한_안에서(
+    client: TestClient,
+    member: Signed,
+    db: Session,
+    restricted: Callable[[str, list[str]], str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """상한은 한 번 읽는 데 모두 합쳐서다 — 타입마다 따로면 값 규칙 타입이 여럿일 때 그만큼
+    늘어 다시 MCP 의 기다림을 넘는다. 계수표의 수가 작은 타입부터 세어, 큰 타입 하나가 시간을
+    다 써도 작은 타입은 수가 선다."""
+    from app.modules.ontology import profile
+    from app.modules.ontology.models import ObjectType
+    from app.shared.permissions import visible_owner_clause
+
+    tag = uuid.uuid4().hex[:6]
+    big = restricted(f"큰보고{tag}", ["공개", "공개", "대외비"])
+    restricted(f"작은보고{tag}", ["공개"])
+    big_id = db.scalar(select(ObjectType.id).where(ObjectType.slug == big))
+    assert big_id is not None
+    monkeypatch.setattr(profile, "SHOWN", 100_000)
+    # 큰 타입의 셈만 3초 — 그 타입의 줄을 지날 때만 잠든다.
+    monkeypatch.setattr(
+        profile,
+        "visible_owner_clause",
+        _slowed(
+            visible_owner_clause,
+            f"CASE WHEN objects.type_id = '{big_id}'::uuid "
+            "THEN (SELECT true FROM pg_sleep(3)) ELSE true END",
+        ),
+    )
+    monkeypatch.setattr(profile, "COUNT_SECONDS", 0.5, raising=False)
+
+    lines, took = _types_lines(client, member)
+    joined = "\n".join(lines)
+    assert took < 2.0, took
+    assert f"작은보고{tag} 1" in joined, joined
+    assert f"큰보고{tag}(셀 수 없음)" in joined, joined

@@ -6,7 +6,8 @@
  *
  * **부서를 지우는 것은 예외다.** 기본은 보관(is_active=false)이고, 삭제는 잘못
  * 만든 부서처럼 자료가 아예 없는 경우를 위한 것이다. 자료가 있는 부서를 없애려면
- * 먼저 「자료 이동」 로 다른 부서에 넘긴다.
+ * 먼저 「자료 이동」 으로 다른 부서에 넘긴다 — 자료 이동으로 비지 않는 줄(하위 부서 · 관계 ·
+ * 참조 칸 · 디지털 트윈의 표)은 서버가 줄마다 정리하는 길(`how`)을 함께 준다.
  *
  * ## 표가 아니라 트리인 이유
  *
@@ -90,6 +91,18 @@ export default function WorkspacesAdminPage() {
       return next
     })
   }
+
+  // 안내는 줄마다 자료 이동이 옮기는가로 갈린다(2026-12-19 재점검). 서버가 길(`how`)을 준 줄
+  // (하위 부서 · 관계 · 참조 칸 · 디지털 트윈)은 자료 이동이 옮기지 않아 그 길을 줄 아래에 보인다 —
+  // 늘 「자료 이동으로 넘기면 이 목록이 빈다」 고 하던 때는 자료 이동을 마쳐도 디지털 트윈 줄이 남아
+  // 삭제가 다시 거절됐다. 길이 없는 막는 줄(객체 · 첨부 …)은 자료 이동으로 넘기면 목록에서
+  // 제외된다. 길이 없는 막지 않는 줄(멤버 · 데이터 규칙)은 삭제하면 함께 사라지는데 자료 이동이
+  // 옮기므로(멤버는 대표 소속까지) 남기려면 먼저 넘기라고 말한다 — 말하지 않으면 그대로 삭제해
+  // 멤버십 · 규칙을 잃고, 그 부서가 대표 소속이던 사람은 소속이 빈다.
+  const listed = references ?? []
+  const guided = listed.some((one) => one.blocks_delete && Boolean(one.how))
+  const movable = listed.some((one) => one.blocks_delete && !one.how)
+  const cascading = listed.filter((one) => !one.blocks_delete && !one.how)
 
   async function askDelete(workspace: Workspace) {
     setError(null)
@@ -275,13 +288,23 @@ export default function WorkspacesAdminPage() {
                       {one.blocks_delete && (
                         <span className="text-destructive ml-1">— 먼저 정리해야 합니다</span>
                       )}
+                      {one.how && <p className="text-muted-foreground text-xs">{one.how}</p>}
                     </li>
                   ))}
                 </ul>
-                <p className="text-muted-foreground">
-                  <strong>자료 이동</strong>로 다른 부서에 넘기면 이 목록이 비고, 그때 지울 수
-                  있습니다.
-                </p>
+                {movable && (
+                  <p className="text-muted-foreground">
+                    {guided ? '그 밖에 ' : ''}먼저 정리해야 하는 것은 <strong>자료 이동</strong>
+                    으로 다른 부서에 넘기면 이 목록에서 제외됩니다 — 먼저 정리할 것이 남지 않으면
+                    삭제할 수 있습니다.
+                  </p>
+                )}
+                {cascading.length > 0 && (
+                  <p className="text-muted-foreground">
+                    삭제하면 {cascading.map((one) => one.label).join(' · ')}도 함께 사라집니다 —
+                    남기려면 먼저 <strong>자료 이동</strong>으로 다른 부서에 넘깁니다.
+                  </p>
+                )}
               </>
             )}
             <p className="text-muted-foreground">

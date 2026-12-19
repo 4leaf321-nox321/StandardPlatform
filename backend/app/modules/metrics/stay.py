@@ -111,12 +111,17 @@ def shifted(period: Any, steps: Any, grain: str) -> Any:
 
 
 def earliest(period: date, periods: int, grain: str) -> date:
-    """기간 P 의 값에 든 기록의 가장 이른 기간 — P 에서 N-1 기간 앞. 건 보기의 범위."""
-    if grain == "day":
-        return period - timedelta(days=periods - 1)
-    if grain == "week":
-        return period - timedelta(days=7 * (periods - 1))
-    months = {"month": 1, "quarter": 3, "year": 12}[grain] * (periods - 1)
-    total = period.year * 12 + (period.month - 1) - months
-    year, month = divmod(total, 12)
-    return date(year, month + 1, 1)
+    """기간 P 의 값에 든 기록의 가장 이른 기간 — P 에서 N-1 기간 앞. 건 보기의 범위(`gte`).
+    달력의 처음(1년)보다 앞이면 처음이다 — 그 앞의 기록은 없으니 같은 범위다(예전에는
+    `period_from=0001-01-01` 하나로 500 이었다, 2026-12-19 점검)."""
+    try:
+        if grain == "day":
+            return period - timedelta(days=periods - 1)
+        if grain == "week":
+            return period - timedelta(days=7 * (periods - 1))
+        months = {"month": 1, "quarter": 3, "year": 12}[grain] * (periods - 1)
+        total = period.year * 12 + (period.month - 1) - months
+        year, month = divmod(total, 12)
+        return date(year, month + 1, 1)
+    except (OverflowError, ValueError):
+        return date.min

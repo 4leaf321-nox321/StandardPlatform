@@ -93,13 +93,15 @@ LABELS = {
 
 
 def _title(one: events.ChangeEvent, name: str) -> str:
-    """알림 제목 — 행동은 그 이름으로(「BT-2041 — 「단종 처리」 실행」)."""
+    """알림 제목 — 행동은 그 이름으로(「BT-2041 — 「단종 처리」 실행」). 넘치면 **이름을 먼저
+    줄인다**(`notifications.titled`) — 이름은 200자까지라(회의록 · 논문 제목) 말을 붙이면 칸을
+    넘었고, 넘친 한 통 때문에 그 커밋의 지켜보기 알림이 모두 사라졌다(2026-12-19 점검)."""
     if one.action == "object.action":
         marked = one.changes.get("_action") if isinstance(one.changes, dict) else None
         label = marked.get("label") if isinstance(marked, dict) else None
         if label:
-            return f"{name} — 「{label}」 실행"
-    return f"{name} — {LABELS.get(one.action, '변경됐습니다')}"
+            return notifications.titled(name, f"「{label}」 실행")
+    return notifications.titled(name, LABELS.get(one.action, "변경됐습니다"))
 
 
 def watching(db: Session, *, object_id: uuid.UUID, user_id: uuid.UUID) -> bool:
@@ -376,7 +378,10 @@ def _notify_relations(
             db,
             user_id=user_id,
             kind=notifications.OBJECT_CHANGED,
-            title=f"{row.label} — {LABELS[action]}" + (f"({len(found):,}건)" if many else ""),
+            # 이름을 먼저 줄인다 — 객체의 일과 같다(`_title`).
+            title=notifications.titled(
+                row.label, LABELS[action] + (f"({len(found):,}건)" if many else "")
+            ),
             body=" · ".join(
                 part
                 for part in (

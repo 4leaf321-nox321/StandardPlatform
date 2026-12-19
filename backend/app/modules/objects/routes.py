@@ -24,7 +24,8 @@ from fastapi import (
     UploadFile,
 )
 from fastapi.responses import Response
-from sqlalchemy import and_, false, or_, select, true
+from sqlalchemy import and_, false, or_, select, text, true
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.orm import Session
 from starlette.datastructures import QueryParams
 
@@ -145,6 +146,7 @@ from app.modules.objects.schemas import (
     GroupOptionOut,
     HistoryBatchOut,
     HistoryEntryOut,
+    HistoryPageOut,
     HistoryRunOut,
     HomeAnalysisOut,
     HomeMetricOut,
@@ -226,11 +228,13 @@ from app.modules.objects.services import (
     cursor_rows,
     normalize_key,
     page_rows,
+    patched_properties,
     properties_of,
     require_key_free,
     require_no_nul,
     require_refs_exist,
     require_unique_properties,
+    require_year_order,
 )
 from app.modules.ontology import datascope, managed, rename
 from app.modules.ontology.models import ObjectInterface, ObjectType, PropertyDef, RelationType
@@ -245,7 +249,7 @@ from app.modules.workspaces.models import Workspace
 from app.shared import audit, querycap, readguard, sheets, viewlimits
 from app.shared.auth import current_user, require_system_admin
 from app.shared.errors import AppError, Conflict, Forbidden, NotFound, code
-from app.shared.pagination import clamp_limit, is_machine
+from app.shared.pagination import clamp_limit, is_machine, max_limit
 from app.shared.permissions import (
     my_workspace_ids,
     require_owner_edit,
@@ -565,10 +569,12 @@ def _tree_spec(object_type: ObjectType) -> tuple[str | None, graph.ParentEnd]:
 def quality_ai_usage(
     user: User = Depends(require_system_admin), db: Session = Depends(get_db)
 ) -> QualityAiUsageOut:
-    """**AI 활용 현황**(ADR 0115) — 달마다 · 통로(화면 · 정제 키트 · MCP · 토큰 · 작업)마다
-    만든 객체 · 관계 수, 기계가 만든 객체를 사람이 30일 안에 고친 몫(하한)과 확신도 구간별 몫,
-    최근 30일 계획의 적용 · 취소, 검토함 결정의 출처마다 추천을 따른 수. 수만 — 이름 · 값은
-    없다. 설치 전체를 세므로 시스템 관리자만."""
+    """**AI 활용 현황**(ADR 0115) — 달마다 · 통로(화면 · 정제 키트 · MCP · 토큰 · 데이터 소스 ·
+    작업)마다 만든 객체 · 관계 수, 기계가 만든 객체를 사람이 30일 안에 고친 몫(하한)과 확신도
+    구간별 몫, 최근 30일 계획의 적용 · 취소, 검토함 결정의 출처마다 추천을 따른 수. 수만 — 이름
+    · 값은 없다. 설치 전체를 세므로 시스템 관리자만. 감사 기록으로 세는 앞의 둘은 한 시간
+    기억하고(`counted_at`), 읽기 상한을 넘으면 그 부분만 비우고 `uncounted` · `notes` 에
+    적는다."""
     usage = aiusage.report(db, user)
     return QualityAiUsageOut(
         months=usage.months,
@@ -589,6 +595,8 @@ def quality_ai_usage(
         ],
         window=usage.window,
         notes=usage.notes,
+        counted_at=usage.counted_at,
+        uncounted=usage.uncounted,
     )
 
 
@@ -1002,6 +1010,7 @@ def summary(
     offset: int = Query(
         default=0,
         ge=0,
+        le=summary_service.MAX_OFFSET,
         description=(
             "몇 번째 막대부터(0 부터) — 날짜 축 시간순은 최근에서 몇 기간 앞부터. "
             "다음 쪽은 응답의 `next_offset`"
@@ -1017,7 +1026,12 @@ def summary(
             "없는 값은 막대마다 「그 밖에」(`other_part`)로 묶인다(ADR 0079)"
         ),
     ),
-    split_offset: int = Query(default=0, ge=0, description="몇 번째 세부 기준 값부터(0 부터)"),
+    split_offset: int = Query(
+        default=0,
+        ge=0,
+        le=summary_service.MAX_OFFSET,
+        description="몇 번째 세부 기준 값부터(0 부터)",
+    ),
     q: str | None = Query(default=None),
     status: str | None = Query(default=None),
     under: uuid.UUID | None = Query(default=None),
@@ -1142,6 +1156,9 @@ def summary(
         ],
         other_groups=found.other_groups,
         other_count=found.other_count,
+        later_groups=found.later_groups,
+        later_count=found.later_count,
+        later_from=found.later_from,
         recent=found.recent,
         next_offset=found.next_offset,
         chart_hint=found.chart_hint,
@@ -1502,7 +1519,7 @@ def summary_export(
     limit: int = Query(
         default=summary_service.MAX_BUCKETS, ge=1, le=summary_service.MAX_BUCKET_PAGE
     ),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=summary_service.MAX_OFFSET),
     q: str | None = Query(default=None),
     status: str | None = Query(default=None),
     under: uuid.UUID | None = Query(default=None),
@@ -2005,7 +2022,13 @@ def _view(db: Session, user: User, object_type: ObjectType, view_id: uuid.UUID) 
 
 
 def _checked_summary(
-    db: Session, object_type: ObjectType, asked: SavedViewSummary | None
+    db: Session,
+    object_type: ObjectType,
+    asked: SavedViewSummary | None,
+    *,
+    user: User,
+    query: SavedViewQuery,
+    slots: readguard.Slots,
 ) -> dict[str, Any]:
     """**저장할 때 검사한다.** 안 하면 열었을 때 422 가 나는 뷰가 남고, 그때는 무엇이
     잘못됐는지 화면이 말해 줄 자리가 없다(그림이 안 뜰 뿐이다)."""
@@ -2016,13 +2039,15 @@ def _checked_summary(
     grain = asked.grain or None
     summary_service.check_grain(grain)
     summary_service.check_group(defs, asked.group_by, resolver, grain)
-    # 안 준 것과 빈 값은 「규칙대로」(ADR 0113) — 날짜 기준을 막대 · 건수 순으로 담으면 홈에
-    # 올린 「월별 추이」 가 건수 순 막대로 선다. 화면이 모양을 고르지 않고 저장하면 빈 값이다.
+    # 안 준 것과 빈 값은 「규칙대로」(ADR 0113) — 통계 응답의 `chart_hint` 와 같은
+    # 규칙이다. 날짜 기준을 막대 · 건수 순으로 담으면 홈에 올린 「월별 추이」 가 건수 순
+    # 막대로 선다. 화면이 모양을 고르지 않고 저장하면 빈 값이다.
     unset = {
         name
         for name in ("chart", "order")
         if name not in asked.model_fields_set or not getattr(asked, name)
     }
+    dated = False
     if unset:
         dated = summary_service.dated_axis(db, object_type, asked.group_by)
         if "chart" in unset:
@@ -2037,6 +2062,8 @@ def _checked_summary(
     if asked.split_by:
         summary_service.check_group(defs, asked.split_by, resolver, grain)
     summary_service.check_metric(defs, asked.metric, asked.metric_field)
+    if "chart" in unset and asked.split_by and not dated:
+        asked.chart = _hinted_chart(db, user, object_type, asked, query, slots)
     if asked.chart not in summary_service.CHART_KINDS:
         raise Conflict(
             code("OBJECTS", 48),
@@ -2044,6 +2071,93 @@ def _checked_summary(
             f"하나여야 합니다: {asked.chart}",
         )
     return asked.model_dump()
+
+
+#: 뷰 저장의 그림 모양 셈(`_hinted_chart`) — 질의 하나의 시간 상한(초). 그림 모양은 덤이라
+#: 목록 · 통계의 상한(`read_query_seconds`, 60초)까지 기다리지 않고, 넘으면 막대로 담는다.
+HINT_QUERY_SECONDS = 5.0
+
+
+def _hinted_chart(
+    db: Session,
+    user: User,
+    object_type: ObjectType,
+    asked: SavedViewSummary,
+    query: SavedViewQuery,
+    slots: readguard.Slots,
+) -> str:
+    """세부 기준이 있는 뷰의 「규칙대로」 모양 — 그 뷰의 조건 · 기준으로 한 번 세어
+    통계 응답의 `chart_hint` 를 그대로 쓴다: 세부 기준 값이 여덟(돌려 쓰는 색의 수)을
+    넘고 막대가 둘 이상이면 `heatmap`, 아니면 `bar`(수 하나 `count` 는 기준이 있는 뷰의
+    모양이 아니다 — 통계 패널도 막대로 그린다). 날짜 기준만 보고 막대로 채우던 때는 세부
+    기준이 증상 12종인 뷰가 쌓은 막대로 담겨 홈 · 장표에서 같은 색 증상이 생겼다
+    (2026-12-19 점검 M2).
+
+    화면은 보던 모양을 보내므로 여기를 지나는 것은 모양을 안 준 API · AI 의 저장이다.
+    셀 수 없으면(보는 사람에게 가려진 칸, 시간 상한, 빈자리 없음) 막대로 담는다 — 그림
+    모양 때문에 저장을 막지 않는다.
+
+    **저장을 무거운 읽기로 만들지 않는다.** 셈은 통계 한 번(무거운 질의 서넛)이라 기록
+    2,000만 건 타입이면 질의마다 통계의 상한(60초)까지 돌 수 있고, AI 가 몰아 저장하면
+    그대로 쌓인다(ADR 0048 이 막은 모양). 그래서 통계와 **같은 자리**(`readguard`, ADR 0080
+    — 화면 · 토큰이 따로)를 쥐고(다 찼으면 몇 초 기다렸다가 막대), 질의마다
+    `HINT_QUERY_SECONDS` 까지만 돈다. 셈은 읽기뿐이라 끝나면 세이브포인트를 **되돌린다** —
+    쥔 자리(트랜잭션 잠금)와 짧은 상한(`SET LOCAL`)이 저장의 나머지에 남지 않고, 끊긴 질의
+    뒤에도 저장이 이어진다."""
+    scope = scopes.as_scope(db, object_type).for_viewer(user)
+    ceiling = get_settings().read_query_seconds
+    seconds = min(HINT_QUERY_SECONDS, ceiling) if ceiling > 0 else HINT_QUERY_SECONDS
+
+    def counted() -> str:
+        # 목록 · 통계와 **같은 거르기**(`_filtered`) 위에 뷰의 조건을 얹는다 — 화면이
+        # 그 뷰를 열 때 세는 것과 같은 범위다.
+        stmt = _filtered(
+            db,
+            user,
+            scope,
+            SimpleNamespace(query_params=QueryParams()),  # type: ignore[arg-type]
+            q=query.q or None,
+            status=query.status or None,
+            year=None,
+        )
+        if query.conditions:
+            stmt = conditions.apply(
+                stmt,
+                scope.defs,
+                [conditions.of(one) for one in query.conditions],
+                paths.Resolver(db, scope, viewer=user),
+            )
+        # `_filtered` 가 건 읽기 상한(`querycap`) 위에 셈만의 짧은 상한.
+        db.execute(
+            text("SELECT set_config('statement_timeout', :limit, true)"),
+            {"limit": f"{max(10, int(seconds * 1000))}ms"},
+        )
+        return summary_service.summarize(
+            db,
+            scope,
+            stmt,
+            group_by=asked.group_by,
+            split_by=asked.split_by,
+            metric=asked.metric,
+            metric_field=None if asked.metric == "count" else asked.metric_field,
+            grain=asked.grain or None,
+            viewer=user,
+        ).chart_hint
+
+    try:
+        with db.begin_nested() as nested:
+            readguard.take(db, slots, "뷰 저장의 그림 모양 셈")
+            hint = counted()
+            # 읽기뿐이다 — 되돌려 쥔 자리와 짧은 상한을 함께 푼다(놓아 두면 둘 다 저장의
+            # 트랜잭션이 끝날 때까지 남는다).
+            nested.rollback()
+    except AppError:
+        return "bar"
+    except DBAPIError as caught:
+        if querycap.cancelled(caught) or querycap.temp_exceeded(caught):
+            return "bar"
+        raise
+    return "heatmap" if hint == "heatmap" else "bar"
 
 
 def _set_home(db: Session, user: User, row: SavedView, *, on_home: bool) -> None:
@@ -2264,6 +2378,7 @@ def list_views(
 def create_view(
     type_slug: str,
     payload: SavedViewWriteRequest,
+    request: Request,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> SavedViewOut:
@@ -2288,7 +2403,14 @@ def create_view(
         owner_user_id=user.id,
         workspace_id=workspace_id,
         query=payload.query.model_dump(),
-        summary=_checked_summary(db, object_type, payload.summary),
+        summary=_checked_summary(
+            db,
+            object_type,
+            payload.summary,
+            user=user,
+            query=payload.query,
+            slots=readguard.read_slots(request),
+        ),
     )
     db.add(row)
     db.flush()
@@ -2313,6 +2435,7 @@ def update_view(
     type_slug: str,
     view_id: uuid.UUID,
     payload: SavedViewPatchRequest,
+    request: Request,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> SavedViewOut:
@@ -2331,7 +2454,14 @@ def update_view(
         )
         row.query = payload.query.model_dump()
     if payload.summary is not None:
-        row.summary = _checked_summary(db, object_type, payload.summary)
+        row.summary = _checked_summary(
+            db,
+            object_type,
+            payload.summary,
+            user=user,
+            query=SavedViewQuery.model_validate(row.query or {}),
+            slots=readguard.read_slots(request),
+        )
     if payload.on_home is not None:
         _set_home(db, user, row, on_home=payload.on_home)
     if payload.home_position is not None:
@@ -2715,10 +2845,14 @@ def object_template(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> Response:
-    """빈 CSV — 헤더가 「무엇을 채워야 하는지」 를 말한다."""
+    """빈 CSV — 헤더가 「무엇을 채워야 하는지」 를 말한다. 받는 사람에게 가려진 칸(열람 제한,
+    ADR 0112)의 열은 없다 — 객체 내보내기와 같다."""
     object_type = _type(db, type_slug)
     _not_system(object_type, "일괄 입력하지")
-    defs = properties_of(db, object_type.id)
+    # 그 열이 있으면 받은 그대로 채워 올린 파일이 「볼 수 없는 칸」 으로 거절됐다
+    # (2026-12-19 점검).
+    hidden = viewlimits.limits_of(user).masked_keys(object_type.id)
+    defs = [one for one in properties_of(db, object_type.id) if one.key not in hidden]
     body = bulk.to_csv(bulk.export_columns(defs), [])
     return Response(
         body,
@@ -3110,8 +3244,19 @@ def list_objects(
         link_missing=link_missing,
         freshness=_freshness(db, _asked_types(request, scope)),
         next_cursor=next_cursor,
+        restricted_types=_restricted_types(user, scope),
         **_scope_tag(_asked_types(request, scope)),
     )
+
+
+def _restricted_types(user: User, scope: Scope) -> list[str]:
+    """그 사람에게 타입 규칙(열람 제한, ADR 0112)으로 가려진 범위의 타입 — 0건의 까닭과
+    「추가할 수 없음」 을 목록 답이 함께 싣는다. 싣지 않던 때는 가려진 사람의 화면이
+    「아직 아무것도 없습니다」 와 「생성」 을 보였고, 그 사람은 빈 타입으로 읽고 만들려다
+    403 을 받았다(2026-12-19 점검). 인터페이스를 `types=` 로 좁혀도 구현 타입 전부를 본다
+    — 화면이 구현 타입마다 표시를 단다. 규칙은 거르기가 이미 읽어 둔 것이라 질의가 없다."""
+    limits = viewlimits.limits_of(user)
+    return [one.slug for one in scope.types if limits.hides_type(one.id)]
 
 
 def _linked_cells(
@@ -3673,13 +3818,11 @@ def create_object(
     # **다시 보낸 만들기**(ADR 0107) — 권한 검사 뒤 · 값 잠금(`keylock`) 앞에서 키를 잠그고
     # 본다. 차례가 늘 같아 서로 기다리다 멈추지 않는다.
     scope = idempotency.object_create_scope(object_type.id)
-    # 막기를 넘는 사유(ADR 0121)가 없으면 지문에 넣지 않는다 — 그 칸이 생기기 전에 받은 같은
-    # 만들기와 지문이 같게.
+    # 막기를 넘는 사유(ADR 0121)는 지문에 넣지 않는다 — 만들기는 그 칸을 쓰지 않으므로
+    # (§2 — 처음 값으로 만든 뒤 수정한다) 사유만 다른 두 만들기는 같은 만들기이고, 그 칸이
+    # 생기기 전에 받은 같은 만들기와도 지문이 같다.
     request_digest = idempotency.digest(
-        payload.model_dump(
-            mode="json",
-            exclude={"flow_override_reason"} if payload.flow_override_reason is None else None,
-        )
+        payload.model_dump(mode="json", exclude={"flow_override_reason"})
     )
     if replay_key is not None:
         made = idempotency.claim(db, user, scope, replay_key, request_digest)
@@ -3688,6 +3831,7 @@ def create_object(
     key = normalize_key(object_type, payload.key)
     require_no_nul("이름", payload.label)
     require_no_nul("설명", payload.description)
+    require_year_order(payload.valid_from_year, payload.valid_to_year)
     defs = properties_of(db, object_type.id)
     properties = validate_properties(defs, payload.properties, apply_defaults=True)
     # **확인하기 전에 그 값을 잠근다**(`keylock`) — 안 잠그면 함께 온 두 요청(시간이 다 돼 다시
@@ -3705,7 +3849,8 @@ def create_object(
     require_unique_properties(
         db, object_type, defs, properties, owner_workspace_id=owner_workspace_id
     )
-    # 상태 흐름(ADR 0121) — 처음 값이 아니면 경고만은 받아 적고, 막기는 거절한다.
+    # 상태 흐름(ADR 0121) — 처음 값이 아니면 경고만은 받아 적고, 막기는 거절한다. 관리자
+    # 사유로도 넘지 않는다(§2 — 처음 값으로 만든 뒤 수정에서 사유를 적는다).
     flowed = flow_services.check(
         db,
         user,
@@ -3714,7 +3859,6 @@ def create_object(
         before=None,
         after=properties,
         creating=True,
-        override_reason=payload.flow_override_reason,
     )
 
     row = ObjectInstance(
@@ -3851,10 +3995,11 @@ def update_object(
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> ObjectSavedOut:
-    """보낸 칸만 고친다(`properties` 는 보낸 키만 지금 값에 병합). `base_updated_at`(마지막으로
-    읽은 `updated_at`)을 주면 그 뒤에 누가 저장했을 때 덮지 않고 409(OBJECTS-0162) — 다시 읽고
-    고친다. 답의 `rule_warnings` 는 고친 뒤 이 객체가 맞지 않는 데이터 규칙이다(ADR 0120 — 막지
-    않는다)."""
+    """보낸 칸만 고친다(`properties` 는 보낸 키만 지금 값에 병합, 유효 연도는 `null` 이면
+    비움). 지금 정의에 없는 저장값(지운 속성의 값)은 검사하지 않고 그대로 남긴다.
+    `base_updated_at`(마지막으로 읽은 `updated_at`)을 주면 그 뒤에 누가 저장했을 때 덮지 않고
+    409(OBJECTS-0162) — 다시 읽고 고친다. 답의 `rule_warnings` 는 고친 뒤 이 객체가 맞지 않는
+    데이터 규칙이다(ADR 0120 — 막지 않는다)."""
     object_type = _type(db, type_slug)
     # 식별자 · 유일 값을 바꾸면 **줄을 잠그기 전에** 그 값을 잠근다(`keylock` 의 차례).
     _hold_patch_values(db, user, object_type, object_id, payload)
@@ -3887,16 +4032,22 @@ def update_object(
         row.description = payload.description
     if payload.status is not None:
         row.status = require_choice(payload.status, OBJECT_STATUSES, what="상태")
-    if payload.valid_from_year is not None:
+    # 연도는 **보낸 칸이면 null 도 쓴다**(그쪽 끝이 열린다) — `None` 이면 건너뛰던 때는 「안
+    # 보냄」 과 「비움」 이 같아, 정한 끝 연도를 다시 비울 길이 없었다(200 인데 그대로,
+    # 2026-12-19 점검).
+    sent = payload.model_fields_set
+    if "valid_from_year" in sent:
         row.valid_from_year = payload.valid_from_year
-    if payload.valid_to_year is not None:
+    if "valid_to_year" in sent:
         row.valid_to_year = payload.valid_to_year
+    if {"valid_from_year", "valid_to_year"} & sent:
+        require_year_order(row.valid_from_year, row.valid_to_year)
 
     flowed = flow_services.Checked()
     if payload.properties is not None:
         defs = properties_of(db, object_type.id)
-        merged = merge_properties(row.properties or {}, payload.properties)
-        cleaned = validate_properties(defs, merged)
+        # 지금 정의에 없는 저장값(지운 속성의 값)은 검사에서 빼고 그대로 남긴다.
+        cleaned = patched_properties(defs, row.properties, payload.properties)
         require_refs_exist(db, defs, cleaned, row.properties or {}, user=user)
         require_unique_properties(
             db,
@@ -4521,35 +4672,91 @@ def object_references(
     )
 
 
+def _history_entry_out(one: history.Entry) -> HistoryEntryOut:
+    return HistoryEntryOut(
+        id=one.id,
+        at=one.at,
+        actor_label=one.actor_label,
+        action=one.action,
+        reason=one.reason,
+        kind=one.kind,
+        changes=one.changes,
+        relation=one.relation,
+        snapshot=SnapshotOut(**vars(one.snapshot)) if one.snapshot else None,
+        batch=HistoryBatchOut(**one.batch) if one.batch else None,
+        document=one.document,
+        run=HistoryRunOut(**one.run) if one.run else None,
+        evidence=one.evidence,
+    )
+
+
 @router.get("/{type_slug}/{object_id}/history", response_model=list[HistoryEntryOut])
 def object_history(
     type_slug: str,
     object_id: uuid.UUID,
+    request: Request,
+    response: Response,
     user: User = Depends(current_user),
     db: Session = Depends(get_db),
 ) -> list[HistoryEntryOut]:
     """이 객체의 이력 — 최근 것이 앞. **볼 수 있는 사람은 누구나** — 「이 값이 어디서
-    왔나」 는 그 값을 쓰는 사람의 물음이지 관리자의 물음이 아니다."""
+    왔나」 는 그 값을 쓰는 사람의 물음이지 관리자의 물음이 아니다.
+
+    **최근 것부터 쪽 상한까지**(화면 200 · API 토큰 2,000, ADR 0079) — 더 오래된 기록이 있으면
+    머리 `X-SP-Truncated: true` 와 다음 쪽의 `X-SP-Next-Before` 가 붙는다(`X-SP-Total` 은 전체
+    기록 수). 쪽으로 읽는 길은 `GET .../history/page` 다. 전에는 상한 없이 전부를 읽어, 관계
+    기록이 수만 건인 객체는 이력을 열 때마다 수십 MB 응답이 나갔다(2026-12-19 점검)."""
     object_type = _type(db, type_slug)
     row = _visible(db, user, object_type, object_id)
-    return [
-        HistoryEntryOut(
-            id=one.id,
-            at=one.at,
-            actor_label=one.actor_label,
-            action=one.action,
-            reason=one.reason,
-            kind=one.kind,
-            changes=one.changes,
-            relation=one.relation,
-            snapshot=SnapshotOut(**vars(one.snapshot)) if one.snapshot else None,
-            batch=HistoryBatchOut(**one.batch) if one.batch else None,
-            document=one.document,
-            run=HistoryRunOut(**one.run) if one.run else None,
-            evidence=one.evidence,
-        )
-        for one in history.history_of(db, row, viewer=user)
-    ]
+    page = history.history_page(db, row, viewer=user, limit=max_limit(request))
+    response.headers["X-SP-Total"] = str(page.total)
+    response.headers["X-SP-Truncated"] = "true" if page.next_before else "false"
+    if page.next_before is not None:
+        response.headers["X-SP-Next-Before"] = str(page.next_before)
+    return [_history_entry_out(one) for one in page.entries]
+
+
+@router.get("/{type_slug}/{object_id}/history/page", response_model=HistoryPageOut)
+def object_history_page(
+    type_slug: str,
+    object_id: uuid.UUID,
+    request: Request,
+    limit: int | None = Query(
+        default=None,
+        description="쪽 크기 — 기본 50, 화면(로그인 세션) 200 · API 토큰 2,000 까지(ADR 0079)",
+    ),
+    before: uuid.UUID | None = Query(
+        default=None,
+        description=(
+            "앞 쪽 응답의 `next_before` — 그 기록보다 오래된 것부터. 비우면 최근 것부터."
+        ),
+    ),
+    kind: str = Query(
+        default="all",
+        pattern="^(all|object|relation)$",
+        description=(
+            "`object` 는 값 기록(이 객체의 값 · 문서 · 첨부 · 문서 속 이름)만, "
+            "`relation` 은 관계 기록(이 객체가 한쪽 끝인 관계 · 링크 · 관계 제안)만"
+        ),
+    ),
+    user: User = Depends(current_user),
+    db: Session = Depends(get_db),
+) -> HistoryPageOut:
+    """이 객체의 이력을 **쪽으로** — 최근 것이 앞, `next_before` 가 있으면 더 오래된 기록이
+    있다. `total` 은 그 갈래의 전체 기록 수, `counts` 는 값 기록(`object`) · 관계 기록
+    (`relation`) 수 — 관계 기록이 많은 객체는 `kind=object` 로 값 기록만 넘긴다. 그 시점의
+    값(`snapshot`)은 지금 값에서 그 쪽까지만 거꾸로 되짚는다. 볼 수 있는 사람은 누구나."""
+    object_type = _type(db, type_slug)
+    row = _visible(db, user, object_type, object_id)
+    size = clamp_limit(limit, request)
+    page = history.history_page(db, row, viewer=user, limit=size, before=before, kind=kind)
+    return HistoryPageOut(
+        items=[_history_entry_out(one) for one in page.entries],
+        total=page.total,
+        counts=page.counts,
+        limit=size,
+        next_before=page.next_before,
+    )
 
 
 @router.get("/{type_slug}/{object_id}/evidence", response_model=ObjectEvidenceOut)
@@ -4564,7 +4771,8 @@ def object_evidence(
     이력과 같이 볼 수 있는 사람은 누구나."""
     object_type = _type(db, type_slug)
     row = _visible(db, user, object_type, object_id)
-    found = history.field_evidence(history.history_of(db, row, viewer=user))
+    # 값 기록만 — 관계 기록은 칸의 근거가 아니다(전에는 관계 기록 수만 건까지 다 읽었다).
+    found = history.field_evidence(history.history_of(db, row, viewer=user, kind="object"))
     return ObjectEvidenceOut(
         fields={name: FieldEvidenceOut(**one) for name, one in found.items()}
     )

@@ -73,11 +73,16 @@ BUNDLE_VIA = "묶음 가져오기"
 
 def _note_unfound(
     db: Session, bundle: BundleIn, batches: list[Batch], types: dict[str, ObjectType]
-) -> None:
+) -> tuple[str, Counter[tuple[str, str]]]:
     """**못 찾아 비운 참조 칸의 코드를 별칭 후보로**(ADR 0119) — 적용할 때만
     (`missing_refs=blank`). 코드마다 이 묶음에서 그것을 가리킨 줄 수로 덮는다 — 같은 파일을
     매일 다시 올려도 수가 불지 않는다. 이 원천이 전에 남긴 코드는 **이제 찾히는 것만** 뺀다
-    (묶음은 한 번에 일부만 보낸다). 실패해도 묶음은 그대로 간다(세이브포인트)."""
+    (묶음은 한 번에 일부만 보낸다). (원천 이름, 코드마다 줄 수).
+
+    여기서는 세기만 하고, 적는 것은 묶음이 **커밋한 뒤에** 따로 연 짧은 세션으로 한다(`run` →
+    `misses.record_sources`) — 이 트랜잭션 안에서 적던 때는 그 줄 잠금이 관계 · 문서 단계가
+    끝날 때까지 남아, 그 후보를 「연결」 하는 사람과 같은 코드를 못 찾은 동기화가 몇 분씩
+    멈췄다(2026-12-19 점검). 실패해도 묶음은 그대로다."""
     codes: Counter[tuple[str, str]] = Counter()
     for one in batches:
         object_type = types.get(one.type_slug)
@@ -93,13 +98,7 @@ def _note_unfound(
         origin.system if origin is not None else "",
         origin.pipeline if origin is not None else "",
     )
-    try:
-        with db.begin_nested():
-            misses.remember_sources(db, name, codes, settle="known")
-    except Exception:
-        log.warning(
-            "못 찾은 참조 코드를 별칭 후보로 남기지 못했습니다(%s)", name, exc_info=True
-        )
+    return name, codes
 
 
 @dataclass
@@ -127,6 +126,9 @@ class Outcome:
     run_id: uuid.UUID | None = None
     """적용한 판의 번호 — 되돌릴 자리(`bundles/undo.py`)."""
     applied: bool = False
+    unfound: tuple[str, Counter[tuple[str, str]]] | None = None
+    """못 찾아 비운 참조 칸의 코드(원천 이름, 코드마다 줄 수) — 커밋한 뒤에 별칭 후보로 적는다
+    (`_note_unfound`)."""
 
     @property
     def ok(self) -> bool:
@@ -255,6 +257,10 @@ def run(
     if not outcome.applied:
         # 롤백된 스냅샷을 가리키면 없는 되돌릴 자리를 약속하는 것이다.
         outcome.snapshot_id = None
+    elif outcome.unfound is not None:
+        # 못 찾은 코드는 커밋한 **뒤에** 따로 연 짧은 세션으로(`_note_unfound`).
+        name, codes = outcome.unfound
+        misses.record_sources(name, codes, settle="known")
     return outcome
 
 
@@ -445,7 +451,7 @@ def _stages(
         out.objects.append(Batch(batch.type_slug, planned_rows))
 
     if bundle.apply and bundle.missing_refs == "blank":
-        _note_unfound(db, bundle, out.objects, types)
+        out.unfound = _note_unfound(db, bundle, out.objects, types)
 
     for links in bundle.relations:
         source_type = types.get(links.type_slug)

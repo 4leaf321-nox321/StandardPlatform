@@ -490,6 +490,121 @@ def test_받을_때_허브가_적은_것을_떨어뜨리지_않는다(
     assert ok is True, report
 
 
+def test_허브의_기간_선과_고정된_계보_선도_받아_넣는다(
+    client: TestClient, admin: Signed, platform: None, tmp_path: Path
+) -> None:
+    """**허브 묶음에 기간 · 고정 선이 하나라도 있으면 쌍둥이 받기가 검사에서 멈췄다**(0.4.124
+    점검).
+
+    허브 내보내기는 유효 기간(ADR 0039)을 `valid_from` · `valid_to` 로, 계보 선의 고정(ADR
+    0041)을 `pinned_revision` · `pinned_at` 으로 싣는데, 키트 검사가 관계 행의 칸을 다섯 개로만
+    받아 「관계 행에 없는 칸 valid_from」 을 냈다 — 미리 보기 · 적용도 같은 검사에서 막혔다.
+    위의 받기 시험들은 관계 종류가 없는 묶음만 다뤄 이것을 못 봤다. 시험 DB 하나가 허브도
+    된다."""
+    tag = uuid.uuid4().hex[:6]
+    group, part, cad, mesh = f"hg{tag}", f"hp{tag}", f"hc{tag}", f"hm{tag}"
+    swap, derived = f"hs{tag}", f"hd{tag}"
+    made = bundle_import(
+        client,
+        admin,
+        {
+            "ontology": {
+                "groups": [{"slug": group, "label": "허브 묶음"}],
+                "types": [
+                    {
+                        "slug": part,
+                        "label": "부품",
+                        "nav_group_slug": group,
+                        "key_policy": "required",
+                    },
+                    {
+                        "slug": cad,
+                        "label": "도면",
+                        "nav_group_slug": group,
+                        "key_policy": "required",
+                        "properties": [{"key": "rev", "label": "개정", "data_type": "text"}],
+                        "revision_key": "rev",
+                    },
+                    {
+                        "slug": mesh,
+                        "label": "메시",
+                        "nav_group_slug": group,
+                        "key_policy": "required",
+                    },
+                ],
+                "relation_types": [
+                    {
+                        "slug": swap,
+                        "label": "대체",
+                        "effectivity": True,
+                        "src_type_slugs": [part],
+                        "dst_type_slugs": [part],
+                    },
+                    {
+                        "slug": derived,
+                        "label": "만든 것",
+                        "lineage_source": "src",
+                        "src_type_slugs": [cad],
+                        "dst_type_slugs": [mesh],
+                    },
+                ],
+            },
+            "objects": [
+                {
+                    "type_slug": part,
+                    "rows": [
+                        {"key": "P-1", "label": "옛 부품"},
+                        {"key": "P-2", "label": "새 부품"},
+                    ],
+                },
+                {"type_slug": cad, "rows": [{"key": "C-1", "label": "도면 하나", "rev": "B"}]},
+                {"type_slug": mesh, "rows": [{"key": "M-1", "label": "메시 하나"}]},
+            ],
+            "relations": [
+                {
+                    "type_slug": part,
+                    "rows": [
+                        {
+                            "src": "P-1",
+                            "relation": swap,
+                            "dst": "P-2",
+                            "valid_from": "2026-03-01",
+                        }
+                    ],
+                },
+                {
+                    "type_slug": cad,
+                    "rows": [{"src": "C-1", "relation": derived, "dst": "M-1"}],
+                },
+            ],
+            "apply": True,
+        },
+    )
+    assert made["applied"] is True, made
+    token = _token(client, admin)
+
+    run = tmp_path / "pulled"
+    pipeline.cmd_pull(run, hub=SERVER, hub_token=token, group=group)
+    rows = [
+        row
+        for file in sorted((run / "relations").glob("*.json"))
+        for row in json.loads(file.read_text(encoding="utf-8"))["rows"]
+    ]
+    # 허브가 기간과 고정을 실어 보냈다 — 이 시험이 그 칸을 다룬다는 것부터.
+    assert any(row.get("valid_from") == "2026-03-01" for row in rows), rows
+    assert any(row.get("pinned_revision") == "B" and row.get("pinned_at") for row in rows), (
+        rows
+    )
+
+    ok, report = pipeline.cmd_validate(run)
+    assert ok is True, report
+    assert "관계 행에 없는 칸" not in report
+    ok, summary = pipeline.cmd_preview(run, server=SERVER, token=token)
+    assert ok is True, summary
+    ok, summary = pipeline.cmd_apply(run, server=SERVER, token=token)
+    assert ok is True, summary
+
+
 def test_백필_칸을_실행_폴더에서_켠다(
     client: TestClient, admin: Signed, platform: None, tmp_path: Path
 ) -> None:
@@ -788,12 +903,16 @@ def test_묶음의_문서_본문은_객체를_식별자로_찾고_문서_칸만_
 
 
 def test_플랫폼_칸_목록은_한_벌이다() -> None:
-    """키트 검사 · 플랫폼 정의 검사 · 일괄 입력의 고정 열 — 어긋나면 한쪽만 통과한다."""
-    from app.modules.objects.bulk import FIXED_COLUMNS
+    """키트 검사 · 플랫폼 정의 검사 · 일괄 입력의 고정 열 — 어긋나면 한쪽만 통과한다.
+
+    관계 행도 같다 — 키트가 다섯 칸만 받던 때는 플랫폼 묶음 입력이 받는 기간 · 고정 칸이 든
+    허브 묶음이 키트 검사에서 막혔다(0.4.124 점검)."""
+    from app.modules.objects.bulk import FIXED_COLUMNS, RELATION_RESERVED
     from app.modules.ontology.services import RESERVED_PROPERTY_KEYS
 
     assert tuple(RESERVED_PROPERTY_KEYS) == tuple(FIXED_COLUMNS)
     assert tuple(pipeline.RESERVED_ROW_KEYS) == tuple(FIXED_COLUMNS)
+    assert tuple(pipeline.RELATION_FIELDS) == tuple(RELATION_RESERVED)
 
 
 def test_이름_없이_식별자만_있는_고치기_행도_미리_보기_적용이_받는다(

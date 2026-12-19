@@ -118,9 +118,37 @@ def run(
             one.period: one.count for one in counts(mine, [], ("period",)) if one.period
         }
         all_by = {one.period: one.count for one in counts(ask, [], ("period",)) if one.period}
-        dated = sorted(all_by)
+        # 그 뒤 기간(그럴듯한 해 뒤 — 「종료 없음」 9999-12-31)은 줄의 끝을 정하지 않는다
+        # (`query.drawn`). 9999년의 마지막 기간은 다음이 없어 예전에는 500 이었다.
+        dated, later = query.drawn(all_by)
+        if later:
+            caveats.add(
+                "later_excluded",
+                f"{axes.PLAUSIBLE_END.year}년부터의 기간(「종료 없음」 을 9999-12-31 로 적은 "
+                "값 · 날짜 오타일 수 있다)은 기간별 몫에 싣지 않았습니다.",
+                level="info",
+                count=sum(all_by[when] for when in later),
+            )
         if dated:
-            for when in query.dense(dated[0], axes.next_period(dated[-1], grain), grain):
+            # 기간 상한을 넘으면 최근 쪽 상한 안의 첫 기록부터(`query.line_periods`) — 그
+            # 앞(날짜를 모를 때 적는 1970-01-01 같은 값)은 기간별 몫에 싣지 않고 주의로
+            # 말한다. 예전에는 앞에서부터 상한에서 끊겨 최근 기간이 빠졌다(2026-12-19 점검).
+            line = query.line_periods(
+                dated[0], axes.next_period(dated[-1], grain), grain, dated
+            )
+            ahead = [when for when in dated if line and when < line[0]]
+            if ahead:
+                caveats.add(
+                    "earlier_excluded",
+                    f"기간이 상한({query.MAX_PERIODS:,}기간)을 넘어 최근 쪽만 기간별 몫에 "
+                    "실었습니다 — 그 앞의 기록(가장 이른 기간 "
+                    f"{axes.period_label(ahead[0].isoformat(), grain)})은 기간별 몫에 싣지 "
+                    "않았습니다. 날짜를 모를 때 입력하는 1970-01-01 · 0001-01-01 같은 값일 "
+                    "수 있습니다.",
+                    level="info",
+                    count=sum(all_by[when] for when in ahead),
+                )
+            for when in line:
                 whole = all_by.get(when, 0)
                 points.append(
                     ProfilePointOut(

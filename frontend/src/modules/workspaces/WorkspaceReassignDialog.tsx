@@ -75,8 +75,11 @@ export function WorkspaceReassignDialog({ source, all, onClose, onDone }: Props)
         if (cancelled) return
         setContents(found)
         // 있는 것만 미리 골라 둔다. 0 건까지 켜 두면 「무엇이 실제로 옮겨지나」 가
-        // 체크 표시에서 안 읽힌다.
-        setPicked(new Set(found.filter((one) => one.count > 0).map((one) => one.kind)))
+        // 체크 표시에서 안 읽힌다. 받을 부서에 무엇을 넓히는 종류(`opt_in` — 열람 제한)는
+        // 사람이 계획의 넓어지는 범위를 읽고 고른다.
+        setPicked(
+          new Set(found.filter((one) => one.count > 0 && !one.opt_in).map((one) => one.kind)),
+        )
       })
       .catch((caught: unknown) => {
         if (!cancelled) setError(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
@@ -254,6 +257,9 @@ export function WorkspaceReassignDialog({ source, all, onClose, onDone }: Props)
                         />
                         {one.label} {one.count}건
                       </label>
+                      {one.hint && one.count > 0 && (
+                        <p className="text-muted-foreground ml-6 text-xs">{one.hint}</p>
+                      )}
                     </li>
                   ))}
                 </ul>

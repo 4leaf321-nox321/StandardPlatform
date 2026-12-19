@@ -263,8 +263,8 @@ class MetricAlert(Base):
     last_run_id: Mapped[uuid.UUID | None] = mapped_column(PgUUID(as_uuid=True), nullable=True)
     """마지막으로 본 지표 실행. 외래키를 걸지 않는다 — `current_run_id` 와 같은 이유."""
     last_status: Mapped[str | None] = mapped_column(String(20), nullable=True)
-    """`ok` · `failed`. 실패는 처음 한 번만 알린다(같은 실패를 밤마다 알리면 종이 잡음이
-    된다)."""
+    """`ok` · `failed` · `hidden`(지표가 주인에게 가려져 — 열람 제한 — 확인을 건너뛰었다,
+    `alerts.py`). 실패는 처음 한 번만 알린다(같은 실패를 밤마다 알리면 종이 잡음이 된다)."""
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     saved_id: Mapped[uuid.UUID | None] = mapped_column(
         PgUUID(as_uuid=True),
@@ -507,7 +507,9 @@ class MetricAnalysisResult(Base):
 
     **누가 보나** — 남긴 수는 남긴 사람에게 보이던 부서의 셀로 센 것이다. 그보다 좁게 보는
     사람에게 보이면 못 볼 부서의 수가 샌다. 그래서 남길 때 보이던 범위(`scope`)를 함께 적고,
-    그 범위를 다 보는 사람에게만 연다.
+    그 범위를 다 보는 사람에게만 연다. 이름 · 조합도 남긴 사람의 눈으로 풀었으므로(커버리지의
+    빈 칸 · 기준 값의 이름) 남긴 사람에게 걸리던 열람 제한(`view_limits`)도 적고, 남긴 사람이
+    보던 것을 다 보는 사람에게만 연다(`kept.opens`).
     """
 
     __tablename__ = "metric_analysis_results"
@@ -535,6 +537,10 @@ class MetricAnalysisResult(Base):
     """분석 경로의 응답 그대로 — 화면이 같은 보기로 다시 그린다."""
     scope: Mapped[list[str] | None] = mapped_column(JSONB, nullable=True)
     """남길 때 보이던 부서(id 글자) — NULL 이면 모든 부서를 보던 사람이 남겼다."""
+    view_limits: Mapped[dict[str, Any] | None] = mapped_column(JSONB, nullable=True)
+    """남긴 사람에게 걸리던 열람 제한(ADR 0112) — `{types, rows, masked, mine}`(`kept.py`).
+    목록이 비었으면 하나도 안 걸리던 사람이 남겼다. NULL 은 이 칸이 생기기 전에 남긴 것이라
+    누구의 눈인지 모른다 — 열람 제한이 하나도 안 걸리는 사람만 연다."""
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), nullable=False
     )

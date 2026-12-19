@@ -29,7 +29,7 @@ from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query
 from pydantic import BaseModel, Field
-from sqlalchemy import delete, select
+from sqlalchemy import delete, exists, select
 from sqlalchemy.orm import Session
 
 from app.database import get_db
@@ -44,7 +44,7 @@ from app.modules.objects.models import (
 from app.modules.objects.services import require_no_nul
 from app.modules.ontology import managed
 from app.modules.ontology.models import ObjectType, PropertyDef
-from app.shared import audit
+from app.shared import audit, querycap
 from app.shared.auth import current_user
 from app.shared.errors import Conflict, NotFound, code
 from app.shared.permissions import visible_owner_clause
@@ -263,11 +263,7 @@ def put_document(
     # 같다.
     managed.require_objects_editable(object_type, what="문서를 고치지")
     definition = _definition(db, object_type, key)
-    found = db.scalar(
-        select(ObjectDocument)
-        .where(ObjectDocument.object_id == row.id, ObjectDocument.key == key)
-        .with_for_update()
-    )
+    found = lock_document(db, row.id, key)
     now_revision = found.revision if found is not None else 0
     if payload.base_revision != now_revision:
         raise Conflict(
@@ -283,6 +279,32 @@ def put_document(
     db.commit()
     db.refresh(found)
     return _out(db, definition, found, True)
+
+
+def lock_document(db: Session, object_id: uuid.UUID, key: str) -> ObjectDocument | None:
+    """지금 문서를 잠가 읽는다 — **아직 없으면 객체 행을 잠근 뒤 다시 읽는다.**
+
+    있는 문서는 그 행의 잠금(`FOR UPDATE`)이 늦게 온 쪽을 세운다. 없는 문서는 잠글 행이 없어,
+    빈 문서에 둘이 함께 처음 저장하면 둘 다 「판 0」 을 보고 둘 다 새 행을 넣었다 — 늦은 쪽은
+    「먼저 바뀌었습니다」(409) 대신 기본 키 충돌로 500 을 받았다(2026-12-19 점검 F10). 객체
+    행을 먼저 잠그면 늦은 쪽은 앞사람이 커밋할 때까지 기다렸다가 그 판을 본다. 잠금은
+    `FOR NO KEY UPDATE` — 문서를 쓰면 어차피 객체의 「고친 때」 를 고쳐 같은 잠금을 잡고, 그
+    객체를 가리키는 줄(관계 · 첨부)을 넣는 일은 막지 않는다. 이미 있는 문서를 고칠 때는 질의가
+    더 늘지 않는다."""
+    stmt = (
+        select(ObjectDocument)
+        .where(ObjectDocument.object_id == object_id, ObjectDocument.key == key)
+        .with_for_update()
+    )
+    found = db.scalar(stmt)
+    if found is not None:
+        return found
+    db.execute(
+        select(ObjectInstance.id)
+        .where(ObjectInstance.id == object_id)
+        .with_for_update(key_share=True)
+    )
+    return db.scalar(stmt)
 
 
 def write_body(
@@ -305,11 +327,7 @@ def write_body(
     적으면
     묶음 되돌리기가 이 묶음이 만든 객체를 「그 뒤에 고쳐졌다」 로 보고 안 지웠다(0.4.106)."""
     if found is None:
-        found = db.scalar(
-            select(ObjectDocument)
-            .where(ObjectDocument.object_id == row.id, ObjectDocument.key == key)
-            .with_for_update()
-        )
+        found = lock_document(db, row.id, key)
     require_no_nul("문서 본문", body)
     require_no_nul("고친 까닭", note)
     body = body.replace("\r\n", "\n")
@@ -450,9 +468,19 @@ def mentions(
     db: Session = Depends(get_db),
 ) -> list[MentionOut]:
     """이 객체를 언급한 문서 — **볼 수 있는 것만**, 이름 순. 원 표(부서 · 계정) 객체는 행이
-    없어 링크가 있어도 여기 안 모인다."""
+    없어 링크가 있어도 여기 안 모인다. 문서 속성을 지운 문서도 안 모인다 — 본문 · 링크는
+    남지만(같은 키로 다시 만들면 돌아오게) 그동안 그 문서는 열 수 없다(OBJECTS-0148). 화면 ·
+    MCP 가 쓰는 새 경로(`GET /api/mentions/objects/{id}`)와 같다."""
+    # 축 객체 하나를 수천 편이 링크할 수 있다 — 이 요청의 질의마다 시간 상한(ADR 0031).
+    querycap.cap(db)
     object_type = _type(db, type_slug)
     row = _visible(db, user, object_type, object_id)
+    defined = exists().where(
+        PropertyDef.owner_kind == "type",
+        PropertyDef.owner_id == ObjectInstance.type_id,
+        PropertyDef.key == ObjectDocumentMention.key,
+        PropertyDef.data_type == "document",
+    )
     found = db.execute(
         select(ObjectDocumentMention.key, ObjectInstance, ObjectType)
         .join(ObjectInstance, ObjectInstance.id == ObjectDocumentMention.object_id)
@@ -461,6 +489,7 @@ def mentions(
             ObjectDocumentMention.target_id == row.id,
             ObjectInstance.deleted_at.is_(None),
             visible_owner_clause(user, ObjectInstance.owner_workspace_id),
+            defined,
         )
         .order_by(ObjectInstance.label, ObjectDocumentMention.key)
     ).tuples()

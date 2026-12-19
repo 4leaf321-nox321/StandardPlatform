@@ -7,7 +7,8 @@
 - 목록 · 스키마는 「검증 뒤 바뀜」 을 늘, 「미검증」 은 그 갈래에 검증이 하나라도 있을
   때만 싣는다.
 - 바뀐 것은 확인할 수 있는 사람의 홈 「남은 일」 에, 정의 가져오기는 검증된 타입을
-  건드리면 경고.
+  건드리면 경고. 열람 제한에 가려진 타입 · 지표는 그 사람의 홈 · 목록에 안 든다.
+- 검증은 화면이 읽은 뜻의 지문을 함께 보낸다 — 그 사이 뜻이 바뀌었으면 거절한다.
 """
 
 from __future__ import annotations
@@ -18,13 +19,18 @@ from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import delete, event, insert, select
 from sqlalchemy.orm import Session
 
+from app.database import engine
 from app.modules.audit.models import AuditEntry
 from app.modules.checks.models import DefinitionCheck
+from app.modules.metrics.models import MetricDef
+from app.modules.ontology.models import ObjectType, ViewRestriction
+from app.shared.errors import code
 from tests.api.conftest import Signed, maintenance_counts
 from tests.api.test_ontology import _make_property, _make_type
+from tests.api.test_view_scope import _elsewhere
 
 PATH = "/api/definition-checks"
 
@@ -218,3 +224,168 @@ def test_정의_가져오기가_검증된_타입의_뜻을_건드리면_경고�
     assert warnings([{**base, "icon": "gear", "properties": [line]}]) == [], (
         "아이콘은 뜻이 아니다"
     )
+
+
+@pytest.fixture
+def no_rules(db: Session) -> Iterator[None]:
+    """열람 제한 규칙은 설치 전체에 걸린다 — 시험 사이에 남기지 않는다."""
+    db.execute(delete(ViewRestriction))
+    db.commit()
+    yield
+    db.execute(delete(ViewRestriction))
+    db.commit()
+
+
+def _home_item(client: TestClient, who: Signed) -> dict[str, Any] | None:
+    got = client.get("/api/server/maintenance", headers=who.headers)
+    assert got.status_code == 200, got.text
+    return next((one for one in got.json() if one["key"] == "definition_checks"), None)
+
+
+def test_열람_제한에_가려진_타입_지표는_홈_남은_일에_이름도_수도_안_나간다(
+    client: TestClient, admin: Signed, manager: Signed, clean: None, no_rules: None
+) -> None:
+    """먼 부서만 보게 한 타입 · 지표가 「검증 뒤 바뀜」 이 돼도, 그것이 안 보이는 부서 관리자의
+    홈 「남은 일」 에는 그 이름 · 수 · 링크가 안 나간다 — 바뀐 것 목록과 같은 거르기. 지표는 그
+    사람에게 없는 것이고(ADR 0112), 타입은 홈의 첫 안내에 가려진 타입을 싣지 않는다."""
+    far = _elsewhere(client, admin)
+    tag = uuid.uuid4().hex[:6]
+    hidden = _make_type(client, admin, label=f"가 신규 프로젝트 {tag}", key_policy="optional")
+    shown = _make_type(client, admin, label=f"나 협력사 {tag}", key_policy="optional")
+    metric = _metric(client, admin, f"가 월 접수 {tag}")
+    detail = client.get(f"/api/metrics/{metric}", headers=admin.headers)
+    assert detail.status_code == 200, detail.text
+    for kind, slug in (("type", hidden), ("type", shown), ("metric", metric)):
+        assert _check(client, admin, kind, slug, "기획팀 확인").status_code == 200
+    for slug in (hidden, detail.json()["source_type_slug"]):
+        made = client.post(
+            "/api/ontology/view-restrictions",
+            json={"type_slug": slug, "kind": "type", "workspaces": [far]},
+            headers=admin.headers,
+        )
+        assert made.status_code == 201, made.text
+    for slug in (hidden, shown):
+        patched = client.patch(
+            f"/api/ontology/types/{slug}",
+            json={"description": "검증한 뒤 뜻을 바꿈"},
+            headers=admin.headers,
+        )
+        assert patched.status_code == 200, patched.text
+    patched = client.patch(
+        f"/api/metrics/{metric}", json={"description": "분모를 바꿈"}, headers=admin.headers
+    )
+    assert patched.status_code == 200, patched.text
+
+    everything = _home_item(client, admin)
+    assert everything is not None and everything["count"] == 3, "시스템 관리자는 다 본다"
+
+    mine = _home_item(client, manager)
+    assert mine is not None, "보이는 바뀐 정의는 그대로 홈에 선다"
+    assert mine["count"] == 1 and mine["link"] == f"/o/{shown}", mine
+    assert f"나 협력사 {tag}" in mine["label"], mine["label"]
+    assert "신규 프로젝트" not in mine["label"] and "월 접수" not in mine["label"], mine[
+        "label"
+    ]
+    listed = client.get(f"{PATH}/changed", headers=manager.headers)
+    assert [one["slug"] for one in listed.json()] == [shown], "목록과 홈이 같은 것을 센다"
+
+
+def test_검토하는_사이_뜻이_바뀌면_읽은_지문으로_한_검증은_거절되고_아무것도_안_남는다(
+    client: TestClient, admin: Signed, manager: Signed, db: Session, clean: None
+) -> None:
+    """부서 관리자가 지표 상세를 연 뒤(지문 F1) 시스템 관리자가 정의를 바꾸면(F2), F1 로
+    실행한 검증은 409 — 본 적 없는 뜻이 그 사람 이름으로 「검증됨」 이 되지 않는다. 다시 검증도
+    같다."""
+    slug = _metric(client, admin, "월 접수")
+    metric_id = db.scalar(select(MetricDef.id).where(MetricDef.slug == slug))
+    assert metric_id is not None
+    read = client.get(f"{PATH}/metric/{slug}", headers=manager.headers).json()
+    assert read["state"] == "unchecked" and len(read["fingerprint"]) == 64
+
+    def checking(note: str, fingerprint: str) -> Any:
+        return client.put(
+            f"{PATH}/metric/{slug}",
+            json={"note": note, "expected_fingerprint": fingerprint},
+            headers=manager.headers,
+        )
+
+    def describe(text: str) -> None:
+        got = client.patch(
+            f"/api/metrics/{slug}", json={"description": text}, headers=admin.headers
+        )
+        assert got.status_code == 200, got.text
+
+    describe("분모는 접수 완료 건만")
+    late = checking("품질 회의", read["fingerprint"])
+    assert late.status_code == 409, late.text
+    assert late.json()["error"]["code"] == code("CHECKS", 4)
+    assert (
+        db.scalar(select(DefinitionCheck).where(DefinitionCheck.target_id == metric_id))
+        is None
+    )
+    assert (
+        db.scalars(
+            select(AuditEntry).where(
+                AuditEntry.action == "definition.check", AuditEntry.target_id == metric_id
+            )
+        ).first()
+        is None
+    ), "거절한 검증은 이력에도 안 남는다"
+
+    again = client.get(f"{PATH}/metric/{slug}", headers=manager.headers).json()
+    assert again["fingerprint"] != read["fingerprint"]
+    done = checking("품질 회의", again["fingerprint"])
+    assert done.status_code == 200, done.text
+    assert (
+        done.json()["state"] == "checked"
+        and done.json()["fingerprint"] == again["fingerprint"]
+    )
+
+    describe("분모는 접수 완료 건만, 취소 제외")
+    stale = checking("다시 봄", again["fingerprint"])
+    assert stale.status_code == 409, stale.text
+    view = client.get(f"{PATH}/metric/{slug}", headers=manager.headers).json()
+    assert view["state"] == "changed" and view["note"] == "품질 회의", "옛 확인은 그대로다"
+
+
+def test_처음_검증이_함께_들어와도_한_줄로_덮고_오류가_아니다(
+    client: TestClient, admin: Signed, manager: Signed, db: Session, clean: None
+) -> None:
+    """둘 다 「아직 없음」 을 본 뒤 새 줄을 넣는 경쟁 — 이 요청이 줄을 넣기 직전에 다른 연결이
+    같은 대상의 줄을 먼저 넣고 커밋한 꼴을 만든다. 유일 제약 위반(500)이 아니라 늦은 쪽이
+    덮는다(다시 확인과 같다)."""
+    slug = _make_type(client, admin, label="설비 이력", key_policy="optional")
+    type_id = db.scalar(select(ObjectType.id).where(ObjectType.slug == slug))
+    assert type_id is not None
+    raced = {"done": False}
+
+    def first_wins(*args: Any) -> None:
+        statement = str(args[2])
+        if raced["done"] or not statement.lstrip().upper().startswith(
+            "INSERT INTO DEFINITION_CHECKS"
+        ):
+            return
+        raced["done"] = True
+        with engine.begin() as other:
+            other.execute(
+                insert(DefinitionCheck).values(
+                    id=uuid.uuid4(),
+                    kind="type",
+                    target_id=type_id,
+                    fingerprint="0" * 64,
+                    note="먼저 실행한 사람",
+                )
+            )
+
+    event.listen(engine, "before_cursor_execute", first_wins)
+    try:
+        done = _check(client, manager, "type", slug, "늦게 실행한 사람")
+    finally:
+        event.remove(engine, "before_cursor_execute", first_wins)
+    assert raced["done"], "줄을 넣기 직전에 끼어들지 못했다 — 시험이 경쟁을 만들지 못한 것"
+    assert done.status_code == 200, done.text
+    assert done.json()["state"] == "checked" and done.json()["note"] == "늦게 실행한 사람"
+    rows = list(
+        db.scalars(select(DefinitionCheck).where(DefinitionCheck.target_id == type_id))
+    )
+    assert [one.note for one in rows] == ["늦게 실행한 사람"]

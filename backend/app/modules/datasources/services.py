@@ -5,8 +5,9 @@
     칸 대응   바깥 열 → key · label · description · alias · properties.<키>. 값 대응표
               (`values`)가 있으면 코드를 우리 고를 값으로(`"C" → "상용"`). 표에 없는 값은
               **오류 행**이다(`values_strict`, 기본 참) — 조용히 통과시키면 고를 값이 오염된다.
-    다시 찾기 이 소스의 외부 식별자(별칭 `source:<slug>`) → 우리 식별자 → 별칭·이름. 겹치면
-              오류 행. 찾은 것은 행에 `id` 를 박아 일괄 입력가 그 객체를 고치게 한다.
+    다시 찾기 이 소스의 외부 식별자(별칭 `source:<slug>`) → 우리 식별자 → 별칭·이름(행에
+              식별자가 있으면 식별자가 빈 객체만). 겹치면 오류 행. 찾은 것은 행에 `id` 를 박아
+              일괄 입력가 그 객체를 고치게 한다. 이번에 온 행의 것만 읽는다.
     뒷정리    적용 뒤 외부 식별자를 별칭으로 남기고, 켜 두었으면 이번에 안 온 것을 「사용
               중지」 로.
 
@@ -16,6 +17,7 @@
 from __future__ import annotations
 
 import logging
+import unicodedata
 import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
@@ -24,7 +26,8 @@ from functools import partial
 from typing import Any
 
 import httpx
-from sqlalchemy import event, func, select, tuple_, update
+from sqlalchemy import String, bindparam, event, func, literal_column, select, tuple_, update
+from sqlalchemy.dialects.postgresql import ARRAY
 from sqlalchemy.orm import Session, aliased, load_only
 from sqlalchemy.sql.elements import ColumnElement
 
@@ -51,16 +54,21 @@ from app.modules.jobs.models import Job
 from app.modules.notifications import services as notifications
 from app.modules.objects import aliases, bulk, misses
 from app.modules.objects import edges as edge_rule
-from app.modules.objects.models import ObjectAlias, ObjectInstance, ObjectRelation
+from app.modules.objects.models import (
+    ObjectAlias,
+    ObjectInstance,
+    ObjectRelation,
+    label_norm_sql,
+)
 from app.modules.objects.schemas import ImportRowOut
-from app.modules.objects.services import properties_of
+from app.modules.objects.services import NUL, normalize_key, properties_of
 from app.modules.ontology import managed
 from app.modules.ontology.interfaces import load_ends
 from app.modules.ontology.models import DETACHED_KINDS, ObjectType, PropertyDef, RelationType
 from app.shared import audit, extensions, singleton
 from app.shared.batches import any_of
 from app.shared.batches import chunks as id_batches
-from app.shared.errors import AppError, Conflict, code
+from app.shared.errors import AppError, Conflict, NotFound, code
 from app.shared.permissions import require_owner_edit
 from app.shared.text import compare_key
 
@@ -363,6 +371,13 @@ def _empty(value: Any) -> bool:
     return value is None or value == "" or value == []
 
 
+def _has_nul(value: Any) -> bool:
+    """바깥 값(글자 · 글자 목록)에 NUL(`\\x00`)이 들었나 — DB 가 글자로 받지 않는다."""
+    if isinstance(value, list):
+        return any(_has_nul(one) for one in value)
+    return isinstance(value, str) and NUL in value
+
+
 def map_row(
     mapping: Mapping,
     raw: dict[str, Any],
@@ -376,17 +391,57 @@ def map_row(
     거울이어도 **비우지 않는 것**: 식별자 · 이름 · 상태(빈 값에 뜻이 없다), 그리고 `keep`
     (필수 속성) — 비우면 그 줄이 「값이 필요합니다」 오류가 되고, 오류 한 줄이 묶음 전체를
     막는다. 별칭 열이 있는데 별칭이 하나도 없으면 별칭을 비운다(뺀 것을 뺀다).
+
+    **바깥 식별자가 너무 길면 오류 행이다** — 외부 식별자는 비교키 그대로 별칭 칸(200자)에
+    남는다. 예전에는 길이를 안 보고 넘겨, 경로 · URL 모양 식별자 한 줄에 그 조각이 커밋 직전
+    DB 에서 거절되어(`StringDataRightTruncation`) 반영되지 않았고, 기록에는 어느 행인지 없이
+    「도중에 멈췄습니다」 만 남았다 — 계획은 통과해 정기 동기화가 매번 같은 자리에서
+    멈췄다(2026-12-19 점검). **NUL(`\\x00`)이 든 값도 오류 행이다** — DB 가 글자로 받지
+    않아, 그 값을 묻는 질의(다시 찾기는 받은 이름 · 식별자를 DB 에 묻는다) · 저장 · 실행
+    기록이 통째로 거절돼 같은 말만 남았다. 오류 행의 말에는 그 값을 싣지 않는다(실행 기록도
+    못 담는다).
     """
     external = _text(odata.pick(raw, mapping.external_key)).strip()
     if not external:
         return Mapped(
             external_id="", error=f"바깥 식별자({mapping.external_key})가 비어 있습니다."
         )
+    if NUL in external:
+        # NUL 은 DB 가 글자로 받지 않아 질의 · 저장 · 실행 기록이 통째로 거절된다 — 기록에 실을
+        # 모양에서도 뺀다.
+        return Mapped(
+            external_id=external.replace(NUL, "")[:40],
+            error=(
+                f"바깥 식별자({mapping.external_key})에 보이지 않는 NUL 문자(\\x00)가 들어 "
+                "있습니다 — 외부 식별자로 남길 수 없습니다. 원천에서 그 문자를 삭제하세요."
+            ),
+        )
+    length = len(compare_key(external))
+    if length > aliases.MAX_VALUE:
+        return Mapped(
+            external_id=f"{external[:40]}…",
+            error=(
+                f"바깥 식별자({mapping.external_key})가 {aliases.MAX_VALUE}자를 넘습니다"
+                f"({length:,}자) — 다음 동기화가 같은 객체를 다시 찾을 외부 식별자로 남길 수 "
+                "없습니다. 원천에서 더 짧은 식별자 열을 바깥 식별자(external_key)로 "
+                "대응하세요."
+            ),
+        )
     out: dict[str, Any] = {}
     alias_values: list[str] = []
     alias_mapped = False
     for column in mapping.columns:
         value = odata.pick(raw, column.source)
+        if _has_nul(value):
+            # 같은 까닭 — 그 값을 묻는 질의 · 저장 · 실행 기록이 통째로 거절된다. 말에는 값을
+            # 싣지 않는다.
+            return Mapped(
+                external_id=external,
+                error=(
+                    f"{column.source}: 값에 보이지 않는 NUL 문자(\\x00)가 들어 있습니다 — "
+                    "DB 에 저장할 수 없는 글자입니다. 원천에서 그 문자를 삭제하세요."
+                ),
+            )
         if column.values is not None and not _empty(value):
             key = _text(value)
             if key in column.values:
@@ -460,6 +515,44 @@ def _carry_core(mapped: list[Mapped], raws: list[dict[str, Any]]) -> None:
         ]
 
 
+def _mark_repeats(mapped: list[Mapped]) -> None:
+    """**받은 행끼리 바깥 식별자가 겹치면** 뒤의 행을 오류 행으로 — 이미 있는 객체든 새것이든.
+
+    예전에는 받은 행끼리 견주지 않았다. 식별자(key)를 대응하지 않은 소스는 일괄 입력도 행
+    사이를 안 봐서, 원천이 쪽을 넘기는 동안 정렬이 흔들려 V-7 을 두 쪽에 한 번씩 주면 첫
+    동기화가 같은 것을 둘 만들고(외부 식별자는 하나에만 붙는다) 그 뒤로는 「같은 id 가 N행에도
+    있습니다」 로 매번 막혔다 — 외부 식별자가 없는 둘째 객체는 어느 소스에도 묶이지 않은 채
+    남아 사용 중지 대상에도 들지 않았다(2026-12-19 점검).
+
+    오류 행은 다른 행 오류처럼 적용을 막는다 — 겹쳐 온 원천은 대개 다른 행 하나를 빠뜨렸고
+    (쪽이 밀렸다), 그것으로 「안 온 것을 사용 중지」 하면 멀쩡한 객체가 중지된다. 행 번호는
+    받은 차례다(대응에서 걸린 다른 오류 행과 같다). 비교키로 세므로 대소문자 · 전각만 다른 둘
+    (「P-100」 · 「p-100」)도 겹친 것이다 — 외부 식별자 하나로는 둘을 구별할 수 없다. 그때는 그
+    둘을 말에 적는다(원천은 둘을 다른 항목으로 보낸 것일 수 있다)."""
+    first: dict[str, tuple[int, str]] = {}
+    for index, one in enumerate(mapped, start=1):
+        if one.error:
+            continue
+        norm = compare_key(one.external_id)
+        if norm not in first:
+            first[norm] = (index, one.external_id)
+            continue
+        row, sent = first[norm]
+        if sent == one.external_id:
+            one.error = (
+                f"같은 바깥 식별자가 {row}행에도 있습니다 — 원천이 같은 항목을 두 번 "
+                "보냈습니다(쪽을 넘기는 동안 정렬이 바뀌었거나 원천 표에 같은 식별자의 행이 "
+                "둘입니다). 원천의 정렬을 고정하거나 중복을 정리하세요."
+            )
+        else:
+            one.error = (
+                f"같은 바깥 식별자가 {row}행에도 있습니다 — 「{sent}」 과 "
+                f"「{one.external_id}」 은 대소문자 · 전각만 달라 같은 식별자로 봅니다. 같은 "
+                "항목이면 원천의 중복을 정리하고, 원천이 대소문자 · 전각으로 구별하는 다른 "
+                "항목이면 구별되는 열을 바깥 식별자(external_key)로 대응하세요."
+            )
+
+
 def _clears(target: str, name: str, keep: frozenset[str]) -> bool:
     """거울에서 빈 칸을 비우는 자리인가 — 설명과 (필수가 아닌) 속성만."""
     if target == "description":
@@ -469,97 +562,276 @@ def _clears(target: str, name: str, keep: frozenset[str]) -> bool:
 
 @dataclass
 class Known:
-    """이 소스의 외부 식별자 — `_match` 가 한 번 읽고, 적용이 고쳐 가며 쓴다."""
+    """이 소스의 외부 식별자 — **이번에 온 행과 손댄 객체의 것만**. `_match` 가 온 행의
+    비교키를 읽고, 적용(`_remember_externals`)이 새 외부 식별자를 받을 객체의 것을 그때
+    읽어(`_load_held`) 고쳐 가며 쓴다.
+
+    예전에는 `_match` 가 이 소스의 외부 식별자 **전부**를 차례마다 읽었다 — 바뀐 것이 몇 건뿐인
+    증분 차례에도, 받은 행이 0건이어도. 부품 200만 건 타입이면 이름 · 사람 별칭까지 사전만
+    수십 초 · 수백 MB 였고, 처음 받기의 따라잡기 차례마다 커지는 집합을 처음부터 다시 읽었다
+    (2026-12-19 점검)."""
 
     by_external: dict[str, uuid.UUID] = field(default_factory=dict)
-    """비교키 → 객체."""
+    """비교키 → 객체. **이번에 온 행의 비교키만** 읽었다 — 적용이 묻는 것도 그 키뿐이다."""
     held: dict[uuid.UUID, list[str]] = field(default_factory=dict)
-    """객체 → 그 객체가 쥔 이 소스의 비교키. **둘 이상일 수 있다** — 같은 소스에서 온 둘을
-    사람이 합치면 이긴 쪽이 둘 다 갖는다(`aliases.move`)."""
+    """객체 → 그 객체가 쥔 이 소스의 비교키 **전부**(`loaded` 에 든 객체만 믿는다). **둘 이상일
+    수 있다** — 같은 소스에서 온 둘을 사람이 합치면 이긴 쪽이 둘 다 갖는다(`aliases.move`)."""
+    loaded: set[uuid.UUID] = field(default_factory=set)
+    """`held` 를 DB 에서 다 읽은 객체 — 그 뒤로는 적용이 고친 것이 지금 모습이다."""
 
 
 def _match(
     db: Session,
     object_type: ObjectType,
-    slug: str,
+    source: DataSource,
     mapped: list[Mapped],
     *,
     by_name: bool = True,
 ) -> Known:
-    """같은 객체를 다시 찾아 행에 `id` 를 박는다 — 외부 식별자 → (식별자는 bulk 가) →
-    별칭·이름. `by_name=False` 면 이름으로 붙이지 않는다 — RA 보고서처럼 **같은 이름이 흔한**
-    것을 이름으로 붙이면 다른 보고서를 덮어쓴다.
+    """같은 객체를 다시 찾아 행에 `id` 를 박는다 — 외부 식별자 → 우리 식별자 → 별칭·이름
+    (`_match_new`). `by_name=False` 면 이름으로 붙이지 않는다 — RA 보고서처럼 **같은 이름이
+    흔한** 것을 이름으로 붙이면 다른 보고서를 덮어쓴다(우리 식별자는 그때도 일괄 입력이 본다).
 
-    ⚠️ **이름으로 찾을 때는 이미 이 소스의 다른 항목과 이어진 객체를 후보에서 뺀다** — 이번
-    실행에서 다른 행이 먼저 차지한 것도. 이름으로 붙이는 것은 「사람이 먼저 만들어 둔 것」 ·
-    「다른 소스가 만든 것」 과 합류하려는 것이다. 이 소스의 다른 항목에 이미 묶인 객체에
-    붙이면 바깥의 두 항목이 우리 객체 하나로 겹친다 — 옛 이름이 별칭으로 남은 객체에 같은
-    이름의 새 항목이 붙으면, 그 뒤로 한 객체가 두 항목의 값을 번갈아 받는다.
-
-    이름으로는 **사람이 붙인 별칭만** 본다 — 다른 소스의 외부 식별자(`source:<slug>`)는 이름이
-    아니다. 예전에는 모든 별칭을 봐서, 바깥 행의 이름이 다른 소스의 식별자 글자와 같으면
-    엉뚱한 객체에 붙었다(2026-10-08).
+    **이번에 온 행의 것만 읽는다** — 외부 식별자는 온 행의 비교키를 색인(타입 · 종류 · 비교키)
+    으로 나눠 묻고, 우리 식별자 · 이름 · 별칭은 외부 식별자로 못 찾은 행의 것만 묻는다. 받은
+    행이 없으면 아무것도 묻지 않는다. 예전에는 받은 행이 0건이어도 타입 전체를 읽었다.
     """
-    kind = aliases.source_kind(slug)
+    kind = aliases.source_kind(source.slug)
     known = Known()
-    for norm, object_id in db.execute(
-        select(ObjectAlias.norm, ObjectAlias.object_id)
-        .join(ObjectInstance, ObjectInstance.id == ObjectAlias.object_id)
-        .where(
-            ObjectAlias.type_id == object_type.id,
-            ObjectAlias.kind == kind,
-            ObjectInstance.deleted_at.is_(None),
-        )
-    ):
-        known.by_external[norm] = object_id
-        known.held.setdefault(object_id, []).append(norm)
-    #: 이미 이 소스의 항목과 이어진 객체 — 이름 · 별칭으로는 붙이지 않는다.
-    taken: set[uuid.UUID] = set(known.by_external.values())
-    names: dict[str, list[uuid.UUID]] = {}
-    if by_name:
-        for object_id, label in db.execute(
-            select(ObjectInstance.id, ObjectInstance.label).where(
-                ObjectInstance.type_id == object_type.id, ObjectInstance.deleted_at.is_(None)
-            )
-        ):
-            names.setdefault(compare_key(label), []).append(object_id)
+    rows = [one for one in mapped if not one.error]
+    wanted = sorted({compare_key(one.external_id) for one in rows})
+    for batch in id_batches(wanted):
         for norm, object_id in db.execute(
             select(ObjectAlias.norm, ObjectAlias.object_id)
             .join(ObjectInstance, ObjectInstance.id == ObjectAlias.object_id)
             .where(
                 ObjectAlias.type_id == object_type.id,
-                ObjectAlias.kind == aliases.HUMAN,
+                ObjectAlias.kind == kind,
+                any_of(ObjectAlias.norm, batch),
                 ObjectInstance.deleted_at.is_(None),
             )
-        ):
-            hits = names.setdefault(norm, [])
-            if object_id not in hits:
-                hits.append(object_id)
-
-    for one in mapped:
-        if one.error:
-            continue
+        ).tuples():
+            known.by_external[norm] = object_id
+    fresh: list[Mapped] = []
+    for one in rows:
         found = known.by_external.get(compare_key(one.external_id))
         if found is not None:
             one.row["id"] = str(found)
+        elif by_name:
+            fresh.append(one)
+    if fresh:
+        _match_new(db, object_type, source, fresh, taken=set(known.by_external.values()))
+    _collapse_merged(mapped)
+    return known
+
+
+def _match_new(
+    db: Session,
+    object_type: ObjectType,
+    source: DataSource,
+    fresh: list[Mapped],
+    *,
+    taken: set[uuid.UUID],
+) -> None:
+    """**처음 만나는 행**(이 소스의 외부 식별자로 못 찾은 것) — 우리 식별자로 먼저, 그다음
+    이름 · 별칭으로 사람이 먼저 만들어 둔 것 · 다른 소스가 만든 것과 합류한다.
+
+    1. **우리 식별자**(형제 코어의 옛 식별자까지 — `bulk.renamed_history`)에 맞는 객체가 있으면
+       이름으로 찾지 않는다. 행에 `id` 는 박지 않는다 — 일괄 입력이 같은 범위 · 같은 규칙으로
+       식별자로 찾는다. 예전에는 이름을 먼저 봐서, 엑셀 일괄 입력으로 미리 채운 품번 P-0003 ·
+       P-0007 이 둘 다 「BRACKET」 이면 식별자가 정확히 맞는 행이 「…개에 맞습니다」 오류 행이
+       되어 그 소스가 매번 아무것도 반영하지 못했다(2026-12-19 점검).
+    2. **이름 · 사람 별칭** — 행에 식별자가 있으면 **식별자가 빈 객체만** 후보다. 식별자가 다른
+       객체에 이름으로 붙으면 일괄 입력이 그 객체의 식별자를 행의 것으로 바꾸고 값을 덮는다(옛
+       식별자는 별칭으로만 남고, 사람이 고친 칸을 지키는 장치도 식별자에는 없다) — 이름이
+       하나만 맞던 새 품번 P-9001 「BRACKET」 이 P-0007 을 그렇게 덮었다. 식별자가 같은 객체는
+       1 이 이미 찾았다(범위가 부서인 타입에서 다른 부서의 같은 식별자는 다른 객체다). 행에
+       식별자가 없으면 예전 그대로다 — 바꿀 식별자가 없다.
+
+    ⚠️ **이미 이 소스의 다른 항목과 이어진 객체는 이름 후보가 아니다** — 이번 실행에서 다른
+    행이 먼저 차지한 것(1 에서 식별자로 찾은 것까지)도. 이름으로 붙이는 것은 「사람이 먼저
+    만들어 둔 것」 · 「다른 소스가 만든 것」 과 합류하려는 것이다. 이 소스의 다른 항목에 이미
+    묶인 객체에 붙이면 바깥의 두 항목이 우리 객체 하나로 겹친다 — 옛 이름이 별칭으로 남은
+    객체에 같은 이름의 새 항목이 붙으면, 그 뒤로 한 객체가 두 항목의 값을 번갈아 받는다.
+
+    이름으로는 **사람이 붙인 별칭만** 본다 — 다른 소스의 외부 식별자(`source:<slug>`)는 이름이
+    아니다. 예전에는 모든 별칭을 봐서, 바깥 행의 이름이 다른 소스의 식별자 글자와 같으면
+    엉뚱한 객체에 붙었다(2026-10-08).
+    """
+    # (행, 행의 식별자, 찾을 식별자 — 행의 것과 옛것)
+    keyed: list[tuple[Mapped, str | None, list[str]]] = []
+    for one in fresh:
+        key, old = _row_keys(object_type, one.row)
+        keyed.append((one, key, [key, *old] if key else old))
+    by_key = _objects_by_key(
+        db,
+        object_type,
+        source.workspace_id,
+        {name for _one, _key, names in keyed for name in names},
+    )
+    named: list[tuple[Mapped, str, str | None]] = []
+    for one, key, names in keyed:
+        found = {by_key[name] for name in names if name in by_key}
+        if found:
+            taken.update(found)
             continue
-        if not by_name:
-            continue
-        # 처음 만나는 행 — 별칭·이름으로 우리 것을 찾는다(사람이 먼저 만들어 둔 것과 합류).
-        # 못 찾으면 bulk 가 식별자로 찾거나 새로 만든다.
         label = str(one.row.get("label") or "")
-        named = names.get(compare_key(label), []) if label else []
-        hits = [hit for hit in named if hit not in taken]
+        if compare_key(label):
+            named.append((one, label, key))
+    if not named:
+        return
+    candidates = _objects_by_name(db, object_type, [label for _one, label, _key in named])
+    # 이 소스의 다른 항목과 이미 이어진 후보 — 후보의 것만 묻는다(객체 id 색인).
+    kind = aliases.source_kind(source.slug)
+    others = sorted(
+        {object_id for matched in candidates.values() for object_id in matched} - taken
+    )
+    for batch in id_batches(others):
+        taken.update(
+            db.scalars(
+                select(ObjectAlias.object_id)
+                .where(ObjectAlias.kind == kind, any_of(ObjectAlias.object_id, batch))
+                .distinct()
+            )
+        )
+    for one, label, key in named:
+        hits = [
+            object_id
+            for object_id, their_key in candidates.get(compare_key(label), {}).items()
+            if object_id not in taken and (key is None or not their_key)
+        ]
         if len(hits) == 1:
             one.row["id"] = str(hits[0])
             taken.add(hits[0])
         elif len(hits) > 1:
-            one.error = (
-                f"「{label}」 이 {len(hits)}개에 맞습니다 — "
-                "바깥 식별자가 없어 고를 수 없습니다."
+            one.error = _ambiguous_name(label, key, len(hits))
+
+
+def _row_keys(object_type: ObjectType, row: dict[str, Any]) -> tuple[str | None, list[str]]:
+    """행이 말하는 우리 식별자와 옛 식별자(형제 코어의 `renamed_from` · `previous_keys`).
+
+    일괄 입력이 찾는 그대로 읽는다(`normalize_key` · `bulk.renamed_history`). 틀린
+    식별자(식별자를 안 쓰는 타입 · 너무 긴 것)는 없는 것으로 본다 — 일괄 입력이 그 줄에
+    까닭을 적는다."""
+    raw = row.get("key")
+    text = "" if raw is None else str(raw).strip()
+    try:
+        key = normalize_key(object_type, text) if text and text != bulk.NULL_MARK else None
+    except AppError:
+        key = None
+    try:
+        old = bulk.renamed_history(object_type, row)
+    except AppError:
+        old = []
+    return key, old
+
+
+def _objects_by_key(
+    db: Session, object_type: ObjectType, owner: uuid.UUID | None, keys: set[str]
+) -> dict[str, uuid.UUID]:
+    """우리 식별자 → 그 객체 — 일괄 입력이 식별자로 찾는 범위 그대로(`bulk._read_index`: 범위가
+    부서인 타입은 소스의 소유 부서 안에서만)."""
+    out: dict[str, uuid.UUID] = {}
+    for batch in id_batches(sorted(keys)):
+        where = [
+            ObjectInstance.type_id == object_type.id,
+            ObjectInstance.deleted_at.is_(None),
+            any_of(ObjectInstance.key, batch),
+        ]
+        if object_type.key_scope == "workspace":
+            where.append(
+                ObjectInstance.owner_workspace_id.is_(None)
+                if owner is None
+                else ObjectInstance.owner_workspace_id == owner
             )
-    _collapse_merged(mapped)
-    return known
+        for key, object_id in db.execute(
+            select(ObjectInstance.key, ObjectInstance.id).where(*where)
+        ).tuples():
+            if key is not None:
+                out.setdefault(key, object_id)
+    return out
+
+
+def _objects_by_name(
+    db: Session, object_type: ObjectType, labels: list[str]
+) -> dict[str, dict[uuid.UUID, str | None]]:
+    """이름 · 사람 별칭의 비교키 → 그것에 맞는 객체 → 그 객체의 식별자 — **찾을 이름의 것만**.
+
+    이름은 **이름의 비교키 색인**(`ix_objects_type_label_norm` — NFKC · 공백 모두 빼기 ·
+    소문자)으로 후보를 좁힌 뒤 같은 규칙(`compare_key`)으로 견준다. 사람 · API 가 넣은 이름은
+    받은 그대로 저장돼 전각 괄호 · 겹친 공백 · 호환 글자 · 붙여 넣은 NBSP 가 흔한데, 그런
+    이름도 받은 이름과 비교키가 같으면 맞는다 — 대소문자만 무시하는 색인(`lower(label)`)으로
+    좁히면 저장된 「포스코㈜」 에 받은 「포스코(주)」 가 못 맞아 같은 이름의 객체를 말없이 하나
+    더 만들었다(2026-12-19 점검 D4 검토). 별칭은 저장된 비교키 색인
+    (`ix_object_aliases_lookup`)으로."""
+    norms = {compare_key(label) for label in labels} - {""}
+    out: dict[str, dict[uuid.UUID, str | None]] = {}
+    named = literal_column(label_norm_sql("objects.label"), String)
+    for batch in id_batches(sorted({label for label in labels if compare_key(label)})):
+        for object_id, label, key in db.execute(
+            select(ObjectInstance.id, ObjectInstance.label, ObjectInstance.key).where(
+                ObjectInstance.type_id == object_type.id,
+                ObjectInstance.deleted_at.is_(None),
+                any_of(named, sorted(_label_forms(db, batch))),
+            )
+        ).tuples():
+            norm = compare_key(label)
+            if norm in norms:
+                out.setdefault(norm, {})[object_id] = key
+    for batch in id_batches(sorted(norms)):
+        for norm, object_id, key in db.execute(
+            select(ObjectAlias.norm, ObjectAlias.object_id, ObjectInstance.key)
+            .join(ObjectInstance, ObjectInstance.id == ObjectAlias.object_id)
+            .where(
+                ObjectAlias.type_id == object_type.id,
+                ObjectAlias.kind == aliases.HUMAN,
+                any_of(ObjectAlias.norm, batch),
+                ObjectInstance.deleted_at.is_(None),
+            )
+        ).tuples():
+            out.setdefault(norm, {}).setdefault(object_id, key)
+    return out
+
+
+def _label_forms(db: Session, labels: list[str]) -> set[str]:
+    """받은 이름들을 이름의 비교키 식(`label_norm_sql`)으로 찾을 모양.
+
+    **DB 가 같은 식으로 만든 모양**이 바탕이다 — 저장된 이름과 공백 · 전각만 다르면 늘 맞는다.
+    파이썬의 소문자는 DB 의 `lower` 와 다른 글자가 있어 파이썬으로만 만들면 **똑같은 이름도**
+    못 찾는다 — 점 있는 대문자 I(U+0130, 터키어)를 DB 는 `i` 로, 파이썬은 `i` 와 윗점(U+0307)
+    두 글자로 낮춘다(C.UTF-8 시험 DB 실측). 거기에 파이썬의 소문자 · casefold 모양을 더한다 —
+    비교키는 같은데 저장된 쪽이 DB 의 `lower` 로는 안 모이는 모양일 때다(받은 「Straße」 에
+    저장된 「STRASSE」 — casefold, 받은 「ΟΔΟΣ」 에 저장된 「οδος」 — 낱말 끝의 시그마를 아는
+    파이썬의 소문자). 그래서 소문자는 **공백을 빼기 전에** 만든다 — 낱말 끝은 공백으로 안다.
+    공백은 식과 같은 글자를 뺀다(NFKC 뒤의 `str.isspace` — `models.LABEL_SPACES_SQL`). 남는
+    것은 casefold 로만 모이는 몇 글자다 — 저장된 「Straße」 에 받은 「STRASSE」 처럼(이름 풀이
+    `resolve.by_name` 도 같다)."""
+    given = func.unnest(bindparam("given", labels, type_=ARRAY(String))).alias("given")
+    forms = set(
+        db.scalars(select(literal_column(label_norm_sql("given"), String)).select_from(given))
+    )
+    for label in labels:
+        folded = unicodedata.normalize("NFKC", label)
+        forms.update(("".join(folded.lower().split()), "".join(folded.casefold().split())))
+    return {form for form in forms if form}
+
+
+def _ambiguous_name(label: str, key: str | None, count: int) -> str:
+    """이름 · 별칭이 여럿에 맞아 고를 수 없는 행의 말 — 왜 못 골랐고 무엇을 하면 되나.
+
+    예전에는 식별자가 있는 행에도 「바깥 식별자가 없어 고를 수 없습니다」 라고 해, 사람은
+    무엇을 고쳐야 할지 몰랐다(2026-12-19 점검)."""
+    if key is not None:
+        return (
+            f"식별자 「{key}」 인 객체가 없고, 이름 · 별칭이 「{label}」 인 식별자가 빈 "
+            f"객체가 {count}개라 어느 것에 연결할지 정할 수 없습니다 — 그중 하나에 식별자 "
+            f"「{key}」 를 입력하거나, 같은 것이면 병합하세요."
+        )
+    return (
+        f"이 소스와 아직 연결되지 않은 행인데 이름 · 별칭이 「{label}」 인 객체가 {count}개라 "
+        "어느 것에 연결할지 정할 수 없습니다 — 같은 것이면 병합하고, 다른 것이면 이름을 "
+        "구별하거나 칸 대응에 식별자(key) 열을 추가하세요."
+    )
 
 
 def _collapse_merged(mapped: list[Mapped]) -> None:
@@ -580,8 +852,9 @@ def _collapse_merged(mapped: list[Mapped]) -> None:
     for rows in groups.values():
         norms = sorted({compare_key(one.external_id) for one in rows})
         if len(norms) < 2:
-            # 같은 바깥 식별자가 두 번 온 것은 합친 객체가 아니다 — 일괄 입력이 그 줄을
-            # 「같은 id」 로 말하게 둔다(바깥 표의 문제다).
+            # 같은 바깥 식별자가 두 번 온 것은 합친 객체가 아니다 — 받은 행에서 이미 뒤의 것을
+            # 오류 행으로 돌렸다(`_mark_repeats` — 바깥 표의 문제다). RA 는 같은 보고서를
+            # 하나로 모아 온다.
             continue
         first = min(
             (one for one in rows if compare_key(one.external_id) == norms[0]),
@@ -622,8 +895,24 @@ def _remember_externals(
 
     받은 식별자마다 **받은 때**(`seen_at`)를 적는다 — 안 바뀐 행도(ADR 0116). 객체의
     `updated_at` 은 건드리지 않는다(별칭 줄만 고친다).
+
+    「하나 · 둘 이상」 은 **새 외부 식별자를 받을 객체의 것만** 그때 읽는다(`_load_held`) —
+    `_match` 는 이번에 온 행의 비교키만 읽어서, 우리 식별자로 다시 찾은 객체가 쥔 옛 값(이번
+    증분에 안 온 것)은 모른다. 모른 채 더하면 그 객체가 이 소스의 두 항목을 쥔 「합친 객체」 가
+    된다.
     """
     kind = aliases.source_kind(slug)
+    _load_held(
+        db,
+        kind,
+        known,
+        {
+            row_plan.object_id
+            for one, row_plan in zip(sent, row_plans, strict=True)
+            if row_plan.object_id is not None
+            and compare_key(one.external_id) not in known.by_external
+        },
+    )
     seen: set[str] = set()
     for one, row_plan in zip(sent, row_plans, strict=True):
         object_id = row_plan.object_id
@@ -678,6 +967,25 @@ def _remember_externals(
             .values(seen_at=func.now())
             .execution_options(synchronize_session=False)
         )
+
+
+def _load_held(db: Session, kind: str, known: Known, object_ids: set[uuid.UUID]) -> None:
+    """그 객체들이 쥔 이 소스의 외부 식별자 **전부**를 `known.held` 에 — 아직 안 읽은 객체만
+    (객체 id 색인 `ix_object_aliases_object`). 이번 실행에서 새로 만든 객체는 빈 목록이다."""
+    wanted = sorted(object_ids - known.loaded)
+    if not wanted:
+        return
+    found: dict[uuid.UUID, list[str]] = {}
+    for batch in id_batches(wanted):
+        for object_id, norm in db.execute(
+            select(ObjectAlias.object_id, ObjectAlias.norm).where(
+                ObjectAlias.kind == kind, any_of(ObjectAlias.object_id, batch)
+            )
+        ).tuples():
+            found.setdefault(object_id, []).append(norm)
+    for object_id in wanted:
+        known.held[object_id] = found.get(object_id, [])
+    known.loaded.update(wanted)
 
 
 #: 참조 대기를 몇 번 연속(동기화 차례)으로 못 풀면 오류로 올리나(ADR 0089).
@@ -897,8 +1205,12 @@ def _note_unfound(
     코드는 이 소스의 원천에서 빠진다.
 
     별칭을 붙이면 다음 차례의 참조 대기 풀이(`_fill_refs`)가 그 별칭으로 찾아 비운 칸을
-    채운다. **실패해도 동기화는 그대로 간다**(세이브포인트) — 후보를 쌓는 일 때문에 받기가
-    멈추면 그것이 고치려던 일보다 큰 고장이다."""
+    채운다. **실패해도 동기화는 그대로 간다** — 후보를 쌓는 일 때문에 받기가 멈추면 그것이
+    고치려던 일보다 큰 고장이다. 그래서 여기서는 세기만 하고, 적는 것은 이 동기화가
+    **커밋한 뒤에** 따로 연 짧은 세션으로 한다(`misses.note_sources`, 롤백되면 안
+    적는다) — 이 트랜잭션 안에서 적던 때는 그 줄 잠금이 되살리기 · 사용 중지 · 관계
+    동기화가 끝날 때까지 남아, 그 후보를 「연결」 하는 사람과 같은 코드를 못 찾은 다른
+    동기화 · 묶음이 함께 멈췄다(2026-12-19 점검)."""
     late = [one for one in entries if int(one.get("waits") or 0) >= REF_WAIT_LIMIT]
     by_row: dict[str, list[tuple[str, Any]]] = {}
     for one in late:
@@ -906,17 +1218,7 @@ def _note_unfound(
             (str(one.get("field") or ""), one.get("value"))
         )
     codes = misses.unfound_codes(defs, by_row.values())
-    try:
-        with db.begin_nested():
-            misses.remember_sources(
-                db, misses.datasource_origin(source.slug), codes, settle="drop"
-            )
-    except Exception:
-        log.warning(
-            "못 찾은 참조 코드를 별칭 후보로 남기지 못했습니다(%s) — 동기화와는 무관합니다",
-            source.slug,
-            exc_info=True,
-        )
+    misses.note_sources(db, misses.datasource_origin(source.slug), codes, settle="drop")
 
 
 def _deferred_count(plans: list[bulk.Plan]) -> int:
@@ -956,8 +1258,7 @@ def _fill_refs(
     넣었다. `apply` 가 거짓이면 찾기만 한다(미리 보기). 사람이 고쳐 둔 칸은 비켜 간다(적재의
     규칙)."""
     from app.modules.objects import humanedits
-    from app.modules.objects.services import audit_state
-    from app.modules.ontology.services import merge_properties, validate_properties
+    from app.modules.objects.services import audit_state, patched_properties
 
     if not items:
         return 0, []
@@ -988,9 +1289,8 @@ def _fill_refs(
             continue
         before = audit_state(target)
         try:
-            target.properties = validate_properties(
-                defs, merge_properties(target.properties or {}, {field_key: value})
-            )
+            # 지금 정의에 없는 저장값(지운 속성의 값)은 검사에서 빼고 그대로 남긴다.
+            target.properties = patched_properties(defs, target.properties, {field_key: value})
         except AppError:
             missing.append(index)
             continue
@@ -1054,6 +1354,7 @@ def _apply_chunk(
             commit=False,
             system_feed=True,
             flow_path="datasource",
+            mark={MARK: {"slug": source.slug}},
         )
         if plan.ok:
             run.applied = True
@@ -1086,6 +1387,7 @@ def _apply_chunk(
             before_apply=captured.append,
             system_feed=True,
             flow_path="datasource",
+            mark={MARK: {"slug": source.slug}},
         )
     finally:
         event.remove(db, "before_commit", ride)
@@ -1193,14 +1495,18 @@ def sync(db: Session, user: User | None, source: DataSource, *, apply: bool) -> 
     **부르는 쪽이 커밋하지 않는다** — 여기서 커밋한다(bulk 가 그렇고, 기록은 실패해도
     남아야 한다). **실패는 늘 실행 기록과 `last_status` 에 남는다**(`_sync` 의 그물) —
     예외로 빠져나가는 것은 「다른 곳이 이 소스를 지금 넣고 있다」(`BUSY`) 하나뿐이고, 그때는
-    이 소스에 아무 일도 안 했다.
+    이 소스에 아무 일도 안 했다(그사이 소스가 삭제됐으면 `NotFound`).
 
     **적용은 소스마다 한 곳에서만 돈다** — DB 의 자문 잠금(`singleton.held`). 워커가 둘이면
     화면의 「동기화」 와 타이머의 차례가 같은 소스를 함께 돌 수 있었고, 둘 다 같은 새 행을
     만들어 늦은 쪽이 외부 식별자의 유일 제약에서 터졌다 — 그 사이에 같은 객체가 둘이
     됐다(2026-10-08). 계획은 아무것도 안 바꾸므로 잠그지 않는다.
+
+    **차례마다 소스를 다시 읽는다**(`_reread`). 이 잠금은 소스 수정은 막지 않는다 — 도는 사이
+    걸린 「처음부터 다시 받기」 는 끝에서 소스 행을 잠가 다시 읽고 지킨다(`_settle`).
     """
     if not apply:
+        _reread(db, source)
         return _sync_announced(db, user, source, apply=False)
     with singleton.held(f"datasource:{source.slug}") as locked:
         if locked is None:
@@ -1209,7 +1515,24 @@ def sync(db: Session, user: User | None, source: DataSource, *, apply: bool) -> 
                 f"「{source.name}」 은 다른 작업이 지금 동기화하고 있습니다 — 겹쳐 돌리면 "
                 "같은 행이 두 번 만들어집니다. 그 작업이 끝난 뒤에 다시 하세요.",
             )
+        _reread(db, source)
         return _sync_announced(db, user, source, apply=True)
+
+
+def _reread(db: Session, source: DataSource) -> None:
+    """**소스를 DB 에서 다시 읽는다** — 이 차례가 지금의 대응 · 받은 자리 · 끊은 자리로 돌게.
+
+    세션은 커밋에 값을 버리지 않는다(`expire_on_commit=False`). 그래서 한 작업이 끊은 자리를
+    이어 받는 동안(`sync_through`, 최대 `CATCH_UP_ROUNDS` 차례 — 몇 시간일 수 있다) 처음 읽은
+    소스를 들고 돌아, 그사이 관리자가 칸 대응을 고치거나 받은 시점을 비워도 다음 차례가 옛
+    대응 · 옛 끊은 자리로 이었다(2026-12-19 점검). 소스와 소스 사이는 이미 이렇게 읽는다
+    (`jobs/kinds._sync_in_order`). 부르는 쪽이 고쳐 둔 것이 있으면 먼저 보낸다(다시 읽기가
+    버리지 않게)."""
+    db.flush()
+    if db.get(DataSource, source.id, populate_existing=True) is None:
+        raise NotFound(
+            code("DATASOURCES", 1), f"데이터 소스를 찾을 수 없습니다: {source.slug}"
+        )
 
 
 #: 끊긴 형제 코어를 한 작업 안에서 잇는 상한 — 한 차례 5만 줄씩 400번이면 2,000만 줄이다.
@@ -1406,6 +1729,8 @@ def _crashed(
 def _sync_body(
     db: Session, user: User | None, source: DataSource, run: DataSourceRun, *, apply: bool
 ) -> SyncResult:
+    # 이 차례가 시작한 받은 자리 — 끝에서 소스 행을 다시 읽어 견준다(`_settle`).
+    start = _Start.of(source)
     object_type = db.get(ObjectType, source.type_id)
     if object_type is None:
         raise AppError(code("DATASOURCES", 21), "소스가 가리키는 타입이 없습니다.", status=409)
@@ -1436,7 +1761,7 @@ def _sync_body(
             return SyncResult(run=run, plan_rows=[], truncated=False)
 
     if ra:
-        return _sync_ra(db, user, source, object_type, defs, run, apply=apply)
+        return _sync_ra(db, user, source, object_type, defs, run, start, apply=apply)
 
     notes: list[str] = []
     # 형제 코어는 **지난 차례가 끊은 자리**에서 잇는다(`Fetched.next`).
@@ -1532,9 +1857,11 @@ def _sync_body(
         return SyncResult(run=run, plan_rows=[], truncated=fetched.truncated)
 
     # **무덤은 대응을 타지 않는다** — 값이 비어 있어서 「이름이 없다」 로 거절될 뿐이다.
-    # 가르고 나서 각자의 길로 보낸다.
-    graves = [one for one in fetched.rows if one.get(fetchers.CORE_DELETED)]
-    alive = [one for one in fetched.rows if not one.get(fetchers.CORE_DELETED)]
+    # 가르고 나서 각자의 길로 보낸다. 무덤 표시가 **분명한 참**인 행만 무덤이다
+    # (`fetchers.deleted_mark`) — 읽지 못한 값은 산 행으로 보고 그 까닭을 기록에 남긴다.
+    graves = [one for one in fetched.rows if fetchers.is_deleted(one)]
+    alive = [one for one in fetched.rows if not fetchers.is_deleted(one)]
+    notes.extend(_unread_marks(alive))
     # **같은 키를 지웠다 다시 만들면** 한 증분에 무덤과 산 행이 함께 온다 — 산 것이 이긴다.
     # 무덤을 그대로 두면 방금 산 행으로 고친 객체를 `_bury` 가 사용 중지했다(2026-10-08).
     living = {compare_key(_text(odata.pick(one, mapping.external_key))) for one in alive}
@@ -1548,6 +1875,7 @@ def _sync_body(
     mapped = [map_row(mapping, raw, source.slug, mirror=mirror, keep=keep) for raw in alive]
     if source.kind == "sp_core":
         _carry_core(mapped, alive)
+    _mark_repeats(mapped)
     # **참조 대기**(ADR 0089) — 지난번에 가리키는 것을 못 찾은 칸 · 줄. 필수 칸이라 줄째 미룬
     # 것은 그 행이 이번에 다시 안 왔으면 이 차례에 다시 싣는다 — 시계가 넘어가 다시 오지
     # 않는다.
@@ -1567,7 +1895,7 @@ def _sync_body(
     # 거울이면 별칭을 **맞춘다**(뺀 것을 뺀다) — 아니면 더하기만(사람이 붙인 것을 지우지 않게).
     aliases_mode = "replace" if mirror else "add"
     run.rows_seen = len(fetched.rows)
-    known = _match(db, object_type, source.slug, mapped)
+    known = _match(db, object_type, source, mapped)
     # 형제 코어는 끊은 자리를 기억해 다음 차례가 잇는다 — 그쪽의 끊김은 오류가 아니다.
     resumable = source.kind == "sp_core" and fetched.truncated and bool(fetched.next)
 
@@ -1651,6 +1979,8 @@ def _sync_body(
     revive = _revivable(db, object_type, source, mapped)
     # 끊김을 기억해 이을 수 있으면 화면에 「끊김」 으로 알리지 않는다 — 적용을 막는 표시다.
     truncated = fetched.truncated and not resumable
+    # 이번에 온 것 — 바깥 식별자로(「이번에 안 온 것을 사용 중지」 를 켰을 때 견준다).
+    seen_norms = {compare_key(one.external_id) for one in mapped if not one.error}
 
     # 칸만 비우고 넣은 대기 — 그 행이 이번에 다시 왔으면 새 값이 대신한다(다시 센다).
     waited_fields = [
@@ -1665,6 +1995,24 @@ def _sync_body(
     if not apply or not ok:
         if revive:
             counts["revived"] = len(revive)
+        if not truncated:
+            # **사용 중지할 것도 미리 센다** — 삭제 표식 · 안 온 것을 적용과 같은 규칙으로
+            # 고른다. 계획에 안 나오면 사람은 적용하고 나서야 몇 건이 중지됐는지 안다.
+            gone = _gone(
+                db,
+                object_type,
+                source,
+                graves,
+                mapping.external_key,
+                seen=seen_norms if source.deprecate_missing else None,
+                seen_ids={one.object_id for one in plan_rows if one.object_id is not None},
+                arriving=counts.get("create", 0) + len(revive),
+            )
+            if gone.count:
+                counts["deprecated"] = gone.count
+            if gone.held_back:
+                counts["gone_held_back"] = gone.held_back
+                notes.append(_held_back_note(gone, planned=True))
         # 참조 — 같은 동기화에서 풀 것 · 기다리던 것 중 이제 풀 것 · 여전히(또는 새로)
         # 기다릴 것.
         resolvable, unresolved = _fill_refs(
@@ -1688,7 +2036,7 @@ def _sync_body(
         notes.extend(_waits_note(entries, defs))
         if wants_relations(source):
             # **선도 미리 세어 본다** — 계획에 객체만 나오면 사람은 선이 올 줄 모른다.
-            edge_counts, edge_errors, edges_ok = _relations_or_note(
+            edge_counts, edge_errors, edges_ok, _ = _relations_or_note(
                 db,
                 user,
                 source,
@@ -1809,31 +2157,39 @@ def _sync_body(
         now=stamp,
         bump=not resumable,
     )
-    _set_refs_waiting(source, entries)
+    # 참조 대기는 받은 자리와 함께 **끝에서** 적는다(`_settle`).
     ref_counts = _ref_counts(same_sync, resolved, entries)
     ref_late = bool(ref_counts.get("refs_error"))
     if together_tx is not None:
         together_tx.commit()
     _note_unfound(db, source, defs, entries)
 
-    # 이번에 온 것 — 바깥 식별자로도, 객체로도(합친 객체는 식별자 하나만 와도 온 것이다).
-    seen_norms = {compare_key(one.external_id) for one in mapped if not one.error}
+    # 이번에 온 것 — 바깥 식별자로도(`seen_norms`), 객체로도(합친 객체는 식별자 하나만 와도 온
+    # 것이다).
     seen_ids = {one.object_id for one in applied_rows if one.object_id is not None}
     seen_ids |= {one.object_id for one in merged_rows if one.object_id is not None}
     revived = _revive(db, actor, object_type, source, revive)
-    deprecated = _bury(db, actor, object_type, source, graves, mapping.external_key)
-    held_back = 0
-    if source.deprecate_missing:
-        more, held_back = _deprecate_missing(
-            db, actor, object_type, source, seen_norms, seen_ids
-        )
-        deprecated += more
+    # 되살린 것을 DB 에 실어 둔다 — 세션이 저절로 flush 하지 않아(autoflush 꺼짐), 아래
+    # 고르기가 방금 되살린 것을 「쓰는 것」 으로 세지 못한다.
+    db.flush()
+    gone = _gone(
+        db,
+        object_type,
+        source,
+        graves,
+        mapping.external_key,
+        seen=seen_norms if source.deprecate_missing else None,
+        seen_ids=seen_ids,
+    )
+    deprecated = _bury(db, actor, object_type, source, gone)
+    held_back = gone.held_back
 
     # **선은 객체 뒤에** — 선은 양 끝이 있어야 선다. 같은 실행 · 같은 트랜잭션이다.
     edge_counts = {}
+    edge_marks: _EdgeMarks | None = None
     relations_failed = False
     if wants_relations(source):
-        edge_counts, edge_errors, edges_ok = _relations_or_note(
+        edge_counts, edge_errors, edges_ok, edge_marks = _relations_or_note(
             db, user, source, object_type, apply=True
         )
         errors.extend(edge_errors)
@@ -1844,22 +2200,25 @@ def _sync_body(
             # 그때는 받은 선은 넣고 시계도 옮겼다(그 까닭이 기록에 남는다).
             relations_failed = True
 
-    # **끝까지 받고 적용에 성공했을 때만 시계를 옮긴다.** 중간에 옮기면 그 사이 것을 영영
-    # 안 받고, 그 사실은 어디에도 안 뜬다. 끊은 형제 코어는 시계 대신 **끊은 자리**를 적는다.
-    if source.kind == "sp_core":
-        notes.extend(_advance(source, RESUME, fetched, resume, since_used))
-    elif fetched.as_of and not fetched.truncated:
-        source.since_mark = fetched.as_of
+    # **받은 자리는 소스 행을 잠가 다시 읽은 뒤에 적는다**(`_settle`) — 그사이 처음부터 다시
+    # 받기가 걸렸으면 그 쪽은 적지 않는다. 상대에게 묻는 것(`_floor_of`)은 잠그기 전에.
+    floor = _floor_of(source, fetched, resume) if source.kind == "sp_core" else None
+    settled = _settle(db, source, start)
+    if edge_marks is not None and settled.edges:
+        errors.extend(edge_marks.write(source))
+    if settled.objects:
+        _set_refs_waiting(source, entries)
+        # **끝까지 받고 적용에 성공했을 때만 시계를 옮긴다.** 중간에 옮기면 그 사이 것을 영영
+        # 안 받고, 그 사실은 어디에도 안 뜬다. 끊은 형제 코어는 시계 대신 **끊은 자리**를
+        # 적는다.
+        if source.kind == "sp_core":
+            notes.extend(_advance(source, RESUME, fetched, resume, since_used, floor=floor))
+        elif fetched.as_of and not fetched.truncated:
+            source.since_mark = fetched.as_of
 
-    warnings: list[str] = []
+    warnings: list[str] = settled.notes()
     if held_back:
-        warnings.append(
-            f"바깥에서 한꺼번에 {held_back}건이 오지 않았습니다 — 이 소스가 넣어 쓰는 것의 "
-            "절반이 넘거나 전부라 사용 중지하지 않았습니다(받은 행은 반영했습니다). 바깥 "
-            "표의 필터 · "
-            "권한 · 쪽 넘김을 확인하세요. 정말 사라진 것이면 객체 화면에서 골라 사용 "
-            "중지하세요 — 그 뒤로는 멈추지 않습니다."
-        )
+        warnings.append(_held_back_note(gone, planned=False))
     # 참조를 `REF_WAIT_LIMIT` 번 연속 못 찾으면 **오류로 올린다** — 객체는 넣었고 시계도
     # 옮겼지만(막으면 나머지가 영영 안 들어온다) 사람이 원천의 값 · 칸 대응을 봐야 한다.
     run.status = "failed" if relations_failed or held_back or ref_late else "ok"
@@ -1906,8 +2265,9 @@ def _relations_or_note(
     *,
     apply: bool,
     batch: set[str] | None = None,
-) -> tuple[dict[str, int], list[str], bool]:
-    """선 받기 — **상대에 닿지 못해도 객체 쪽 결과는 남긴다.**
+) -> tuple[dict[str, int], list[str], bool, _EdgeMarks | None]:
+    """선 받기 — **상대에 닿지 못해도 객체 쪽 결과는 남긴다.** `(셈, 오류 줄, 됐나, 받은
+    자리)` — 받은 자리는 부르는 쪽이 소스 행을 잠가 다시 읽은 뒤에 적는다(`_settle`).
 
     예전에는 선 창구의 연결 오류가 예외로 빠져나가, 객체를 넣은 실행의 마지막 커밋(외부
     식별자 · 사용 중지 · 객체의 시계)까지 롤백되고 기록에는 「계획 · 미완료」 만 남았다
@@ -1915,7 +2275,7 @@ def _relations_or_note(
     try:
         return _sync_relations(db, user, source, object_type, apply=apply, batch=batch)
     except AppError as caught:
-        return {}, [f"선을 받지 못했습니다 — {caught.message}"], False
+        return {}, [f"선을 받지 못했습니다 — {caught.message}"], False, None
 
 
 def _resume_of(source: DataSource, key: str, mark: str) -> dict[str, Any] | None:
@@ -1996,15 +2356,35 @@ def _earlier(floor: Any, as_of: str) -> str:
     return str(floor) if first < second else as_of
 
 
+def _floor_of(
+    source: DataSource, fetched: odata.Fetched, resume: dict[str, Any] | None
+) -> Any:
+    """끊겼을 때 끊은 자리에 적을 **처음 끊었을 때 상대의 시계**(`_advance`) — 이어 받는
+    중이면 그때 적은 것, 처음 끊겼으면 상대에 묻는다. 끊기지 않았으면 없다.
+
+    상대를 부르는 일이라 **소스 행을 잠그기 전에** 부른다(`_settle`) — 잠근 채 부르면 상대가
+    늦는 만큼 소스 수정이 기다린다."""
+    if not (fetched.truncated and fetched.next):
+        return None
+    return (resume or {}).get("floor") or fetchers.core_watermark(
+        base_url=source.base_url,
+        type_slug=source.entity_set,
+        auth=_auth(source),
+        transport=transport,
+    )
+
+
 def _advance(
     source: DataSource,
     key: str,
     fetched: odata.Fetched,
     resume: dict[str, Any] | None,
     since_used: str,
+    *,
+    floor: Any,
 ) -> list[str]:
     """형제 코어의 시계를 옮긴다 — **다 받았으면 시계를, 끊겼으면 끊은 자리를.** 남길 말을
-    돌려준다.
+    돌려준다. `floor` 는 `_floor_of` 가 미리 구한 것이다.
 
     예전에는 끊기면(5만 행) 시계도 자리도 안 남겨, 다음 차례가 같은 `since` 로 같은 5만
     행을 다시 받아 **영영 앞으로 못 갔다** — 「다음 동기화가 같은 자리에서 잇습니다」 는
@@ -2020,12 +2400,6 @@ def _advance(
     clock = "relations_since_mark" if edges else "since_mark"
     mark = str(getattr(source, clock) or "")
     if fetched.truncated and fetched.next:
-        floor = (resume or {}).get("floor") or fetchers.core_watermark(
-            base_url=source.base_url,
-            type_slug=source.entity_set,
-            auth=_auth(source),
-            transport=transport,
-        )
         _set_resume(
             source,
             key,
@@ -2040,6 +2414,128 @@ def _advance(
         setattr(source, clock, _earlier((resume or {}).get("floor"), fetched.as_of))
         _set_resume(source, key, None)
     return []
+
+
+@dataclass
+class _Start:
+    """차례를 시작할 때 읽은 소스의 **받은 자리** — 받은 시점 · 끊은 자리 · 대기. 끝에서 소스
+    행을 잠가 다시 읽고 이것과 견준다(`_settle`)."""
+
+    since_mark: str
+    relations_since_mark: str
+    relations_waiting: list[Any]
+    internal: dict[str, Any]
+    reconciled_at: datetime | None
+
+    @classmethod
+    def of(cls, source: DataSource) -> _Start:
+        return cls(
+            since_mark=source.since_mark or "",
+            relations_since_mark=source.relations_since_mark or "",
+            relations_waiting=list(source.relations_waiting or []),
+            internal=internal_options(source.options),
+            reconciled_at=source.reconciled_at,
+        )
+
+
+@dataclass
+class _Settled:
+    """끝에서 다시 읽은 소스로 정한 것 — 이 차례의 받은 자리를 적어도 되나, 쪽마다."""
+
+    objects: bool = True
+    """점 쪽 — 받은 시점 · 끊은 자리 · 참조 대기, RA 의 대조 시각."""
+    edges: bool = True
+    """선 쪽 — 선의 받은 시점 · 끊은 자리 · 기다리는 선 · 처음부터 받는 세대."""
+
+    def notes(self) -> list[str]:
+        """바뀐 받은 자리를 지켰으면 그 말 — 실행 기록에 남긴다(「ok」 만 보면 모른다)."""
+        if not self.objects:
+            return [
+                "이 동기화가 도는 사이 받은 자리가 바뀌어(받은 시점 비움 · 칸 대응에 칸 추가 "
+                "· 종류 변경 등) 이번 실행의 받은 시점 · 끊은 자리를 저장하지 않았습니다 — "
+                "받은 행은 반영했고, 다음 동기화가 바뀐 자리에서 다시 받습니다(비웠으면 "
+                "처음부터 다시 받습니다)."
+            ]
+        if not self.edges:
+            return [
+                "이 동기화가 도는 사이 선의 받은 자리가 바뀌어(받는 관계 종류가 늘어남 등) "
+                "이번 실행의 선의 받은 시점 · 끊은 자리를 저장하지 않았습니다 — 받은 선은 "
+                "반영했고, 다음 동기화가 바뀐 자리에서 다시 받습니다(비웠으면 선을 처음부터 "
+                "다시 받습니다)."
+            ]
+        return []
+
+
+def _settle(db: Session, source: DataSource, start: _Start) -> _Settled:
+    """**마지막 커밋 앞에서 소스 행을 잠가 다시 읽는다** — 이 차례가 도는 사이 걸린 「처음부터
+    다시 받기」(`restart`)를 되돌리지 않으려고.
+
+    세션은 커밋에 값을 버리지 않아(`expire_on_commit=False`) 차례를 시작할 때 읽은 소스를
+    끝까지 들고 있다. 예전에는 그 위에 새 받은 시점 · 끊은 자리를 적고 설정(`options`)을
+    통째로 갈아 끼웠다 — 형제 코어의 다시 받기가 도는 사이 관리자가 칸 대응에 칸을 더해
+    저장하면(받은 시점을 비운다, ADR 0089) 마지막 커밋이 그것을 다시 채워, 이미 받은 행에는
+    새 칸의 값이 영영 안 들어왔고 기록은 「ok」 였다. 그사이 고친 설정도 옛 값으로 돌아가고,
+    비운 끊은 자리 · 대기도 되살아났다(2026-12-19 점검).
+
+    받은 자리를 앞으로 옮기는 것은 이 소스의 적용뿐이다(한 곳에서만 돈다, `sync`). 다른 곳은
+    비우거나 손보기만 한다 — 처음부터 다시 받기(소스 수정 · 코어 구독의 `restart`), 종류를
+    바꾼 소스 수정(끊은 자리를 버린다), 속성 키 바꾸기(참조 대기의 칸 이름, `ontology/rename`).
+    그래서 시작할 때와 달라졌으면 그중 하나가 걸린 것이고, 그 쪽(점 · 선)의 받은 자리는 이
+    차례의 것으로 옮기지 않는다 — 다음 차례가 바뀐 자리에서 다시 받는다(같은 행을 한 번 더
+    받을 뿐이다). 점을 처음부터 받으면 선도 처음부터다(`restart`). 이 뒤에 적는 설정은 다시
+    읽은 것 위에 제 키만 고친다 — 소스 수정이 그사이 바꾼 설정을 덮지 않는다. 그래서 **받은
+    자리는 이것을 부른 뒤에만 적는다** — 앞서 적으면 그 사이의 커밋(선을 넣는 커밋)이 낡은
+    사본을 싣는다.
+
+    잠금은 `FOR NO KEY UPDATE` 다 — 실행 기록의 외래키가 잡는 잠금(`FOR KEY SHARE`, 계획만
+    보는 실행도 잡는다)과 부딪치지 않는다. 마지막 커밋까지 쥐므로 그 사이 상대를 부르지
+    않는다(`_floor_of` 는 먼저 부른다). 쌓인 쓰기(되살림 · 사용 중지와 그 기록)도 **잠그기
+    전에** 보낸다 — 잠근 뒤에 보내면 그만큼 소스 수정이 기다리고, 다시 읽기가 소스에 고쳐 둔
+    것을 버리지도 않는다."""
+    db.flush()
+    db.refresh(source, with_for_update={"key_share": True})
+    now = _Start.of(source)
+
+    def same(*keys: str) -> bool:
+        return all(now.internal.get(key) == start.internal.get(key) for key in keys)
+
+    objects = (
+        now.since_mark == start.since_mark
+        and now.reconciled_at == start.reconciled_at
+        and same(RESUME, REFS_WAITING)
+    )
+    edges = (
+        objects
+        and now.relations_since_mark == start.relations_since_mark
+        and now.relations_waiting == start.relations_waiting
+        and same(RESUME_EDGES, FULL_EDGES)
+    )
+    return _Settled(objects=objects, edges=edges)
+
+
+@dataclass
+class _EdgeMarks:
+    """선 쪽이 이 차례 끝에 소스에 적을 것 — 기다리는 선 · 처음부터 받는 세대 · 선의 받은
+    시점(또는 끊은 자리). 소스 행을 잠가 다시 읽은 뒤에(`_settle`) 적는다."""
+
+    waiting: list[dict[str, Any]]
+    full: dict[str, Any] | None
+    got: odata.Fetched
+    resume: dict[str, Any] | None
+    since: str
+    floor: Any
+
+    def write(self, source: DataSource) -> list[str]:
+        """적고 남길 말을 돌려준다."""
+        source.relations_waiting = self.waiting
+        # 세대는 끝까지 받을 때까지 들고 간다 — 끝났거나 세대가 아니면 지운다.
+        _set_resume(source, FULL_EDGES, self.full)
+        # **끝까지 받고 넣은 뒤에만** 시계를 옮긴다 — 중간에 옮기면 그 사이 선을 영영 안
+        # 받는다. 끝점을 못 찾은 줄은 기다리는 선에 남겼으니 시계를 막지 않는다. 끊겼으면
+        # 끊은 자리를.
+        return _advance(
+            source, RESUME_EDGES, self.got, self.resume, self.since, floor=self.floor
+        )
 
 
 #: 선까지 받는 소스 — 코어 창구가 객체와 선을 같은 규칙으로 열어 주는 종류.
@@ -2091,12 +2587,14 @@ def _sync_ra(
     object_type: ObjectType,
     defs: list[PropertyDef],
     run: DataSourceRun,
+    start: _Start,
     *,
     apply: bool,
 ) -> SyncResult:
     """RA 보고서(ADR 0018) — 읽기 · 바꾸기 · 계획 → 적용은 다른 소스와 같고, 다른 것은 넷:
     이름으로 붙이지 않고, 행을 소유 부서끼리 모아 넘기고, 지우는 대신 원본 상태를 적고, 커서와
-    대조 시각을 **끝까지 받고 적용에 성공했을 때만** 옮긴다."""
+    대조 시각을 **끝까지 받고 적용에 성공했을 때만** 옮긴다 — 그사이 처음부터 다시 받기가
+    걸렸으면 옮기지 않는다(`_settle`)."""
     # **RA 를 부르기 전에 끝낸다** — 이 판 전에 엉뚱한 타입으로 저장된 소스, 나중에 RA 번호
     # 칸이 지워진 타입. 실행 기록에 까닭이 남는다.
     refused = ra_reports.type_refusal(object_type, defs)
@@ -2138,7 +2636,7 @@ def _sync_ra(
     converted.sort(key=lambda one: str(owner_of(one) or ""))
     mapped = [Mapped(external_id=one.external_id, row=one.row) for one in converted]
     run.rows_seen = len(mapped) + len(broken)
-    known = _match(db, object_type, source.slug, mapped, by_name=False)
+    known = _match(db, object_type, source, mapped, by_name=False)
 
     groups: list[tuple[uuid.UUID | None, list[Mapped]]] = []
     for one, row in zip(converted, mapped, strict=True):
@@ -2251,10 +2749,13 @@ def _sync_ra(
     counts = {**counts, **marks}
     held_back = marks.get("gone_held_back", 0)
     now = datetime.now(UTC)
+    # 커서 · 대조 시각은 소스 행을 잠가 다시 읽은 뒤에 — 그사이 받은 시점을 비웠으면(처음부터
+    # 다시 받기) 옮기지 않는다.
+    settled = _settle(db, source, start)
     # 대조의 `as_of` 는 전량의 끝이 아니라 **본문까지 받은 읽기**의 끝이다
     # (`ra_reports.fetch`) — 전량의 끝으로 옮기면 그사이 본문이 바뀐 보고서를 다음 증분이
     # 건너뛴다.
-    if fetched.as_of and not fetched.truncated:
+    if settled.objects and fetched.as_of and not fetched.truncated:
         source.since_mark = fetched.as_of
     warnings: list[str] = []
     if held_back:
@@ -2265,8 +2766,9 @@ def _sync_ra(
             "계정의 "
             "권한과 선택한 조직을 확인하세요(수신한 보고서는 반영했습니다)."
         )
-    elif full:
+    elif full and settled.objects:
         source.reconciled_at = now
+    warnings.extend(settled.notes())
     run.status = "failed" if held_back else "ok"
     run.applied = True
     run.counts = counts
@@ -2808,8 +3310,9 @@ def _sync_relations(
     *,
     apply: bool,
     batch: set[str] | None = None,
-) -> tuple[dict[str, int], list[str], bool]:
-    """형제 설치의 **선**을 받는다 — `(셈, 오류 줄, 됐나)`.
+) -> tuple[dict[str, int], list[str], bool, _EdgeMarks | None]:
+    """형제 설치의 **선**을 받는다 — `(셈, 오류 줄, 됐나, 받은 자리)`. 받은 자리는 적용에
+    성공했을 때만 있고, 부르는 쪽이 소스 행을 잠가 다시 읽은 뒤에 적는다(`_EdgeMarks`).
 
     **객체를 넣은 뒤에 부른다** — 선은 양 끝이 있어야 선다. 끊긴 선(`deleted`)은 무덤과 같은
     규칙으로 끊는다(`bundles/tombstones.py` — 줄마다 그 객체를 고칠 수 있는지 다시 본다).
@@ -2902,15 +3405,13 @@ def _sync_relations(
                 "상대가 기간 전부(shape=sp)를 주지 않습니다 — 상대를 0.4.78 이상으로 올리거나 "
                 "소스의 「모양」 을 core 로 두세요."
             )
-            return {}, errors, False
+            return {}, errors, False, None
         sets = list(got.rows)
         rows = _set_rows(sets, periodic)
         gone: list[dict[str, Any]] = []
     else:
-        rows = [
-            _edge_row(one, periodic) for one in got.rows if not one.get(fetchers.CORE_DELETED)
-        ]
-        gone = [one for one in got.rows if one.get(fetchers.CORE_DELETED)]
+        rows = [_edge_row(one, periodic) for one in got.rows if not fetchers.is_deleted(one)]
+        gone = [one for one in got.rows if fetchers.is_deleted(one)]
     # **기다리던 선을 다시 싣는다**(끝점이 지난번에 없었다). 이번에 같은 선이 다시 왔으면 새
     # 줄을 쓰고, 상대가 끊었다고 왔으면 버린다. 첫 쪽부터 전량을 다시 받는 세대의 첫 차례면
     # 기다리던 것도 그 안에 다시 오므로 버린다. 한 번에 넣는 상한을 넘기지 않게 남는 자리만큼만
@@ -2988,22 +3489,27 @@ def _sync_relations(
             errors.extend(pruned.notes)
         elif apply:
             _touch_seen(db, source, started, seen)
+    marks: _EdgeMarks | None = None
     if apply and ok:
-        source.relations_waiting = [one.row for one in still] + held
         if held:
             counts["relations_waiting"] = counts.get("relations_waiting", 0) + len(held)
-        # 세대는 끝까지 받을 때까지 들고 간다 — 끝났거나 세대가 아니면 지운다.
-        _set_resume(source, FULL_EDGES, full if full is not None and not complete else None)
-        # **끝까지 받고 넣은 뒤에만** 시계를 옮긴다 — 중간에 옮기면 그 사이 선을 영영 안
-        # 받는다. 끝점을 못 찾은 줄은 위에 남겼으니 시계를 막지 않는다. 끊겼으면 끊은 자리를.
-        errors.extend(_advance(source, RESUME_EDGES, got, resume, since))
+        # 받은 자리는 **여기서 적지 않는다** — 부르는 쪽이 소스 행을 잠가 다시 읽은 뒤에
+        # 적는다(`_settle`). 그 사이 처음부터 다시 받기가 걸렸으면 적지 않는다.
+        marks = _EdgeMarks(
+            waiting=[one.row for one in still] + held,
+            full=full if full is not None and not complete else None,
+            got=got,
+            resume=resume,
+            since=since,
+            floor=_floor_of(source, got, resume),
+        )
     elif not apply and got.truncated and got.next:
         errors.append(
             f"선이 많아 이번에는 {len(got.rows):,}줄까지 받았습니다 — 적용하면 받은 만큼 넣고 "
             "다음 동기화가 끊은 자리에서 잇습니다."
         )
     # 정리를 멈춘 적용은 실패로 적는다 — 「ok」 면 사람은 끊긴 선이 남은 줄 모른다.
-    return counts, errors, ok and not (apply and held_back)
+    return counts, errors, ok and not (apply and held_back), marks
 
 
 #: 처음부터 다시 받는 **세대** — `{from: 그때의 선 시계, started: 시작한 때(DB 시계)}`. 소스의
@@ -3288,112 +3794,189 @@ def _actor(db: Session, user: User | None) -> User:
     return found
 
 
-def _bury(
-    db: Session,
-    actor: User,
-    object_type: ObjectType,
-    source: DataSource,
-    graves: list[dict[str, Any]],
-    external_key: str,
-) -> int:
-    """상대에서 **사라진 것**을 이쪽에서 사용 중지로.
-
-    지우지 않는 이유는 한 건씩 지울 때와 같다 — 이 객체를 가리키는 참조와 첨부가 밖에
-    남아 있다. 「그만 쓴다」 는 상태로 두면 가리키던 화면이 빈 칸이 되지 않는다.
-
-    합쳐져서 사라진 것(`merged_into`)은 **이긴 쪽을 기록에 적는다** — 나중에 「이건 왜
-    중지됐지」 를 물으면 답이 있어야 한다.
-    """
-    if not graves:
-        return 0
-    kind = aliases.source_kind(source.slug)
-    wanted = {compare_key(_text(one.get(external_key))) for one in graves}
-    wanted.discard("")
-    if not wanted:
-        return 0
-    rows = db.execute(
-        select(ObjectInstance, ObjectAlias.norm)
-        .join(ObjectAlias, ObjectAlias.object_id == ObjectInstance.id)
-        .where(
-            ObjectAlias.kind == kind,
-            ObjectAlias.norm.in_(wanted),
-            ObjectInstance.type_id == object_type.id,
-            ObjectInstance.deleted_at.is_(None),
-            ObjectInstance.status == "active",
-        )
-    )
-    merged_of = {
-        compare_key(_text(one.get(external_key))): _text(one.get("merged_into"))
-        for one in graves
-    }
-    count = 0
-    for row, norm in rows:
-        row.status = "deprecated"
-        count += 1
-        winner = merged_of.get(norm) or ""
-        audit.record(
-            db,
-            action="object.update",
-            actor=actor,
-            target_table="objects",
-            target_id=row.id,
-            target_label=f"{object_type.slug}:{row.label}",
-            workspace_id=row.owner_workspace_id,
-            changes={"status": {"before": "active", "after": "deprecated"}},
-            reason=(
-                f"{source.name} 에서 「{winner}」 에 합쳐져 사용 중지로 표시"
-                if winner
-                else f"{source.name} 에서 지워져 사용 중지로 표시"
-            ),
-        )
-    return count
-
-
 #: 한 번에 이보다 많이(이 소스가 넣어 쓰는 것의 비율) 안 오면 사용 중지하지 않고 멈춘다 —
 #: RA 보고서의 「원본에서 내려감」 과 같은 무늬(`ra_reports.GONE_LIMIT`). 바깥이 한 번 빈
 #: 응답이나 일부만 주면(필터 · 권한이 바뀜, 쪽 넘김 설정이 틀림) 이 소스가 넣은 것 전부가 사용
 #: 중지됐다 — 그리고 그것을 되돌리는 길은 다시 온 행이 아니었다(상태를 대응하지 않는 소스).
+#: 삭제 표식으로 사용 중지할 것도 함께 센다(`_gone`).
 GONE_LIMIT = ra_reports.GONE_LIMIT
 #: 그 비율을 보지 않는 작은 수 — 몇 건짜리 표에서 둘이 빠지는 것은 정상이다.
 GONE_FLOOR = ra_reports.GONE_FLOOR
 
 
-def _deprecate_missing(
+@dataclass
+class Gone:
+    """이번 차례에 사용 중지할 객체 — 삭제 표식으로 온 것과, 켰으면 이번에 안 온 것.
+
+    고르기(`_gone`)와 바꾸기(`_bury`)를 나눈 것은 **계획도 같은 수를 보이게** 하려고다 —
+    계획에 안 나오면 사람은 적용하고 나서야 몇 건이 중지됐는지 안다. **객체 id 만 든다** —
+    계획(화면 「계획」 · MCP `apply=false` · 오류로 적용 못 한 실행)은 수만 보이고, 적용이
+    사용 중지할 것만 객체로 읽는다(`_bury`). 객체로 고르면 「이번에 안 온 것을 사용 중지」 를
+    켠 소스는 계획마다 이 소스와 연결된 객체를 전부 읽었다."""
+
+    deleted: dict[uuid.UUID, str] = field(default_factory=dict)
+    """객체 id → 합쳐진 곳(삭제 표식의 `merged_into`, 없으면 빈 값)."""
+    missing: list[uuid.UUID] = field(default_factory=list)
+    held_deleted: int = 0
+    """한꺼번에 너무 많아(`too_many_gone`) 멈췄을 때 사용 중지하지 않은 수 — 삭제 표식 쪽."""
+    held_missing: int = 0
+    """같은 것 — 안 온 쪽."""
+
+    @property
+    def count(self) -> int:
+        return len(self.deleted) + len(self.missing)
+
+    @property
+    def held_back(self) -> int:
+        return self.held_deleted + self.held_missing
+
+
+def _gone(
+    db: Session,
+    object_type: ObjectType,
+    source: DataSource,
+    graves: list[dict[str, Any]],
+    external_key: str,
+    *,
+    seen: set[str] | None,
+    seen_ids: set[uuid.UUID],
+    arriving: int = 0,
+) -> Gone:
+    """이번 차례에 사용 중지할 것을 **고르기만** 한다 — 계획과 적용이 같은 규칙으로 부른다.
+
+    - **삭제 표식**: 바깥이 지웠다고 보낸 행의 외부 식별자를 쥔 이 타입의 쓰는 객체. 이번에
+      산 행으로 온 객체(`seen_ids`)는 뺀다 — 사람이 합친 객체는 이 소스의 외부 식별자를 둘
+      갖고, 하나가 산 행으로 오면 산 것이 이긴다(같은 키의 무덤과 산 행처럼).
+    - **안 온 것**(`seen` 을 주면 — 「이번에 안 온 것을 사용 중지」 를 켰다): 이 소스가 남긴
+      쓰는 객체 중 이번에 안 온 것. 사람이 만든 것은 안 건드린다. **객체로 센다** — 합친
+      객체는 식별자 하나만 와도 온 것이고(예전에는 안 온 식별자 하나로 방금 고친 객체를
+      중지시켰다), 이번에 넣은 객체(`seen_ids`)도 온 것이다(외부 식별자가 바뀐 행은 옛
+      값으로는 안 맞는다). 삭제 표식으로 고른 것은 빼 **한 번만** 적는다 — 삭제 표식의 행은
+      산 행이 아니라 「안 온 것」 에도 들어, 같은 객체를 두 번 중지로 적고 두 번 셌다.
+
+    **형제 코어가 아니면 둘을 합쳐, 한꺼번에 너무 많을 때 멈춘다**(`too_many_gone`) — 원천이
+    산 행까지 삭제 표식을 참으로 보내면(열의 뜻을 거꾸로 적음 · 기본값을 잘못 채움) 그 소스의
+    객체가 전부 사용 중지됐다(2026-12-19 점검). 따로 보면 반씩 나뉜 대량 실종이 둘 다 문턱
+    아래로 지나간다. 형제 코어의 삭제 표식은 멈추지 않는다 — 지난번 이후 지워진 것만 오고(한
+    건짜리 타입에서 그 한 건이 지워지는 것도 정상이다), 봉투의 참/거짓이라 잘못 읽힐 일도 없다.
+    멈추면 그 표식은 다시 오지 않아(시계가 넘어간다) 영영 사용 중지되지 않는다.
+
+    문턱의 바탕 수는 이 소스와 연결된 쓰는 객체다. 적용 때는 이번에 새로 만든 것 · 되살린
+    것이 이미 들어 있다 — 계획은 그 수를 `arriving` 으로 더해 적용과 같은 판단을 보인다.
+    """
+    kind = aliases.source_kind(source.slug)
+    mine = (
+        ObjectAlias.kind == kind,
+        ObjectInstance.type_id == object_type.id,
+        ObjectInstance.deleted_at.is_(None),
+        ObjectInstance.status == "active",
+    )
+    merged_of: dict[str, str] = {}
+    for one in graves:
+        norm = compare_key(_text(one.get(external_key)))
+        # NUL 이 든 식별자는 쥔 객체가 있을 수 없다(저장되지 않는다) — DB 에 물으면 질의째
+        # 거절된다.
+        if norm and NUL not in norm:
+            merged_of[norm] = _text(one.get("merged_into"))
+    deleted: dict[uuid.UUID, str] = {}
+    for batch in id_batches(sorted(merged_of)):
+        for object_id, norm in db.execute(
+            select(ObjectInstance.id, ObjectAlias.norm)
+            .join(ObjectAlias, ObjectAlias.object_id == ObjectInstance.id)
+            .where(*mine, any_of(ObjectAlias.norm, batch))
+        ).tuples():
+            if object_id not in seen_ids:
+                deleted.setdefault(object_id, merged_of.get(norm) or "")
+    out = Gone(deleted=deleted)
+    held = 0
+    if seen is not None:
+        objects: dict[uuid.UUID, None] = {}
+        present: set[uuid.UUID] = set()
+        for object_id, norm in db.execute(
+            select(ObjectInstance.id, ObjectAlias.norm)
+            .join(ObjectAlias, ObjectAlias.object_id == ObjectInstance.id)
+            .where(*mine)
+        ).tuples():
+            objects[object_id] = None
+            if norm in seen or object_id in seen_ids:
+                present.add(object_id)
+        held = len(objects) + arriving
+        out.missing = [
+            object_id
+            for object_id in objects
+            if object_id not in present and object_id not in deleted
+        ]
+    elif out.deleted and source.kind != "sp_core":
+        held = (
+            int(
+                db.scalar(
+                    select(func.count(func.distinct(ObjectInstance.id)))
+                    .select_from(ObjectInstance)
+                    .join(ObjectAlias, ObjectAlias.object_id == ObjectInstance.id)
+                    .where(*mine)
+                )
+                or 0
+            )
+            + arriving
+        )
+    if source.kind == "sp_core":
+        # 「이번에 안 온 것」 은 형제 코어에서 켤 수 없다(라우터) — 켜져 있으면 그것만 문턱을
+        # 본다.
+        if ra_reports.too_many_gone(len(out.missing), held):
+            out.held_missing, out.missing = len(out.missing), []
+        return out
+    if ra_reports.too_many_gone(out.count, held):
+        # **하나도 중지하지 않고 멈춘다** — 부르는 쪽이 실패로 적고 사람에게 알린다.
+        return Gone(held_deleted=len(out.deleted), held_missing=len(out.missing))
+    return out
+
+
+def _bury(
     db: Session,
     actor: User,
     object_type: ObjectType,
     source: DataSource,
-    seen: set[str],
-    seen_ids: set[uuid.UUID],
-) -> tuple[int, int]:
-    """이 소스가 남긴 객체 중 이번에 안 온 것을 「사용 중지」 로 — `(중지한 수, 멈춘 수)`.
-    사람이 만든 것은 안 건드린다.
+    gone: Gone,
+) -> int:
+    """고른 것(`_gone`)을 이쪽에서 **사용 중지로** — 사용 중지한 수.
 
-    **객체로 센다.** 사람이 합친 객체는 이 소스의 외부 식별자를 둘 갖는다 — 하나만 와도 온
-    것이다(예전에는 안 온 식별자 하나로 방금 고친 객체를 중지시켰다). 이번에 넣은 객체
-    (`seen_ids`)도 온 것이다 — 외부 식별자가 바뀐 행은 옛 값으로는 안 맞는다.
+    지우지 않는 이유는 한 건씩 지울 때와 같다 — 이 객체를 가리키는 참조와 첨부가 밖에
+    남아 있다. 「그만 쓴다」 는 상태로 두면 가리키던 화면이 빈 칸이 되지 않는다.
+
+    기록에는 **이 소스의 표식**(`MARK` — 삭제 표식 `deleted` · 안 옴 `missing`)을 박는다 — 같은
+    행이 다시 산 것으로 오면 이 소스가 중지시킨 것만 되살린다(`_revivable`). 예전에는 삭제
+    표식 쪽에 표식이 없어, 원천이 그 행을 다시 산 것으로 보내도 영영 중지로 남았다. 합쳐져서
+    사라진 것(`merged_into`)은 **이긴 쪽을 사유에 적는다** — 나중에 「이건 왜 중지됐지」 를
+    물으면 답이 있어야 한다.
     """
-    kind = aliases.source_kind(source.slug)
-    held: dict[uuid.UUID, ObjectInstance] = {}
-    present: set[uuid.UUID] = set()
-    for row, norm in db.execute(
-        select(ObjectInstance, ObjectAlias.norm)
-        .join(ObjectAlias, ObjectAlias.object_id == ObjectInstance.id)
-        .where(
-            ObjectAlias.kind == kind,
-            ObjectInstance.type_id == object_type.id,
-            ObjectInstance.deleted_at.is_(None),
-            ObjectInstance.status == "active",
+    stops = [
+        (
+            object_id,
+            "deleted",
+            f"{source.name} 에서 「{winner}」 에 합쳐져 사용 중지로 표시"
+            if winner
+            else f"{source.name} 에서 지워져 사용 중지로 표시",
         )
-    ).tuples():
-        held[row.id] = row
-        if norm in seen or row.id in seen_ids:
-            present.add(row.id)
-    gone = [row for object_id, row in held.items() if object_id not in present]
-    if ra_reports.too_many_gone(len(gone), len(held)):
-        # **중지하지 않고 멈춘다** — 부르는 쪽이 실패로 적고 사람에게 알린다.
-        return 0, len(gone)
-    for row in gone:
+        for object_id, winner in gone.deleted.items()
+    ] + [
+        (object_id, "missing", f"{source.name} 에서 사라져 사용 중지로 표시")
+        for object_id in gone.missing
+    ]
+    # 사용 중지할 것만 객체로 읽는다 — 고르기는 id 만 읽었다.
+    rows: dict[uuid.UUID, ObjectInstance] = {}
+    for batch in id_batches([object_id for object_id, _why, _reason in stops]):
+        rows.update(
+            (row.id, row)
+            for row in db.scalars(
+                select(ObjectInstance).where(any_of(ObjectInstance.id, batch))
+            )
+        )
+    count = 0
+    for object_id, why, reason in stops:
+        row = rows.get(object_id)
+        if row is None:
+            continue
+        count += 1
         row.status = "deprecated"
         audit.record(
             db,
@@ -3405,11 +3988,62 @@ def _deprecate_missing(
             workspace_id=row.owner_workspace_id,
             changes={
                 "status": {"before": "active", "after": "deprecated"},
-                MARK: {"slug": source.slug, "why": "missing"},
+                MARK: {"slug": source.slug, "why": why},
             },
-            reason=f"{source.name} 에서 사라져 사용 중지로 표시",
+            reason=reason,
         )
-    return len(gone), 0
+    return count
+
+
+def _held_back_note(gone: Gone, *, planned: bool) -> str:
+    """한꺼번에 너무 많아 사용 중지하지 않은(계획이면 않을) 까닭 — 무엇을 확인할지까지."""
+    deleted, missing = gone.held_deleted, gone.held_missing
+    mark = fetchers.CORE_DELETED
+    if deleted and missing:
+        what = (
+            f"바깥에서 한꺼번에 {deleted + missing:,}건이 사라졌습니다"
+            f"(삭제 표식 {deleted:,}건 · 오지 않음 {missing:,}건)"
+        )
+        check = f"바깥 표의 필터 · 권한 · 쪽 넘김과 {mark} 칸의 값을 확인하세요."
+    elif deleted:
+        what = f"바깥이 삭제 표식({mark})으로 보낸 것이 한꺼번에 {deleted:,}건입니다"
+        check = (
+            f"원천의 {mark} 칸 값을 확인하세요 — 참값(true · 1 · y · yes 등)만 삭제로 "
+            "읽습니다."
+        )
+    else:
+        what = f"바깥에서 한꺼번에 {missing:,}건이 오지 않았습니다"
+        check = "바깥 표의 필터 · 권한 · 쪽 넘김을 확인하세요."
+    stop = (
+        "적용해도 사용 중지하지 않고 멈춥니다(받은 행은 반영합니다)"
+        if planned
+        else "사용 중지하지 않았습니다(받은 행은 반영했습니다)"
+    )
+    return (
+        f"{what} — 이 소스와 연결된 객체의 절반이 넘거나 전부라 {stop}. {check} 정말 사라진 "
+        "것이면 객체 화면에서 선택해 사용 중지하세요 — 그 뒤로는 멈추지 않습니다."
+    )
+
+
+def _unread_marks(rows: list[dict[str, Any]]) -> list[str]:
+    """삭제 표식 칸의 값을 참/거짓으로 읽지 못한 행이 있으면 그 까닭 한 줄 — 산 행으로 보았다.
+
+    짐작으로 사용 중지하지 않는다(`fetchers.deleted_mark`) — 그러나 말없이 산 행으로 넣으면
+    원천은 지운 것이 왜 안 사라지는지 모른다."""
+    unread = [
+        # 실행 기록(JSONB)은 NUL 을 못 담는다 — 예로 실을 모양에서 뺀다.
+        str(one.get(fetchers.CORE_DELETED)).replace(NUL, "")
+        for one in rows
+        if fetchers.deleted_mark(one.get(fetchers.CORE_DELETED)) is None
+    ]
+    if not unread:
+        return []
+    sample = " · ".join(f"「{value[:40]}」" for value in list(dict.fromkeys(unread))[:3])
+    return [
+        f"삭제 표식 칸({fetchers.CORE_DELETED})의 값을 참/거짓으로 읽지 못한 행 "
+        f"{len(unread):,}건은 삭제되지 않은 것으로 보았습니다(예: {sample}) — 삭제된 행은 "
+        "true · 1 · y · yes 로, 아닌 행은 false · 0 · n 이나 빈 칸으로 보내야 합니다."
+    ]
 
 
 def _revivable(
@@ -3418,11 +4052,12 @@ def _revivable(
     """**이 소스가 「바깥에서 사라져」 중지시킨 것**이 다시 왔다 — 되살릴 객체들.
 
     상태 열을 대응하지 않는 소스(OData · REST · 파일 대부분)는 다시 온 행으로 상태를 못
-    돌린다. 그래서 `deprecate_missing` 이 중지시킨 것이 바깥에 다시 올라와도 영영 중지로
-    남았다(RA 는 「다시 올라옴」 을 따로 적는다 — `ra_reports.reconcile`). **사람이 중지한 것은
-    그대로다** — 그 객체의 **마지막 상태 변경**이 이 소스의 「사라져 중지」 일 때만 되살린다.
-    그 뒤에 사람이 상태를 만졌으면 그 사람의 결정이 이긴다. 행이 상태를 들고 오면 그 값이
-    정한다(여기서는 안 본다).
+    돌린다. 그래서 `deprecate_missing` · 삭제 표식이 중지시킨 것이 바깥에 다시 산 행으로
+    올라와도 영영 중지로 남았다(RA 는 「다시 올라옴」 을 따로 적는다 — `ra_reports.reconcile`.
+    형제 코어는 봉투의 상태가 늘 함께 와 그 값이 돌린다 — `Mapping.with_core_envelope`).
+    **사람이 중지한 것은 그대로다** — 그 객체의 **마지막 상태 변경**이 이 소스의 「사라져
+    중지」 일 때만 되살린다. 그 뒤에 사람이 상태를 만졌으면 그 사람의 결정이 이긴다. 행이
+    상태를 들고 오면 그 값이 정한다(여기서는 안 본다).
     """
     ids = {
         uuid.UUID(str(one.row["id"]))
@@ -3459,8 +4094,12 @@ def _revivable(
     return [one for one in stopped if _stopped_by(source, last.get(one.id))]
 
 
+#: 이 소스가 「바깥에서 사라져」 중지시킨 기록의 까닭 — 안 와서 · 삭제 표식으로(`_bury`).
+STOPPED_WHY = ("missing", "deleted")
+
+
 def _stopped_by(source: DataSource, entry: tuple[dict[str, Any], str | None] | None) -> bool:
-    """그 상태 변경이 **이 소스의 「바깥에서 사라져 중지」** 인가."""
+    """그 상태 변경이 **이 소스의 「바깥에서 사라져 중지」**(안 옴 · 삭제 표식) 인가."""
     if entry is None:
         return False
     changes, reason = entry
@@ -3469,9 +4108,19 @@ def _stopped_by(source: DataSource, entry: tuple[dict[str, Any], str | None] | N
         return False
     mark = changes.get(MARK)
     if isinstance(mark, dict):
-        return mark.get("slug") == source.slug and mark.get("why") == "missing"
-    # 표식을 박기 전(2026-10-08 전)의 기록 — 사유 글로 가린다.
-    return reason == f"{source.name} 에서 사라져 사용 중지로 표시"
+        return mark.get("slug") == source.slug and mark.get("why") in STOPPED_WHY
+    # 표식을 박기 전의 기록 — 사유 글로 가린다. 안 와서 중지한 것은 2026-10-08 전, 삭제
+    # 표식으로 중지한 것은 2026-12-19 전까지 표식 없이 남았다 — 그 사이 삭제 표식을 잘못
+    # 읽어(CSV 의 `false` 를 참으로) 중지된 것이 원천을 그대로 둔 채 다음 동기화에서
+    # 되살아난다.
+    said = reason or ""
+    return said in (
+        f"{source.name} 에서 사라져 사용 중지로 표시",
+        f"{source.name} 에서 지워져 사용 중지로 표시",
+    ) or (
+        said.startswith(f"{source.name} 에서 「")
+        and said.endswith("」 에 합쳐져 사용 중지로 표시")
+    )
 
 
 def _revive(
@@ -3999,6 +4648,30 @@ def workspace_content(
     ]
 
 
+def workspace_reference(
+    db: Session, workspace_id: uuid.UUID
+) -> list[extensions.WorkspaceReference]:
+    """부서 삭제 확인 — 이 부서에 넣는 데이터 소스. 외래키가 RESTRICT 라 **DB 가 거부한다.**
+
+    통폐합 이동(`workspace_content`)만 등록하고 이것을 빠뜨렸을 때, 객체가 아직 없는 부서(첫
+    동기화 전 · 자료 이동에서 데이터 소스만 빼고 옮긴 부서)를 지우면 확인 창은 「지워도 잃는
+    자료가 없습니다」 라고 말하고 삭제는 500 이었다(v0.1.0 부터, 2026-12-19 점검). 비활성
+    소스도 센다 — 행이 남아 있으면 DB 는 그대로 막는다."""
+    count = (
+        db.scalar(
+            select(func.count())
+            .select_from(DataSource)
+            .where(DataSource.workspace_id == workspace_id)
+        )
+        or 0
+    )
+    return [
+        extensions.WorkspaceReference(
+            table="data_sources", label="데이터 소스", count=int(count), blocks_delete=True
+        )
+    ]
+
+
 # --- 멎음 — 홈 「남은 일」 · 객체 응답의 신선도 ----------------------------------
 
 #: 간격의 이 배를 넘도록 안 돌았으면 「멎었다」 로 본다. 딱 한 배로 보면 5분 간격에서
@@ -4205,10 +4878,17 @@ PROFILE_KIND_LABEL = {
 }
 
 
-def profile_facts(db: Session) -> list[extensions.ProfileFact]:
+def profile_facts(db: Session, user: User | None = None) -> list[extensions.ProfileFact]:
     """자기소개의 「들어오는 곳」(ADR 0019) — 어느 바깥에서 무엇이 들어오나. 주소 · 인증은
     싣지 않는다(에이전트 안내문에 그대로 선다). 소스가 생기고 없어지면 사람이 쓴 소개가 낡은
-    것이다."""
+    것이다.
+
+    `user` 를 주면 그 사람에게 가려진 타입(열람 제한의 타입 규칙, ADR 0112)을 채우는 소스는
+    싣지 않는다 — 「담긴 것」 에서 뺀 타입의 이름과 원천이 여기서 드러나지 않게. 낡음은 `user`
+    없이 센 설치 전체의 것으로 본다(사람이 쓴 소개와 견주는 일이다)."""
+    from app.shared import viewlimits
+
+    limits = viewlimits.limits_of(user)
     rows = db.execute(
         select(DataSource, ObjectType.label)
         .join(ObjectType, ObjectType.id == DataSource.type_id)
@@ -4218,6 +4898,8 @@ def profile_facts(db: Session) -> list[extensions.ProfileFact]:
     lines: list[str] = []
     marks: dict[str, str] = {}
     for source, type_label in rows:
+        if limits.hides_type(source.type_id):
+            continue
         kind = PROFILE_KIND_LABEL.get(source.kind, source.kind)
         board = (source.options or {}).get("board") if source.kind == ra_reports.KIND else None
         where = f", 조직 {board}" if board else ""
@@ -4234,3 +4916,27 @@ def profile_facts(db: Session) -> list[extensions.ProfileFact]:
             marks=marks,
         )
     ]
+
+
+def profile_hidden_marks(db: Session, user: User, keys: Sequence[str]) -> set[str]:
+    """낡음 표시(`source:`) 가운데 그 사람의 「없어짐」 줄에 이름을 싣지 않을 것 — 그 사람에게
+    가려진 타입(타입 규칙, ADR 0112)을 채우는 소스(비활성으로 돌린 것까지)와, 이제 없어 무엇을
+    채웠는지 알 수 없는 소스. 그 사람에게 걸리는 타입 규칙이 없으면 빈 것이다."""
+    from app.shared import viewlimits
+
+    limits = viewlimits.limits_of(user)
+    if not limits.hidden_types:
+        return set()
+    slug_of = {key: key.removeprefix("source:") for key in keys if key.startswith("source:")}
+    if not slug_of:
+        return set()
+    shown = {
+        slug
+        for slug, type_id in db.execute(
+            select(DataSource.slug, DataSource.type_id).where(
+                DataSource.slug.in_(sorted(set(slug_of.values())))
+            )
+        )
+        if not limits.hides_type(type_id)
+    }
+    return {key for key, slug in slug_of.items() if slug not in shown}

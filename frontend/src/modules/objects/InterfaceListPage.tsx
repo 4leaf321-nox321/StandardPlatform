@@ -171,6 +171,11 @@ export function InterfaceListPage({
   }, [list.data])
   const narrowed =
     Boolean(query) || conditions.length > 0 || chosen.length > 0 || (yearApplies && year !== null)
+  /**
+   * 열람 제한의 타입 규칙(ADR 0112)으로 나에게 가려진 구현 타입 — 목록 답이 말한다. 그 타입은 내 부서가
+   * 가진 객체만 섞이므로, 표시 없이 두면 빈 목록이 「아직 없다」 로 읽힌다(타입 목록과 같은 까닭).
+   */
+  const restrictedTypes = new Set(list.data?.restricted_types ?? [])
 
   return (
     <div className="mx-auto max-w-5xl">
@@ -233,6 +238,14 @@ export function InterfaceListPage({
                   <Link to={`/o/${one.slug}`} className="hover:underline">
                     {one.label}
                   </Link>
+                  {restrictedTypes.has(one.slug) && (
+                    <span
+                      className="text-muted-foreground text-xs"
+                      title="이 타입은 열람 제한으로 볼 수 있는 부서가 정해져 있습니다 — 이 목록에는 내 부서가 가진 객체만 표시합니다."
+                    >
+                      (열람 제한)
+                    </span>
+                  )}
                 </span>
               )
             })}
@@ -337,13 +350,21 @@ export function InterfaceListPage({
 
           {list.data && list.data.items.length === 0 ? (
             <EmptyState
-              title={narrowed ? '필터에 맞는 것이 없습니다' : '아직 아무것도 없습니다'}
+              title={
+                narrowed
+                  ? '필터에 맞는 것이 없습니다'
+                  : restrictedTypes.size > 0
+                    ? '볼 수 있는 객체가 없습니다'
+                    : '아직 아무것도 없습니다'
+              }
               hint={
                 narrowed
                   ? yearApplies && year !== null
                     ? `${year}년에 해당하는 것이 없습니다. 「전체 연도」 로 바꾸거나 필터를 줄여 보세요.`
                     : '찾는 말 · 조건 · 타입 좁히기를 줄여 보세요.'
-                  : '구현 타입들에 아직 객체가 없습니다. 각 타입의 목록에서 만듭니다.'
+                  : restrictedTypes.size > 0
+                    ? '「(열람 제한)」 이 붙은 구현 타입은 볼 수 있는 부서가 정해져 있어, 내 부서가 가진 객체만 표시합니다. 열람이 필요하면 열람 제한을 정하는 시스템 관리자에게 요청하세요.'
+                    : '구현 타입들에 아직 객체가 없습니다. 각 타입의 목록에서 만듭니다.'
               }
               action={
                 narrowed ? (

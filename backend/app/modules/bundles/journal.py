@@ -29,6 +29,14 @@ from app.shared import audit, copyin
 
 _KEY = "bundle_journal"
 
+#: 고친 줄(`objects` · update)의 `before` 에 함께 적는 **그 판이 지운 「사람이 고친 칸」 표시**
+#: (칸 → 표시한 때, `humanedits.release`) — `human_edits="overwrite"` 로 덮은 칸이다.
+#: `audit_state` 의 칸이 아니라 앞에 `_` 를 붙였다(`after` 에는 없다 — 「그 사이 바뀌었나」 는
+#: 값으로만 본다). 되돌리기는 값을 돌리면 이 표시도 돌린다 — 안 적던 때는 값만 사람의 값으로
+#: 돌아오고 표시는 지워진 채라, 다음 적재(keep)가 그 값을 알림 없이 다시 덮었다
+#: (2026-12-19 점검).
+HUMAN_EDITS = "_human_edits"
+
 
 @dataclass
 class _Open:
@@ -132,6 +140,26 @@ def removed(
 ) -> None:
     """이 판이 **지웠다** — 되돌리면 `before` 로 되살린다."""
     _add(db, table, target_id, "delete", before, {}, label)
+
+
+def merged(
+    db: Session, target_id: uuid.UUID, *, into: uuid.UUID, into_label: str, label: str = ""
+) -> None:
+    """이 판이 객체를 다른 객체에 **병합했다**(무덤의 `merged_into`) — **되돌리지 않는다.**
+
+    병합은 참조를 옮긴 것이라 자동으로 풀면 어느 참조가 원래 어느 쪽 것이었는지 알 수 없다.
+    그래도 적는 이유: 되돌리기 계획이 그 병합을 까닭과 함께 「그대로」 로 보여 주게(안내 ·
+    MCP `bundle_undo` 가 약속한 줄이다). 안 적던 때는 계획 어디에도 병합이 안 나와, 되돌린
+    사람은 그 판이 한 일이 다 돌아간 줄 알았다(2026-12-19 점검)."""
+    _add(
+        db,
+        "objects",
+        target_id,
+        "merge",
+        {},
+        {"merged_into": str(into), "into_label": into_label[:300]},
+        label,
+    )
 
 
 def _add(

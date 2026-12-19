@@ -37,6 +37,9 @@ upsert 한 번으로 횟수만 올린다(동시에 여럿이 못 찾아도 한 �
 되고, 그 수는 아무것도 말하지 않는다. 원천마다 **지금 그 코드를 가리키는 줄 수**로 덮고
 (`origins`), 풀리면 그 원천을 뺀다. 원천이 보낸 코드는 사람의 문턱(세 번 · 두 사람)을 안 보고
 바로 검토함에 선다 — 오타가 아니라 시스템이 보낸 값이고, 연계의 첫 걸림이다.
+
+적는 것은 받기가 **커밋한 뒤에** 따로 연 짧은 세션으로 한다(`record_sources`) — 받기의 트랜잭션
+안에서 적으면 그 줄 잠금이 받기가 끝날 때까지 남아, 그동안 검토함의 「연결」 이 멈춘다.
 """
 
 from __future__ import annotations
@@ -60,6 +63,7 @@ from sqlalchemy import (
     and_,
     case,
     delete,
+    event,
     func,
     literal,
     literal_column,
@@ -252,7 +256,7 @@ def scope_types(db: Session, scope: str) -> list[ObjectType] | None:
 
 def _known(db: Session, type_ids: list[uuid.UUID], norm: str, text: str) -> bool:
     """그 말이 **있기는 한가** — 보이는지와 상관없이. 있으면 못 찾은 까닭은 이름이 아니라
-    권한(부서 밖)이고, 별칭으로 고칠 일이 아니다.
+    권한(부서 밖 · 시스템 관리자가 정한 열람 제한)이고, 별칭으로 고칠 일이 아니다.
 
     타입 목록을 꼭 준다 — 인덱스(`type_id` 가 앞인 이름 · 식별자 · 별칭 인덱스)를 타게."""
     if not type_ids:
@@ -417,12 +421,17 @@ def remember_sources(
     settle: str,
 ) -> int:
     """원천 하나가 **지금** 못 찾는 코드를 적는다 — (범위, 코드)마다 그 원천의 줄 수로 덮는다.
-    남긴 줄 수. **부르는 쪽이 커밋한다.**
+    남긴 줄 수. **부르는 쪽이 커밋한다** — 묶음 · 동기화는 본 트랜잭션이 아니라 커밋한 뒤의
+    짧은 세션으로 부른다(`record_sources`).
 
     이 원천이 전에 적었는데 이번에 안 온 코드는 `settle` 대로 —
     `drop`: 뺀다(데이터 소스 — 참조 대기가 그 원천의 전부라, 안 온 것은 풀린 것이다),
     `known`: 이제 찾히는 것만 뺀다(묶음 — 한 번에 일부만 보낸다).
     사람도 안 찾았고 원천도 다 빠진 대기 줄은 지운다.
+
+    **남이 잠근 줄은 기다리지 않고 건너뛴다**(`SKIP LOCKED`) — 사람이 그 후보를 「연결」 하는
+    중이면 그 줄은 다음 차례에 적는다. 새 줄을 넣고 잠그는 차례는 (범위, 코드) 순이다 — 함께
+    도는 둘이 서로 다른 순서로 잡아 교착하지 않게.
 
     있지만 그 원천의 자격에 안 보였던 코드는 남기지 않는다(`_known`) — 별칭이 아니라 권한의
     일이다."""
@@ -445,7 +454,7 @@ def remember_sources(
             continue
         wanted[(scope, norm)] = (text[:200], rows)
     now = datetime.now(UTC)
-    for batch in chunks(list(wanted)):
+    for batch in chunks(sorted(wanted)):
         db.execute(
             pg_insert(SearchMiss)
             .values(
@@ -468,11 +477,11 @@ def remember_sources(
             .on_conflict_do_nothing(constraint="uq_search_misses_scope_norm")
         )
     written = 0
-    for batch in chunks(list(wanted)):
+    for batch in chunks(sorted(wanted)):
         for row in db.scalars(
             select(SearchMiss)
             .where(tuple_(SearchMiss.scope, SearchMiss.norm).in_(batch))
-            .with_for_update()
+            .with_for_update(skip_locked=True)
         ):
             _text, rows = wanted[(row.scope, row.norm)]
             _set_origin(row, origin, rows)
@@ -484,7 +493,9 @@ def remember_sources(
                 row.status = "pending"
             written += 1
     for row in db.scalars(
-        select(SearchMiss).where(SearchMiss.origins.has_key(origin)).with_for_update()
+        select(SearchMiss)
+        .where(SearchMiss.origins.has_key(origin))
+        .with_for_update(skip_locked=True)
     ):
         if (row.scope, row.norm) in present:
             continue
@@ -496,13 +507,16 @@ def remember_sources(
                 continue
         _set_origin(row, origin, 0)
     db.flush()
-    db.execute(
-        delete(SearchMiss).where(
+    emptied = (
+        select(SearchMiss.id)
+        .where(
             SearchMiss.status == "pending",
             SearchMiss.hits == 0,
             SearchMiss.source_rows == 0,
         )
+        .with_for_update(skip_locked=True)
     )
+    db.execute(delete(SearchMiss).where(SearchMiss.id.in_(emptied.scalar_subquery())))
     return written
 
 
@@ -513,6 +527,66 @@ def _set_origin(row: SearchMiss, origin: str, rows: int) -> None:
         origins[origin] = rows
     row.origins = origins
     row.source_rows = sum(origins.values())
+
+
+#: 원천 코드를 적는 짧은 트랜잭션이 남의 잠금을 기다리는 상한 — 넘으면 그 차례는 그만두고
+#: 로그에 한 줄 남긴다(다음 받기가 같은 코드를 다시 적는다).
+SOURCE_LOCK_TIMEOUT = "2s"
+#: 세션이 커밋하면 적을 원천 코드 — `note_sources` 가 `Session.info` 에 모은다.
+_SOURCES_LATER = "misses_sources_later"
+
+
+def record_sources(origin: str, codes: Counter[tuple[str, str]], *, settle: str) -> None:
+    """`remember_sources` 를 **따로 연 짧은 세션으로** — 묶음 · 동기화의 본 트랜잭션이 커밋한
+    **뒤에** 부른다. 던지지 않는다(받기는 이미 끝났다).
+
+    본 트랜잭션 안에서 적던 때는(세이브포인트로 실패만 막았다) 그 줄 잠금(`FOR UPDATE`)이
+    세이브포인트를 놓아도 바깥 트랜잭션이 끝날 때까지 남았다 — 수십만 줄 묶음이 관계 ·
+    문서 단계를 도는 몇 분 동안, 검토함에서 그 후보를 「연결」 · 「무시」 하는 요청과 응답
+    뒤의 못 찾은 말 기록, 같은 코드를 못 찾은 다른 동기화 · 묶음이 함께 멈췄다(2026-12-19
+    점검). 여기서도 남의 잠금은 `SOURCE_LOCK_TIMEOUT` 까지만 기다리고, 잠긴 줄은
+    건너뛴다(`remember_sources`).
+
+    작업의 `still_mine` 을 거치지 않는다 — 코드마다 그 원천의 줄 수로 **덮으므로** 빼앗긴
+    작업이 한 번 더 적어도 결과가 같다(같은 적용이 두 번 들어가는 일이 아니다)."""
+    try:
+        with SessionLocal() as db:
+            db.execute(sql_text(f"SET LOCAL lock_timeout = '{SOURCE_LOCK_TIMEOUT}'"))
+            remember_sources(db, origin, codes, settle=settle)
+            db.commit()
+    except Exception:
+        log.warning(
+            "못 찾은 참조 코드를 별칭 후보로 남기지 못했습니다(%s) — 받기와는 무관합니다",
+            origin,
+            exc_info=True,
+        )
+
+
+def note_sources(
+    db: Session, origin: str, codes: Counter[tuple[str, str]], *, settle: str
+) -> None:
+    """`record_sources` 를 **이 세션이 커밋한 뒤로** 미룬다 — 롤백되면 적지 않는다.
+    세이브포인트를 놓는 것은 커밋이 아니라 그대로 기다린다.
+
+    제 트랜잭션을 쥔 세션(`SessionLocal` — 데이터 소스 동기화)에만 쓰고, 세이브포인트
+    밖에서 맡긴다. 바깥 트랜잭션에 세이브포인트로 붙은 세션(묶음)은 그 세션의 커밋이 진짜
+    커밋이 아니라 — 바깥을 커밋한 뒤에 `record_sources` 를 직접 부른다."""
+    db.info.setdefault(_SOURCES_LATER, []).append((origin, codes, settle))
+
+
+@event.listens_for(Session, "after_commit")
+def _sources_after_commit(session: Session) -> None:
+    if session.in_nested_transaction():
+        return  # 세이브포인트를 놓았을 뿐 — 바깥은 아직 커밋 전이다
+    for origin, codes, settle in session.info.pop(_SOURCES_LATER, []):
+        record_sources(origin, codes, settle=settle)
+
+
+@event.listens_for(Session, "after_rollback")
+def _sources_after_rollback(session: Session) -> None:
+    if session.in_nested_transaction():
+        return  # 세이브포인트만 되돌렸다 — 바깥이 커밋하면 적는다
+    session.info.pop(_SOURCES_LATER, None)
 
 
 @dataclass
@@ -1459,14 +1533,20 @@ def plan_attach(
         plan.after = [*before, word]
     holder = aliases.taken_by(db, object_type, aliases.HUMAN, [word]).get(norm)
     if holder is not None and holder != target.id:
-        # 임자의 이름은 이 사람이 그 객체를 볼 수 있을 때만(`aliases.holder_name`).
+        # 임자의 이름은 이 사람이 그 객체를 볼 수 있을 때만(`aliases.holder_name`). 검토함의
+        # 결정 기록은 이 말의 이름을 읽는 사람의 눈으로 다시 정한다
+        # (`review._CANDIDATE_NAMED` — 말을 바꾸면 함께).
         plan.blocking.append(
             f"「{word}」 은(는) 이미 {aliases.holder_name(db, holder, user)}의 별칭입니다 — "
             "같은 별칭이 둘이면 어느 쪽인지 아무도 모릅니다. 그쪽 별칭을 먼저 정리하세요."
         )
     if norm in (compare_key(target.label), compare_key(target.key or "")):
+        # 찾은 사람이 못 본 까닭은 부서 범위만이 아니다 — 열람 제한(ADR 0112)의 타입 · 값
+        # 규칙일 수도 있고, 그것은 시스템 관리자가 정한다. 「부서 밖」 으로만 말하면 검토자가
+        # 부서 일로 읽는다(2026-12-19 점검, A25 와 같은 모양).
         plan.warnings.append(
-            "이 객체의 이름(식별자)과 같습니다 — 찾은 사람에게 안 보였을 수 있습니다(부서 밖)."
+            "이 객체의 이름(식별자)과 같습니다 — 찾은 사람에게 안 보였을 수 있습니다(부서 "
+            "밖이거나 시스템 관리자가 정한 열람 제한)."
         )
     clash = db.scalar(
         select(ObjectInstance.id).where(
@@ -1481,6 +1561,8 @@ def plan_attach(
     )
     if clash is not None:
         # 그 객체의 이름도 이 사람이 볼 수 있을 때만 — 식별자로 맞았으면 이름이 새 말이다.
+        # 검토함의 결정 기록은 이 이름을 읽는 사람의 눈으로 다시 정한다
+        # (`review._CANDIDATE_NAMED` — 말을 바꾸면 함께).
         named = aliases.holder_name(db, clash, user)
         plan.warnings.append(
             f"같은 타입의 「{named}」 의 이름(식별자)과 같습니다 — 그 표기로 찾으면 둘이 "

@@ -39,14 +39,20 @@
 - 받는 쪽 병합으로 끝이 같아진 선은 잇지 않고, 선 둘이 하나(종류 · 끝 · 기간)로 모이면 꾸러미의
   **앞 줄 하나만** 남긴다(그 선의 번호를 가진 줄이 있으면 그 줄) — 다시 적용해도 값이 오가지
   않는다. 받는 쪽에서 **끊은** 선(무덤)은 되살리지 않는다.
-- 새 선은 보통의 잇기와 같은 규칙(개수 제약 · 순환 금지 — `objects.relations`)을 지킬 때만
-  잇는다. 어기면 그 선만 건너뛴다(경고) — 판정이 앞서 이을 선까지 보아 계획과 적용의 수가 같다.
+- 새 선과 기간을 바꾸는 고침은 보통의 잇기 · 기간 수정과 같은 규칙(같은 두 객체 사이의 기간
+  겹침 · 개수 제약 — `objects.edges` · `objects.relations`, 새 선은 순환 금지까지)을 지킬 때만
+  쓴다. 어기면 그 선만 건너뛴다(경고) — 적용 전체가 배제 제약에서 실패하지 않는다. 판정이 앞서
+  정한 선(새 선 · 기간을 바꾼 고침)까지 보아 계획과 적용의 수가 같다. 적용은 개수 제약을 셀
+  끝을 세기 전에 잠근다(화면의 관계 추가와 같은 잠금 — 계획은 잠그지 않는다).
 - 같은 타입의 다른 객체가 이미 쓰는 별칭은 할 일이 아니다(경고만 — 「고침」 으로 세지 않는다).
   이미 확인된 별칭의 확인 이력은 그대로 둔다.
 - 받는 쪽에서 삭제한(건너뛰는) 객체를 가리키는 참조는 뺀다 — 하나만 받는 칸은 비우고, 여럿
   받는 칸은 그 하나를 뺀다. 장표의 주제도 비운다.
 - 부서 맞춤 뒤 꾸러미의 새 객체 둘이 같은 자리(전사 범위면 타입 전체, 부서 범위면 그 부서)에
   같은 식별자로 가면 적용을 거절한다(MIGRATION-0016) — 계획은 알 수 있을 때 미리 말한다.
+- 부서 맞춤표는 받는 쪽에 있는 부서도 다른 부서 · 전역으로 보낼 수 있다(새 객체만). 계획이
+  맞춰 본 자리(같은 slug 의 부서, 없으면 전역)가 아닌 곳으로 가는 새 객체는 적용이 그 자리의
+  같은 식별자를 다시 보고, 있으면 거절한다(MIGRATION-0014 — 식별자 범위가 부서인 타입).
 
 ## 지문
 
@@ -74,13 +80,17 @@ from dataclasses import dataclass, field
 from datetime import date, datetime
 from typing import Any
 
-from sqlalchemy import select, text, tuple_
+from sqlalchemy import ColumnElement, Date, Text, column, func, select, text, tuple_
+from sqlalchemy import table as table_shape
+from sqlalchemy.dialects.postgresql import UUID as PgUUID
 from sqlalchemy.orm import Session
 
 from app.modules.files.models import Attachment
 from app.modules.metrics.models import MetricDef
 from app.modules.migration import package
+from app.modules.objects import relations as rel
 from app.modules.objects.documents import MENTION
+from app.modules.objects.edges import describe as describe_period
 from app.modules.objects.models import (
     ObjectAlias,
     ObjectDocument,
@@ -90,8 +100,8 @@ from app.modules.objects.models import (
     ObjectRelationTombstone,
     ObjectYear,
 )
-from app.modules.ontology import importer, planview
-from app.modules.ontology.models import ObjectType, RelationType
+from app.modules.ontology import importer, planview, restrictions
+from app.modules.ontology.models import ObjectType, RelationType, ViewRestriction
 from app.modules.slides.models import Slide, SlideTemplate
 from app.modules.workspaces.models import Workspace
 from app.shared import filestore
@@ -113,14 +123,22 @@ PHOTO = re.compile(r"photo:([0-9a-fA-F]{8}-(?:[0-9a-fA-F]{4}-){3}[0-9a-fA-F]{12}
 IDS_TABLE = "mig_package_ids"
 RELATION_IDS_TABLE = "mig_package_relation_ids"
 ATTACHMENT_IDS_TABLE = "mig_package_attachment_ids"
-#: 새로 만들 객체의 (타입, 식별자, 꾸러미 부서) — 꾸러미 안에서 같은 식별자가 같은 자리로 가나.
+#: 새로 만들 객체의 (타입, 식별자, 꾸러미 부서) — 꾸러미 안에서 같은 식별자가 같은 자리로
+#: 가나 · 부서 맞춤표가 보낸 자리에 같은 식별자가 이미 있나.
 CREATE_KEYS_TABLE = "mig_create_keys"
-#: 판정 중에 「남길」 관계의 정체(종류 · 끝 · 기간)와 새로 이을 선 — 계획과 적용이 같은 것을
-#: 본다.
+#: 판정 중에 「남길」 관계의 정체(종류 · 끝 · 기간)와 이 판정이 정한 선(새로 이을 선 · 기간을
+#: 바꾸는 고침 — 같은 번호면 받는 쪽 선 대신 이것을 본다) — 계획과 적용이 같은 것을 본다.
 EDGE_KEYS_TABLE = "mig_edge_keys"
 NEW_EDGES_TABLE = "mig_new_edges"
 #: 합쳐진 객체의 사슬을 따라가는 상한 — 넘으면 (돌고 있는 사슬로 보고) 지운 것으로 친다.
 MERGE_CHAIN_MAX = 30
+#: 내보내기의 경고(목록의 `warnings`)를 계획에 다시 싣는 상한 — 나머지는 수로.
+EXPORT_WARNINGS_SHOWN = 30
+#: 「이 설치에 없는 열람 제한」 경고에 이름을 싣는 상한 — 나머지는 수로(결과의
+#: `missing_restrictions` 에는 전부 싣는다).
+GAPS_SHOWN = 10
+#: 내보내기의 경고를 계획에 다시 실을 때의 앞머리 — 받는 쪽 관리자가 누구의 말인지 알게.
+EXPORTED_PREFIX = "내보낸 인스턴스: "
 
 
 def _quiet(_stage: str, _done: int, _total: int) -> None:
@@ -366,11 +384,6 @@ class Remaps:
     templates: dict[uuid.UUID, uuid.UUID] = field(default_factory=dict)
     conflicted: set[uuid.UUID] = field(default_factory=set)
     """충돌한 꾸러미 객체 — 그 객체의 줄 · 관계 · 문서 · 첨부는 쓰지 않는다."""
-    scoped_creates: dict[str, list[tuple[uuid.UUID, str]]] = field(default_factory=dict)
-    """식별자 범위가 부서인 타입의 새 객체 가운데 **이 설치에 없는 부서**의 것 — 꾸러미 부서
-    slug → [(타입 id, 식별자)]. 적용할 때 부서 맞춤표로 넣을 부서에 같은 식별자가 이미 있으면
-    거절한다(`applier.workspace_resolver`)."""
-
     key_groups: list[tuple[str, str, str, list[str]]] = field(default_factory=list)
     """꾸러미 안에서 같은 식별자로 새로 만들 객체 묶음(`create_key_groups`) — 적용할 때 부서
     맞춤으로 같은 자리에 둘이 가면 거절한다."""
@@ -421,10 +434,19 @@ def _ensure_ids_tables(db: Session) -> None:
     )
     db.execute(
         text(
-            f"CREATE TEMPORARY TABLE IF NOT EXISTS {NEW_EDGES_TABLE} (relation text, "
-            "src uuid, dst uuid, valid_from date, valid_to date) ON COMMIT DROP"
+            f"CREATE TEMPORARY TABLE IF NOT EXISTS {NEW_EDGES_TABLE} (id uuid PRIMARY KEY, "
+            "relation text, src uuid, dst uuid, valid_from date, valid_to date) ON COMMIT DROP"
         )
     )
+    # 판정은 새 선마다 끝 하나로 이 표를 찾는다(개수 제약 · 순환) — 색인이 없으면 찾을 때마다
+    # 표 전체를 읽어 새 선 수의 제곱이 됐다(2026-12-19 점검 J1).
+    for end in ("src", "dst"):
+        db.execute(
+            text(
+                f"CREATE INDEX IF NOT EXISTS {NEW_EDGES_TABLE}_{end} "
+                f"ON {NEW_EDGES_TABLE} (relation, {end})"
+            )
+        )
     for table in (CREATE_KEYS_TABLE, EDGE_KEYS_TABLE, NEW_EDGES_TABLE):
         db.execute(text(f"TRUNCATE {table}"))
 
@@ -730,12 +752,9 @@ def _match_keys(
         hits = candidates.get((target_type.id, str(row["key"])), [])
         wanted = ctx.default_workspace(row.get("workspace"))
         if ctx.key_scope(target_type.slug) == "workspace":
+            # 부서 맞춤표가 다른 자리로 보내는 새 객체는 적용이 그 자리에서 다시 본다
+            # (`placed_key_clashes`).
             hits = [one for one in hits if one.owner_workspace_id == wanted]
-            slug = str(row.get("workspace") or "")
-            if not hits and slug and slug not in ctx.target_workspaces:
-                remaps.scoped_creates.setdefault(slug, []).append(
-                    (target_type.id, str(row["key"]))
-                )
         elif len(hits) > 1:
             hits = [one for one in hits if one.owner_workspace_id == wanted]
         if not hits:
@@ -934,7 +953,8 @@ def _alias_ops(
 
 def _record_create_keys(db: Session, ctx: Context, out: list[ObjectDecision]) -> None:
     """새로 만들 객체의 식별자를 적어 둔다 — 꾸러미 안의 두 객체가 같은 자리(전사 범위면 타입
-    전체, 부서 범위면 들어갈 부서)에 같은 식별자로 가는지 묶어 본다(`create_key_groups`)."""
+    전체, 부서 범위면 들어갈 부서)에 같은 식별자로 가는지 묶어 보고(`create_key_groups`), 부서
+    맞춤표가 보낸 자리에 같은 식별자가 이미 있는지 본다(`placed_key_clashes`)."""
     rows = [
         (one.type_slug, str(one.row["key"]), str(one.row.get("workspace") or ""))
         for one in out
@@ -986,6 +1006,61 @@ def key_clashes(
         if len(set(places)) < len(places):
             out.append(f"{type_slug} {key}")
     return out
+
+
+_CREATE_KEYS = table_shape(
+    CREATE_KEYS_TABLE,
+    column("type_slug", Text),
+    column("key", Text),
+    column("workspace", Text),
+)
+
+
+def placed_key_clashes(
+    db: Session,
+    ctx: Context,
+    places: dict[str, uuid.UUID | None],
+    shown: int = 100,
+) -> tuple[list[tuple[str, str, str]], int]:
+    """부서 맞춤표가 새 객체를 **계획이 맞춰 보지 않은 자리**로 보낼 때, 그 자리에 같은
+    식별자의 살아 있는 객체가 이미 있는 것(식별자 범위가 부서인 타입) — ([(꾸러미 부서, 타입,
+    식별자)] 앞 `shown` 개, 모두의 수). `places` 는 꾸러미 부서 slug → 넣을 부서 id(None 은
+    전역)다.
+
+    계획은 새 객체를 맞춤 전의 자리(같은 slug 의 부서, 없으면 전역)에서만 같은 식별자로 맞춰
+    본다. 그래서 받는 쪽에 **있는** 부서를 다른 부서 · 전역으로 보내면 계획이 안 본 자리에
+    같은 식별자가 둘 생겼다(2026-12-19 점검 J3 — 예전에는 받는 쪽에 없는 부서만 다시
+    보았다). 새 객체는 판정이 적어 둔 표(`_record_create_keys`)에서 읽는다 — 계획
+    (`analyze`) 바로 뒤 같은 트랜잭션에서, 다른 판정이 그 표를 다시 채우기 전에 부른다."""
+    scoped = [slug for slug in ctx.targets if ctx.key_scope(slug) == "workspace"]
+    if not places or not scoped:
+        return [], 0
+    found: list[tuple[str, str, str]] = []
+    total = 0
+    for slug, place in sorted(places.items()):
+        taken = (
+            select(ObjectInstance.id)
+            .where(
+                ObjectInstance.type_id == ObjectType.id,
+                ObjectInstance.key == _CREATE_KEYS.c.key,
+                ObjectInstance.deleted_at.is_(None),
+                ObjectInstance.owner_workspace_id.is_(None)
+                if place is None
+                else ObjectInstance.owner_workspace_id == place,
+            )
+            .exists()
+        )
+        rows = db.execute(
+            select(_CREATE_KEYS.c.type_slug, _CREATE_KEYS.c.key, func.count().over())
+            .join_from(_CREATE_KEYS, ObjectType, ObjectType.slug == _CREATE_KEYS.c.type_slug)
+            .where(_CREATE_KEYS.c.workspace == slug, any_of(ObjectType.slug, scoped), taken)
+            .order_by(_CREATE_KEYS.c.type_slug, _CREATE_KEYS.c.key)
+            .limit(shown)
+        ).all()
+        if rows:
+            total += int(rows[0][2])
+            found.extend((slug, str(type_slug), str(key)) for type_slug, key, _all in rows)
+    return found[:shown], total
 
 
 def _alias_holders(
@@ -1299,6 +1374,11 @@ class RelationDecision:
     """쓸 속성 — 고칠 때는 받는 쪽과 **합친** 값."""
     valid_from: date | None
     valid_to: date | None
+    moved: bool = False
+    """**기간을 바꾸는** 고침 — 같은 두 객체 사이의 다른 기간 · 개수 제약을 다시 본 것이다.
+    판정은 묶음마다 이것을 새 선보다 먼저 보고, 적용도 같은 차례로(줄 차례대로 하나씩) 새
+    선보다 먼저 쓴다(줄기 전 기간과 새 선이 잠깐이라도 겹치면 배제 제약이 적용 전체를
+    거절한다)."""
 
 
 _RELATION_COLUMNS = (
@@ -1321,11 +1401,13 @@ def _edge_key(
     return f"{kind}|{src}|{dst}|{vf or ''}|{vt or ''}"
 
 
-def _claim_edges(db: Session, keys: list[str]) -> set[str]:
-    """남길 선의 정체(종류 · 끝 · 기간)를 차례로 맡는다 — **이미 맡은** 것을 돌려준다(꾸러미의
-    앞 줄이 같은 선으로 모였다). 판정마다 처음부터 채우므로 계획과 적용이 같은 줄을 남긴다."""
+def _claim_edges(db: Session, keys: list[str]) -> list[bool]:
+    """남길 선의 정체(종류 · 끝 · 기간)를 줄 차례대로 맡는다 — 줄마다 **이미 맡은** 것인지(앞
+    묶음이나 이 목록의 앞 줄이 같은 선으로 모였다). 판정마다 처음부터 채우므로 계획과 적용이
+    같은 줄을 남긴다. 묶음 하나를 문장 하나로 맡는다 — 줄마다 따로 묻던 왕복이 큰 이관에서 선
+    수만큼 들었다(2026-12-19 점검 J1)."""
     if not keys:
-        return set()
+        return []
     added = set(
         db.scalars(
             text(
@@ -1335,7 +1417,12 @@ def _claim_edges(db: Session, keys: list[str]) -> set[str]:
             {"keys": keys},
         )
     )
-    return {one for one in keys if one not in added}
+    taken: list[bool] = []
+    first: set[str] = set()
+    for key in keys:
+        taken.append(key not in added or key in first)
+        first.add(key)
+    return taken
 
 
 def _tombstoned(
@@ -1372,68 +1459,272 @@ def _tombstoned(
     return found
 
 
-#: 선의 무리 — 받는 쪽의 선과 이 판정이 새로 이을 선(계획에서는 아직 표에 없다).
-_EDGES_SQL = f"""
-    SELECT src_object_id AS src, dst_object_id AS dst, valid_from, valid_to
-      FROM object_relations WHERE relation = :rel
-    UNION ALL
-    SELECT src, dst, valid_from, valid_to FROM {NEW_EDGES_TABLE} WHERE relation = :rel
+@dataclass(frozen=True)
+class _Edge:
+    """판정이 보는 선 하나 — 번호 · 종류 · 끝 · 기간만."""
+
+    id: uuid.UUID
+    relation: str
+    src: uuid.UUID
+    dst: uuid.UUID
+    valid_from: date | None
+    valid_to: date | None
+
+
+def _overlaps(
+    a_from: date | None, a_to: date | None, b_from: date | None, b_to: date | None
+) -> bool:
+    """두 기간 [from, to) 가 겹치나 — 빈 끝은 열린 끝(`edges.overlaps` · 배제 제약과 같은
+    뜻)."""
+    return (a_from is None or b_to is None or a_from < b_to) and (
+        b_from is None or a_to is None or b_from < a_to
+    )
+
+
+def _limited(cardinality: str) -> tuple[bool, bool]:
+    """개수 제약이 묶는 끝 — (출발, 도착)."""
+    return (
+        cardinality in ("one_to_one", "many_to_one"),
+        cardinality in ("one_to_one", "one_to_many"),
+    )
+
+
+class _Seen:
+    """한 묶음의 판정이 보는 선 — 묶음 첫머리에 읽은 받는 쪽 선(`base`) 위에 이 판정이 정한 선
+    (`top` — 앞 묶음이 임시 표에 남긴 것과 이 묶음의 앞 줄이 정한 것)을 얹는다. 같은 번호면
+    얹은 것이 이긴다 — 계획(받는 쪽 선이 그대로)과 적용(앞 묶음을 이미 씀)이 같은 선을 본다.
+
+    묶음 하나의 판정이 묻는 것(같은 두 객체의 선 · 개수 제약의 끝)을 **묶음마다 문장 몇 개로**
+    읽어 두고 줄마다는 여기서 견준다 — 줄마다 묻던 때는 왕복이 선 수만큼 들었다."""
+
+    def __init__(self) -> None:
+        self.base: dict[uuid.UUID, _Edge] = {}
+        self.top: dict[uuid.UUID, _Edge] = {}
+        self.ends: dict[tuple[str, str, uuid.UUID], set[uuid.UUID]] = {}
+        self.pairs: dict[tuple[str, uuid.UUID, uuid.UUID], set[uuid.UUID]] = {}
+        #: 원 표와 이은 선(`object_links`)이 있는 끝 — (종류, 끝, id). 기간 없이 센다.
+        self.links: set[tuple[str, str, uuid.UUID]] = set()
+
+    def add(self, edge: _Edge, *, top: bool = False) -> None:
+        (self.top if top else self.base)[edge.id] = edge
+        self.ends.setdefault((edge.relation, "src", edge.src), set()).add(edge.id)
+        self.ends.setdefault((edge.relation, "dst", edge.dst), set()).add(edge.id)
+        self.pairs.setdefault((edge.relation, edge.src, edge.dst), set()).add(edge.id)
+
+    def ids(self) -> set[uuid.UUID]:
+        return set(self.base) | set(self.top)
+
+    def _get(self, edge_id: uuid.UUID) -> _Edge:
+        return self.top.get(edge_id) or self.base[edge_id]
+
+    def between(self, kind: str, src: uuid.UUID, dst: uuid.UUID) -> list[_Edge]:
+        """같은 두 객체 · 같은 종류의 선 — 번호 차례(무엇을 말할지가 계획과 적용에서 같다)."""
+        return [self._get(one) for one in sorted(self.pairs.get((kind, src, dst), ()))]
+
+    def overlap(self, edge: _Edge) -> _Edge | None:
+        """같은 두 객체 · 같은 종류의 선 가운데 기간이 겹치는 것 — 보통의 잇기 · 기간
+        수정(`edges.find_overlap`)과 같은 조건이다(자기 자신은 뺀다)."""
+        for one in self.between(edge.relation, edge.src, edge.dst):
+            if one.id != edge.id and _overlaps(
+                one.valid_from, one.valid_to, edge.valid_from, edge.valid_to
+            ):
+                return one
+        return None
+
+    def crowded(self, cardinality: str, edge: _Edge) -> str:
+        """개수 제약을 어기나 — 그 끝에 기간이 겹치는 같은 종류의 선(자기 자신은 빼고)이나 원
+        표와 이은 선이 있으면 그 까닭(`relations.require_cardinality` 와 같은 조건)."""
+        from_src, from_dst = _limited(cardinality)
+        for end, limited, me in (("src", from_src, edge.src), ("dst", from_dst, edge.dst)):
+            if not limited:
+                continue
+            busy = (edge.relation, end, me) in self.links or any(
+                one != edge.id
+                and _overlaps(
+                    self._get(one).valid_from,
+                    self._get(one).valid_to,
+                    edge.valid_from,
+                    edge.valid_to,
+                )
+                for one in self.ends.get((edge.relation, end, me), ())
+            )
+            if busy:
+                side = "출발" if end == "src" else "도착"
+                return f"개수 제약({cardinality}) — {side} 쪽에 이미 선이 있습니다"
+        return ""
+
+
+#: 이 판정이 정한 선의 임시 표(`NEW_EDGES_TABLE`) — Core 로 거르려고 모양만 적는다. 모델이
+#: 아니다(트랜잭션마다 세우고, 끝나면 사라진다).
+_DECIDED = table_shape(
+    NEW_EDGES_TABLE,
+    column("id", PgUUID(as_uuid=True)),
+    column("relation", Text),
+    column("src", PgUUID(as_uuid=True)),
+    column("dst", PgUUID(as_uuid=True)),
+    column("valid_from", Date),
+    column("valid_to", Date),
+)
+
+
+def _load_target(seen: _Seen, db: Session, where: ColumnElement[bool]) -> None:
+    for row in db.execute(
+        select(
+            ObjectRelation.id,
+            ObjectRelation.relation,
+            ObjectRelation.src_object_id,
+            ObjectRelation.dst_object_id,
+            ObjectRelation.valid_from,
+            ObjectRelation.valid_to,
+        ).where(where)
+    ):
+        seen.add(
+            _Edge(
+                row.id,
+                row.relation,
+                row.src_object_id,
+                row.dst_object_id,
+                row.valid_from,
+                row.valid_to,
+            )
+        )
+
+
+def _load_decided(seen: _Seen, db: Session, where: ColumnElement[bool]) -> None:
+    for row in db.execute(select(*_DECIDED.c).where(where)):
+        seen.add(
+            _Edge(row.id, row.relation, row.src, row.dst, row.valid_from, row.valid_to),
+            top=True,
+        )
+
+
+def _load_ends(
+    seen: _Seen,
+    db: Session,
+    src_ends: set[tuple[str, uuid.UUID]],
+    dst_ends: set[tuple[str, uuid.UUID]],
+) -> None:
+    """개수 제약이 묶는 끝의 선 — 받는 쪽 선 · 앞 묶음이 정한 선 · 원 표와 이은 선. 끝마다
+    색인(`ix_object_relations_src` · `_dst`, 임시 표의 `(relation, 끝)`)으로 찾는다."""
+    for end, wanted, target, decided, link in (
+        ("src", src_ends, ObjectRelation.src_object_id, _DECIDED.c.src, ObjectLink.src_id),
+        ("dst", dst_ends, ObjectRelation.dst_object_id, _DECIDED.c.dst, ObjectLink.dst_id),
+    ):
+        if not wanted:
+            continue
+        pairs = sorted((me, kind) for kind, me in wanted)
+        _load_target(seen, db, tuple_(target, ObjectRelation.relation).in_(pairs))
+        _load_decided(seen, db, tuple_(decided, _DECIDED.c.relation).in_(pairs))
+        for relation, me in db.execute(
+            select(ObjectLink.relation, link).where(
+                tuple_(link, ObjectLink.relation).in_(pairs)
+            )
+        ):
+            seen.links.add((relation, end, me))
+
+
+#: 이 판정이 정한 선을 임시 표에 몇 줄씩 모아 쓰나 — 그 사이의 선은 순환 검사에 실어
+#: 보낸다(많이 모을수록 왕복은 줄고 검사마다 실어 보낼 것이 는다).
+DECIDED_FLUSH = 20
+#: 그 임시 표의 통계를 처음 재는 크기 — 그보다 작으면 통계 없이도 싸다(플래너가 색인을 쓴다).
+DECIDED_ANALYZE_FROM = 5000
+
+
+class _Decided:
+    """이 판정이 정한 선(새 선 · 기간을 바꾸는 고침)을 임시 표(`NEW_EDGES_TABLE`)에 **모아서**
+    쓴다 — 다음 묶음과 순환 검사가 본다. 줄마다 쓰던 때는 왕복이 선 수만큼 들었다(2026-12-19
+    점검 J1).
+
+    표가 `DECIDED_ANALYZE_FROM` 줄을 넘으면 두 배로 자랄 때마다 통계를 잰다(ANALYZE) — 임시
+    표는 자동으로 재지 않아, 통계 없이 커진 표에서는 묶음의 「이 끝들의 선」 질의가 그 종류의
+    선 전부를 훑고 줄마다 조건 천 개를 견줬다(선 2만 개에서 질의 하나 0.2초, 선 수의 제곱으로
+    는다)."""
+
+    def __init__(self, db: Session) -> None:
+        self.db = db
+        self.waiting: list[_Edge] = []
+        self.recorded = 0
+        self.analyzed = 0
+
+    def add(self, edge: _Edge) -> None:
+        self.waiting.append(edge)
+        if len(self.waiting) >= DECIDED_FLUSH:
+            self.flush()
+
+    def unwritten(self, kind: str) -> list[_Edge]:
+        """아직 표에 안 쓴 같은 종류의 선 — 순환 검사가 함께 따라간다."""
+        return [one for one in self.waiting if one.relation == kind]
+
+    def flush(self) -> None:
+        rows, self.waiting = self.waiting, []
+        if not rows:
+            return
+        self.db.execute(
+            text(
+                f"INSERT INTO {NEW_EDGES_TABLE} "
+                "(id, relation, src, dst, valid_from, valid_to) "
+                "SELECT * FROM unnest(CAST(:ids AS uuid[]), CAST(:rels AS text[]), "
+                "CAST(:srcs AS uuid[]), CAST(:dsts AS uuid[]), CAST(:froms AS date[]), "
+                "CAST(:tos AS date[])) ON CONFLICT (id) DO NOTHING"
+            ),
+            {
+                "ids": [str(one.id) for one in rows],
+                "rels": [one.relation for one in rows],
+                "srcs": [str(one.src) for one in rows],
+                "dsts": [str(one.dst) for one in rows],
+                "froms": [
+                    one.valid_from.isoformat() if one.valid_from else None for one in rows
+                ],
+                "tos": [one.valid_to.isoformat() if one.valid_to else None for one in rows],
+            },
+        )
+        self.recorded += len(rows)
+        if self.recorded >= max(2 * self.analyzed, DECIDED_ANALYZE_FROM):
+            self.db.execute(text(f"ANALYZE {NEW_EDGES_TABLE}"))
+            self.analyzed = self.recorded
+
+
+#: 순환 검사 — 도착점에서 같은 종류의 선을 따라가다 출발점을 만나는가(`relations.
+#: require_no_cycle` 과 같은 걸음, 기간을 보지 않는다). 받는 쪽 선과 이 판정이 정한 선(임시
+#: 표, 아직 안 쓴 것은 `:wsrc` · `:wdst` 로 실어 온다)을 **걸음마다 이어진 끝에서 색인으로**
+#: 찾는다 — 예전에는 그 종류의 선 전부를 묶음(CTE)으로 만들어 새 선마다 다시 읽었다(받는 쪽
+#: 선 200만 개면 새 선 하나에 200만 줄, 2026-12-19 점검 J1). 재귀 항은 걸음(`walk`)을 한 번만
+#: 부르고 세 곳을 옆(LATERAL)에서 찾는다.
+_WALK_SQL = f"""
+    WITH RECURSIVE walk(id) AS (
+        SELECT CAST(:dst AS uuid)
+        UNION
+        SELECT nxt.id FROM walk w CROSS JOIN LATERAL (
+            SELECT r.dst_object_id AS id FROM object_relations r
+             WHERE r.src_object_id = w.id AND r.relation = :rel
+            UNION ALL
+            SELECT n.dst FROM {NEW_EDGES_TABLE} n
+             WHERE n.relation = :rel AND n.src = w.id
+            UNION ALL
+            SELECT u.dst
+              FROM unnest(CAST(:wsrc AS uuid[]), CAST(:wdst AS uuid[])) AS u(src, dst)
+             WHERE u.src = w.id
+        ) nxt
+    )
+    SELECT 1 FROM walk WHERE id = CAST(:src AS uuid) LIMIT 1
 """
 
 
-def _edge_rule(
-    db: Session,
-    kind: str,
-    rules: tuple[str, bool],
-    src: uuid.UUID,
-    dst: uuid.UUID,
-    valid_from: date | None,
-    valid_to: date | None,
-) -> str:
-    """새 선이 **보통의 잇기와 같은 규칙**(`objects.relations.require_cardinality` ·
-    `require_no_cycle`)을 지키나 — 어기면 그 까닭, 지키면 빈 글자. 받는 쪽의 선에 더해 이
-    판정이 앞서 이을 선(`NEW_EDGES_TABLE`)까지 본다 — 계획(아직 안 넣음)과 적용(넣는 중)이
-    같은 답을 낸다. 기간이 빈 끝은 열린 끝이다(배제 제약과 같은 뜻)."""
-    cardinality, acyclic = rules
-    period = {"rel": kind, "vf": valid_from, "vt": valid_to}
-    overlap = "daterange(valid_from, valid_to, '[)') && daterange(:vf, :vt, '[)')"
-    for end, limited in (
-        ("src", cardinality in ("one_to_one", "many_to_one")),
-        ("dst", cardinality in ("one_to_one", "one_to_many")),
-    ):
-        if not limited:
-            continue
-        mine = src if end == "src" else dst
-        busy = db.scalar(
-            text(f"SELECT 1 FROM ({_EDGES_SQL}) e WHERE e.{end} = :me AND {overlap} LIMIT 1"),
-            {**period, "me": mine},
-        ) or db.scalar(
-            select(ObjectLink.id).where(
-                ObjectLink.relation == kind,
-                (ObjectLink.src_id if end == "src" else ObjectLink.dst_id) == mine,
-            )
+def _cycles(db: Session, decided: _Decided, edge: _Edge) -> bool:
+    """`edge` 를 이으면 순환이 생기나(같은 종류의 받는 쪽 선 · 이 판정이 정한 선을 따라)."""
+    unwritten = decided.unwritten(edge.relation)
+    return bool(
+        db.scalar(
+            text(_WALK_SQL),
+            {
+                "rel": edge.relation,
+                "src": edge.src,
+                "dst": edge.dst,
+                "wsrc": [str(one.src) for one in unwritten],
+                "wdst": [str(one.dst) for one in unwritten],
+            },
         )
-        if busy:
-            side = "출발" if end == "src" else "도착"
-            return f"개수 제약({cardinality}) — {side} 쪽에 이미 선이 있습니다"
-    if acyclic:
-        if src == dst:
-            return "자기 자신과는 이을 수 없습니다(순환 금지)"
-        loop = db.scalar(
-            text(f"""
-                WITH RECURSIVE every AS ({_EDGES_SQL}),
-                walk(id) AS (
-                    SELECT dst FROM every WHERE src = :dst
-                    UNION
-                    SELECT e.dst FROM every e JOIN walk w ON e.src = w.id
-                )
-                SELECT 1 FROM walk WHERE id = :src LIMIT 1
-            """),
-            {**period, "src": src, "dst": dst},
-        )
-        if loop:
-            return "이으면 순환이 생깁니다"
-    return ""
+    )
 
 
 def relation_decisions(
@@ -1442,6 +1733,8 @@ def relation_decisions(
     remaps: Remaps,
     found: Findings | None = None,
     progress: Progress = _quiet,
+    *,
+    lock_ends: bool = False,
 ) -> Iterator[list[RelationDecision]]:
     """관계마다 — 같은 id, 아니면 같은 끝 · 종류 · 기간의 선. 같은 id 가 다른 선이면 충돌, 원천
     잠금이 걸린 관계 종류에 쓰면 충돌. 끝이 지운 객체 · 충돌한 객체면 건너뛰고, 병합된 객체면
@@ -1449,13 +1742,28 @@ def relation_decisions(
 
     병합으로 끝이 옮겨 와 **선 둘이 하나로 모이면 꾸러미의 앞 줄 하나만** 남기고(번호로 맞은
     줄이 있으면 그것), 끝이 같아진 선(자기 자신으로 가는 선)은 건너뛴다. 받는 쪽에서 끊은 선은
-    되살리지 않고, 새 선은 보통의 잇기와 같은 규칙(개수 제약 · 순환)을 지킬 때만 잇는다 —
-    어기면 그 선만 건너뛴다(경고). 판정마다 임시 표를 처음부터 채워 계획과 적용이 같은 줄을
-    남긴다."""
+    되살리지 않는다. 새 선과 **기간을 바꾸는 고침**은 보통의 잇기 · 기간 수정과 같은 규칙(같은
+    두 객체 사이의 기간 겹침 · 개수 제약, 새 선은 순환까지)을 지킬 때만 쓴다 — 어기면 그 선만
+    건너뛴다(경고). 판정마다 임시 표를 처음부터 채워 계획과 적용이 같은 줄을 남긴다.
+
+    **묶음(`BATCH` 줄)마다 묻는다** — 같은 두 객체의 선 · 개수 제약의 끝 · 맡을 정체 · 무덤을
+    묶음 하나에 문장 몇 개로 읽고(`_Seen`), 줄마다는 순환 검사(색인으로 이어진 선만 따라간다)만
+    DB 에 묻는다. 줄마다 묻던 때는 큰 이관(선 수십만)에서 계획이 몇 시간에서 며칠 돌았다
+    (2026-12-19 점검 J1).
+
+    `lock_ends` 는 적용(`applier._relations`)만 준다 — 묶음마다 개수 제약을 셀 끝(새 선 ·
+    기간을 바꾸는 고침의 제한 쪽 끝)을 세기 전에 잠근다(`relations.hold_ends` — 화면의 관계
+    추가 · 관계 파일 적용과 같은 잠금, id 차례). 계획(미리 보기 · 적용 직전의 다시 세기)은
+    아무것도 쓰지 않아 잠그지 않는다."""
     db.execute(text(f"TRUNCATE {EDGE_KEYS_TABLE}"))
     db.execute(text(f"TRUNCATE {NEW_EDGES_TABLE}"))
+    decided = _Decided(db)
     tally = Counter[str]()
-    seen = 0
+    counted = 0
+    #: 잠글 끝의 관계 종류(`relations.hold_ends` 가 받는 꼴) — 적용은 정의를 이미 적용했다.
+    kind_rows = (
+        {one.slug: one for one in db.scalars(select(RelationType))} if lock_ends else {}
+    )
     for batch in ctx.reader.batches(package.RELATIONS_DIR, BATCH):
         sources = [parse_uuid(row.get("id"), "관계") for row in batch]
         ends_raw = [
@@ -1470,30 +1778,43 @@ def relation_decisions(
                 select(*_RELATION_COLUMNS).where(any_of(ObjectRelation.id, sources))
             )
         }
-        wanted = [
-            (remaps.obj(src), remaps.obj(dst), str(row.get("relation") or ""))
-            for (src, dst), row, rid in zip(ends_raw, batch, sources, strict=True)
-            if rid not in by_id
-        ]
-        by_edge: dict[tuple[uuid.UUID, uuid.UUID, str], list[Any]] = {}
-        if wanted:
-            for edge_hit in db.execute(
-                select(*_RELATION_COLUMNS).where(
-                    tuple_(
-                        ObjectRelation.src_object_id,
-                        ObjectRelation.dst_object_id,
-                        ObjectRelation.relation,
-                    ).in_(wanted)
-                )
-            ):
-                by_edge.setdefault(
-                    (edge_hit.src_object_id, edge_hit.dst_object_id, edge_hit.relation), []
-                ).append(edge_hit)
-        # 받는 쪽 선 가운데 **꾸러미의 다른 줄의 번호**인 것 — 그 줄이 맡는다(번호가 먼저다).
-        owned = _in_table(
-            db, RELATION_IDS_TABLE, [one.id for group in by_edge.values() for one in group]
+        # 같은 두 객체의 선 — 받는 쪽 선 위에 앞 묶음이 정한 선(같은 번호면 그것)을 얹는다.
+        # 번호로 맞은 줄도 읽는다(기간을 바꾸는 고침이 같은 두 객체의 다른 선과 견준다).
+        wanted = sorted(
+            {
+                (remaps.obj(src), remaps.obj(dst), str(row.get("relation") or ""))
+                for (src, dst), row in zip(ends_raw, batch, strict=True)
+            }
         )
+        seen = _Seen()
+        full: dict[uuid.UUID, Any] = {}
+        for edge_hit in db.execute(
+            select(*_RELATION_COLUMNS).where(
+                tuple_(
+                    ObjectRelation.src_object_id,
+                    ObjectRelation.dst_object_id,
+                    ObjectRelation.relation,
+                ).in_(wanted)
+            )
+        ):
+            full[edge_hit.id] = edge_hit
+            seen.add(
+                _Edge(
+                    edge_hit.id,
+                    edge_hit.relation,
+                    edge_hit.src_object_id,
+                    edge_hit.dst_object_id,
+                    edge_hit.valid_from,
+                    edge_hit.valid_to,
+                )
+            )
+        _load_decided(
+            seen, db, tuple_(_DECIDED.c.src, _DECIDED.c.dst, _DECIDED.c.relation).in_(wanted)
+        )
+        # 받는 쪽 선 가운데 **꾸러미의 다른 줄의 번호**인 것 — 그 줄이 맡는다(번호가 먼저다).
+        owned = _in_table(db, RELATION_IDS_TABLE, sorted(seen.ids()))
         out: list[RelationDecision] = []
+        claiming: list[tuple[RelationDecision, Any, str]] = []
         for rid, (src_raw, dst_raw), row in zip(sources, ends_raw, batch, strict=True):
             kind = str(row.get("relation") or "")
             src, dst = remaps.obj(src_raw), remaps.obj(dst_raw)
@@ -1537,55 +1858,148 @@ def relation_decisions(
                 continue
             collapsed = False
             if hit is None:
-                for one in by_edge.get((src, dst, kind), []):
+                for one in seen.between(kind, src, dst):
                     if one.valid_from == valid_from and one.valid_to == valid_to:
                         if one.id in owned and one.id != rid:
                             collapsed = True  # 그 선은 제 번호의 줄이 맡는다
                         else:
-                            hit = one
+                            hit = full.get(one.id)
+                            # 앞 묶음이 새로 이을 선은 꾸러미의 번호라 위에서 걸린다 — 받는
+                            # 쪽에 없는 선은 고칠 수 없으니 같은 선으로 모인 것으로 친다.
+                            collapsed = hit is None
                         break
-            if collapsed or _claim_edges(
-                db, [_edge_key(kind, src, dst, valid_from, valid_to)]
-            ):
+            if collapsed:
                 decision.action = "skip"
                 tally["collapsed"] += 1
                 continue
-            if hit is not None:
-                if hit.id != rid:
-                    remaps.relations[rid] = hit.id
-                    decision.target_id = hit.id
-                stored = dict(hit.properties or {})
-                decision.properties = {**stored, **properties}
-                pinned = row.get("pinned_revision"), parse_time(row.get("pinned_at"))
-                same = (
-                    decision.properties == stored
-                    and (hit.evidence_note or "") == str(row.get("evidence_note") or "")
-                    and hit.valid_from == valid_from
-                    and hit.valid_to == valid_to
-                    # 고정이 비어 온 선은 받는 쪽 트리거가 박은 것을 그대로 둔다(견주지
-                    # 않는다).
-                    and (
-                        pinned == (None, None)
-                        or (hit.pinned_revision, hit.pinned_at) == pinned
-                    )
+            claiming.append((decision, hit, _edge_key(kind, src, dst, valid_from, valid_to)))
+        # 맡을 정체 · 무덤은 묶음 하나에 문장 하나씩(줄 차례는 그대로 — 앞 줄이 먼저 맡는다).
+        taken = _claim_edges(db, [key for _decision, _hit, key in claiming])
+        claimed = [
+            (decision, hit)
+            for (decision, hit, _key), already in zip(claiming, taken, strict=True)
+            if not already
+        ]
+        for (decision, _hit, _key), already in zip(claiming, taken, strict=True):
+            if already:
+                decision.action = "skip"
+                tally["collapsed"] += 1
+        graves = _tombstoned(
+            db,
+            [
+                (
+                    str(one.row.get("relation") or ""),
+                    one.src,
+                    one.dst,
+                    one.valid_from,
+                    one.valid_to,
                 )
-                decision.action = "unchanged" if same else "update"
-            else:
-                if _tombstoned(db, [(kind, src, dst, valid_from, valid_to)]):
+                for one, hit in claimed
+                if hit is None
+            ],
+        )
+        # 무덤은 끝 · 종류로 본다 — 줄마다 묻던 때와 같은 판정이다.
+        cut = {(grave[0], grave[1], grave[2]) for grave in graves}
+        checking: list[RelationDecision] = []
+        for decision, hit in claimed:
+            kind = str(decision.row.get("relation") or "")
+            row = decision.row
+            if hit is None:
+                if (kind, decision.src, decision.dst) in cut:
                     decision.action = "skip"
                     tally["cut"] += 1
                     continue
-                rules = ctx.kind_rules.get(kind, ("", False))
-                why = (
-                    _edge_rule(db, kind, rules, src, dst, valid_from, valid_to)
-                    if rules[0] in ("one_to_one", "many_to_one", "one_to_many") or rules[1]
-                    else ""
-                )
+                checking.append(decision)
+                continue
+            if hit.id != decision.source_id:
+                remaps.relations[decision.source_id] = hit.id
+                decision.target_id = hit.id
+            stored = dict(hit.properties or {})
+            decision.properties = {**stored, **decision.properties}
+            pinned = row.get("pinned_revision"), parse_time(row.get("pinned_at"))
+            same_period = (hit.valid_from, hit.valid_to) == (
+                decision.valid_from,
+                decision.valid_to,
+            )
+            same = (
+                decision.properties == stored
+                and (hit.evidence_note or "") == str(row.get("evidence_note") or "")
+                and same_period
+                # 고정이 비어 온 선은 받는 쪽 트리거가 박은 것을 그대로 둔다(견주지 않는다).
+                and (pinned == (None, None) or (hit.pinned_revision, hit.pinned_at) == pinned)
+            )
+            decision.action = "unchanged" if same else "update"
+            decision.moved = not same_period
+            checking.append(decision)
+        # 개수 제약이 묶는 끝 — 새 선과 기간을 바꾸는 고침의 것만 읽는다.
+        src_ends: set[tuple[str, uuid.UUID]] = set()
+        dst_ends: set[tuple[str, uuid.UUID]] = set()
+        for decision in checking:
+            if decision.action == "create" or decision.moved:
+                kind = str(decision.row.get("relation") or "")
+                from_src, from_dst = _limited(ctx.kind_rules.get(kind, ("", False))[0])
+                if from_src:
+                    src_ends.add((kind, decision.src))
+                if from_dst:
+                    dst_ends.add((kind, decision.dst))
+        if lock_ends:
+            # 적용은 그 끝들을 세기 전에 잠근다 — 잠그지 않고 읽던 때는 이 묶음이 새 선을 넣는
+            # 사이 화면 · AI 가 같은 끝에 맺은 선(커밋 전)을 서로 못 보고 둘 다 들어가, 하나만
+            # 둘 수 있는 끝에 선이 둘이 됐다(2026-12-19 점검). 잠금을 얻은 뒤 읽는
+            # `_load_ends` 는 그 사이 커밋된 선을 본다(READ COMMITTED). 묶음 안은 id 차례다.
+            # 꾸러미 전체의 끝을 미리 모아 한 번에 잡지 않는다 — 큰 이관에서는 끝이 수십만이라
+            # 파이썬에 다 둘 수 없다. 그래서 묶음 사이 · 객체 단계에서 쓴 줄과는 전역 id 차례가
+            # 아니다 — 같은 끝들을 반대로 쥔 다른 쓰기와 교착하면 PostgreSQL 이 한쪽 트랜잭션을
+            # 끊어 그쪽이 통째로 되돌아간다(선이 둘이 되지는 않는다).
+            rel.hold_ends(
+                db,
+                [
+                    (kind_rows[kind], end)
+                    for kind, end in src_ends | dst_ends
+                    if kind in kind_rows
+                ],
+            )
+        _load_ends(seen, db, src_ends, dst_ends)
+        # 기간을 바꾸는 고침을 먼저, 그다음 나머지를 — 각각 줄 차례대로. 적용이 쓰는 차례와
+        # 같아(`applier._relations`) 원천에서 닫은 선과 새로 맺은 선이 묶음 안에서 어느 차례로
+        # 와도 닫힌 기간을 보고 새 선을 견준다. 앞에서 정한 선을 다음 줄이 본다(`seen` 에 얹고,
+        # 순환 검사는 `decided` 에서 따라간다).
+        for decision in sorted(checking, key=lambda one: not one.moved):
+            kind = str(decision.row.get("relation") or "")
+            rid = decision.source_id
+            creating = decision.action == "create"
+            edge = _Edge(
+                decision.target_id,
+                kind,
+                decision.src,
+                decision.dst,
+                decision.valid_from,
+                decision.valid_to,
+            )
+            if creating or decision.moved:
+                reason, why = "", ""
+                clash = seen.overlap(edge)
+                if clash is not None:
+                    reason = "overlap"
+                    why = (
+                        "같은 두 객체 사이에 기간이 겹치는 같은 관계가 이미 있습니다"
+                        f"({describe_period(clash.valid_from, clash.valid_to)})"
+                    )
+                else:
+                    cardinality, acyclic = ctx.kind_rules.get(kind, ("", False))
+                    reason = "rule"
+                    why = seen.crowded(cardinality, edge)
+                    if not why and creating and acyclic:
+                        if edge.src == edge.dst:
+                            why = "자기 자신과는 이을 수 없습니다(순환 금지)"
+                        elif _cycles(db, decided, edge):
+                            why = "이으면 순환이 생깁니다"
                 if why:
                     decision.action = "skip"
-                    tally["rule"] += 1
-                    if found is not None and tally["rule"] <= 5:
-                        found.warnings.append(f"관계 {rid}({kind}): 잇지 않습니다 — {why}")
+                    tally[reason] += 1
+                    if found is not None and tally[reason] <= 5:
+                        verb = "연결하지 않습니다" if creating else "수정하지 않습니다"
+                        found.warnings.append(f"관계 {rid}({kind}): {verb} — {why}")
                     continue
             owner = ctx.kind_owner.get(kind)
             if decision.action != "unchanged" and owner:
@@ -1598,16 +2012,12 @@ def relation_decisions(
                         "연결하거나 수정하지 않습니다",
                     )
                 continue
-            if decision.action == "create":
-                db.execute(
-                    text(
-                        f"INSERT INTO {NEW_EDGES_TABLE} (relation, src, dst, valid_from, "
-                        "valid_to) VALUES (:rel, :src, :dst, :vf, :vt)"
-                    ),
-                    {"rel": kind, "src": src, "dst": dst, "vf": valid_from, "vt": valid_to},
-                )
-        seen += len(batch)
-        progress("관계 견주기", seen, 0)
+            if creating or decision.moved:
+                seen.add(edge, top=True)
+                decided.add(edge)
+        decided.flush()
+        counted += len(batch)
+        progress("관계 견주기", counted, 0)
         yield out
     if found is not None:
         for name, message in (
@@ -1620,7 +2030,12 @@ def relation_decisions(
                 "남깁니다",
             ),
             ("cut", "이 설치에서 끊은 선이라 되살리지 않습니다"),
-            ("rule", "개수 제약 · 순환 금지를 어겨 잇지 않습니다"),
+            (
+                "overlap",
+                "같은 두 객체 사이에 기간이 겹치는 같은 관계가 있어 연결하거나 수정하지 "
+                "않습니다",
+            ),
+            ("rule", "개수 제약 · 순환 금지를 어겨 연결하거나 수정하지 않습니다"),
         ):
             if tally[name]:
                 found.warnings.append(f"관계 {tally[name]:,}개는 {message}")
@@ -2210,6 +2625,111 @@ def slide_content(content: dict[str, Any], remaps: Remaps) -> dict[str, Any]:
     return out
 
 
+# --- 열람 제한(ADR 0112) ------------------------------------------------------------------
+
+
+def restriction_gaps(db: Session, ctx: Context) -> list[dict[str, Any]]:
+    """**이 설치에 없는 열람 제한** — 꾸러미를 낸 인스턴스에서 가려 두었는데 이 설치에는 같은
+    제한이 없는 것(목록의 `view_restrictions`). 꾸러미는 시스템 관리자가 만들어 가린 객체 · 칸
+    값도 모두 담았고 이 설치는 기본으로 모두가 모두를 보므로, 그대로 적용하면 그 순간 그것이
+    모두에게 보인다 — 나중에 제한을 만들어도 그 사이 화면 · 코어 API · 코어 구독으로 나간 것은
+    돌아오지 않는다.
+
+    「같은 제한」 은 부서와 상관없이 모두에게 열리지 않는가로 본다(부서는 설치마다 다르다):
+
+        타입 전부        그 타입에 타입 규칙이 있다
+        값이 맞는 객체   타입 규칙이 있거나, 같은 칸의 값 규칙들이 그 값을 모두 가린다
+        칸               타입 규칙이 있거나, 같은 칸에 칸 규칙이 있다
+
+    이 설치에 아직 없는 타입(정의가 적용에서 새로 세운다)은 제한도 없다(`new_type`) — 꾸러미의
+    정의만 정의 가져오기로 먼저 가져와 제한을 만든 뒤 다시 미리 보는 길을 경고가 말한다."""
+    wanted = ctx.reader.manifest.view_restrictions
+    if not wanted:
+        return []
+    ids = {
+        slug: ctx.targets[slug].id
+        for slug in {str(one["type"]) for one in wanted}
+        if slug in ctx.targets
+    }
+    have: dict[uuid.UUID, list[tuple[str, str, list[str]]]] = {}
+    if ids:
+        for type_id, kind, key, values in db.execute(
+            select(
+                ViewRestriction.type_id,
+                ViewRestriction.kind,
+                ViewRestriction.key,
+                ViewRestriction.values,
+            ).where(ViewRestriction.type_id.in_(list(ids.values())))
+        ):
+            have.setdefault(type_id, []).append(
+                (str(kind), str(key or ""), [str(one) for one in values or []])
+            )
+    gaps: list[dict[str, Any]] = []
+    for one in wanted:
+        slug, kind, key = str(one["type"]), str(one["kind"]), str(one["key"])
+        target = ids.get(slug)
+        rules = have.get(target, []) if target is not None else []
+        if any(rule[0] == "type" for rule in rules):
+            continue
+        if kind == "field" and any(rule[0] == "field" and rule[1] == key for rule in rules):
+            continue
+        if kind == "row":
+            hidden = {
+                value
+                for rule in rules
+                if rule[0] == "row" and rule[1] == key
+                for value in rule[2]
+            }
+            if set(one["values"]) <= hidden:
+                continue
+        label = ctx.type_labels.get(slug) or (
+            ctx.targets[slug].label if slug in ctx.targets else slug
+        )
+        gaps.append(
+            {
+                **one,
+                "type_label": label,
+                "kind_label": restrictions.KIND_LABELS.get(kind, kind),
+                "new_type": target is None,
+            }
+        )
+    return gaps
+
+
+def _gap_text(gap: dict[str, Any]) -> str:
+    """경고 · 화면의 한 마디 — 「인사 평가(타입 전부)」 · 「부품의 단가(칸)」 ·
+    「과제의 보안등급 = 대외비(값이 맞는 객체)」."""
+    kind, what = str(gap["kind"]), str(gap["kind_label"])
+    if kind == "type":
+        return f"{gap['type_label']}({what})"
+    field_name = gap.get("key_label") or gap["key"]
+    if kind == "row":
+        return f"{gap['type_label']}의 {field_name} = {' · '.join(gap['values'])}({what})"
+    return f"{gap['type_label']}의 {field_name}({what})"
+
+
+def gap_warning(gaps: list[dict[str, Any]]) -> str:
+    shown = [_gap_text(one) for one in gaps[:GAPS_SHOWN]]
+    more = len(gaps) - len(shown)
+    fresh = len({one["type"] for one in gaps if one["new_type"]})
+    return (
+        f"이 설치에 없는 열람 제한 {len(gaps):,}개 — 적용하면 그 객체 · 칸이 이 설치의 "
+        "모두에게 보입니다: "
+        + " · ".join(shown)
+        + (f" 외 {more:,}개" if more else "")
+        + ". 적용한 뒤에 열람 제한을 추가해도 그 사이 화면 · 코어 API · 코어 구독으로 나간 "
+        "것은 되돌릴 수 없습니다 — 이 설치에 있는 타입이면 정의 › 「열람 제한」 에서 먼저 "
+        "추가한 뒤 다시 미리 보세요"
+        + (
+            f"(이 설치에 아직 없는 타입 {fresh:,}개는 꾸러미의 definitions.json 을 정의 "
+            "가져오기로 먼저 가져온 뒤 추가합니다)"
+            if fresh
+            else ""
+        )
+        + " (ADR 0112)"
+    )
+
+
 # --- 계획 ---------------------------------------------------------------------------
 
 
@@ -2352,6 +2872,22 @@ def analyze(db: Session, reader: package.Reader, progress: Progress = _quiet) ->
             errors.append(f"번호 충돌 {more:,}건이 더 있습니다 — 「번호 충돌」 표를 보세요")
     for shown in found.conflicts:
         mark("c", shown["kind"], shown["id"])
+    # 이 설치에 없는 열람 제한 — 맨 앞에(되돌릴 수 없는 일이다). 화면은 적용 확인 창에서 전부를
+    # 보이고 확인을 받는다(`missing_restrictions`).
+    gaps = restriction_gaps(db, ctx)
+    mark(
+        "view_restrictions",
+        [(one["type"], one["kind"], one["key"], one["values"]) for one in gaps],
+    )
+    if gaps:
+        found.warnings.insert(0, gap_warning(gaps))
+    # 내보내기의 경고(안 담은 것) — 「왜 없지」 를 묻기 전에, 누구의 말인지 밝혀 끝에.
+    exported = manifest.warnings
+    found.warnings.extend(EXPORTED_PREFIX + one for one in exported[:EXPORT_WARNINGS_SHOWN])
+    if len(exported) > EXPORT_WARNINGS_SHOWN:
+        found.warnings.append(
+            f"{EXPORTED_PREFIX}경고 {len(exported) - EXPORT_WARNINGS_SHOWN:,}개가 더 있습니다"
+        )
     mark("errors", errors)
     mark("warnings", found.warnings)
     fingerprint = digest.hexdigest()
@@ -2378,6 +2914,7 @@ def analyze(db: Session, reader: package.Reader, progress: Progress = _quiet) ->
         "conflicts_total": found.conflicts_total,
         "warnings": found.warnings,
         "errors": errors,
+        "missing_restrictions": gaps,
     }
     progress("계획", 1, 1)
     return Analysis(result, fingerprint, remaps, ctx, defs_plan, errors)

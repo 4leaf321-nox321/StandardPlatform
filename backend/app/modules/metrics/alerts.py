@@ -11,6 +11,13 @@
 주인의 눈으로 — 분석 함수에 주인을 사용자로 넘긴다. 알림도 주인에게만. 다른 사람에게 보내면 그
 사람이 못 보는 부서의 수가 새고, 알림을 눌러 열면 다른 수가 보인다.
 
+**지표가 주인에게 가려지면**(열람 제한, ADR 0112 — 경보를 만든 뒤에 규칙이 생겼다) 돌리지도
+알리지도 않고 경보에 「가려짐」(`last_status=hidden`)만 적는다. 그 사람에게 없는 지표다 — 발생
+목록도 그 지표의 것을 뺀다(`hidden_metrics`). 다시 보이게 되면 다음 계산부터 그대로 돈다(가려진
+동안 선 결론은 그때 처음 본 것으로 알린다). 돌리던 때는 지표 화면은 404 인데 계산마다 그 지표의
+결론 제목(값 · 기준 값)이 알림으로 갔고, 경보를 끄거나 지우는 길도 지표를 먼저 열어 404 였다
+(2026-12-19 점검).
+
 ## 무엇이 「새로」 인가
 
 발생마다 열쇠를 짓고 `(경보, 열쇠)` 를 유일로 적는다. 처음 보는 열쇠만 알린다.
@@ -49,7 +56,7 @@ import logging
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime
 from typing import Any, cast
 
 from sqlalchemy import func, select
@@ -58,12 +65,19 @@ from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
 from app.modules.jobs import services as job_services
-from app.modules.metrics import compute, links, params, query
+from app.modules.metrics import access, compute, links, params, query
 from app.modules.metrics import spec as spec_module
-from app.modules.metrics.models import ALERT_RECIPES, MetricAlert, MetricAlertEvent, MetricDef
+from app.modules.metrics.models import (
+    ALERT_RECIPES,
+    MetricAlert,
+    MetricAlertEvent,
+    MetricDef,
+    MetricRun,
+)
 from app.modules.metrics.recipes import changes, common, control, registry, series, sprt
 from app.modules.metrics.recipes.schemas import AnalysisHeader
 from app.modules.notifications import services as notifications
+from app.shared import viewlimits
 from app.shared.errors import AppError, code
 
 log = logging.getLogger(__name__)
@@ -104,6 +118,8 @@ RACE_RETRIES = 2
 #: 부딪침의 SQLSTATE — 같은 열쇠를 먼저 적음(유일 제약) · 같은 경보 줄을 먼저 고침(직렬화
 #: 실패) · 교착.
 RACE_STATES = frozenset({"23505", "40001", "40P01"})
+#: 경보의 `last_status` — 지표가 주인에게 가려져(열람 제한) 확인을 건너뛰었다(모듈 머리말).
+HIDDEN_STATUS = "hidden"
 
 
 def _refuse(number: int, message: str) -> AppError:
@@ -267,7 +283,12 @@ def _launched(
     within: int,
 ) -> list[str]:
     """분모(판매 대수)의 첫 코호트가 최근 `within` 기간 안인 값 — 세 번 읽되 모두 작다
-    (기간 수 · 모델 수만큼)."""
+    (기간 수 · 모델 수만큼).
+
+    **계산 시점까지의 판매만 본다**(ADR 0059 의 기록 끝과 같은 선) — 판매월의 오타(2062-09)
+    한 건이 판매의 마지막 기간을 미래로 밀면 창이 그리로 가 처음 팔린 모델이 하나도 없게 되고
+    (새 모델 훑기 경보 · 눈여겨볼 것의 「새 모델이 전작보다 나쁨」 이 통째로 멎었다,
+    2026-12-19 점검), 오타로만 팔린 모델이 새 모델로 섰다."""
     den = built.denominator
     assert den is not None and built.cohort is not None
     measure = spec_module.MetricSpec.model_validate(den.spec).measure
@@ -277,12 +298,20 @@ def _launched(
     periods, _ = query.read(
         db, user, den, query.Ask(by=("period",), filters=filters), limit=limit
     )
+    seen = compute.computed_on(
+        db.get(MetricRun, den.current_run_id) if den.current_run_id else None
+    )
     starts = [
-        cell.period for cell in periods if cell.period is not None and cell.measure(measure)
+        cell.period
+        for cell in periods
+        if cell.period is not None and cell.period <= seen and cell.measure(measure)
     ]
     if not starts:
         return []
-    since = query.advance(max(starts), -(within - 1), built.cohort.grain)
+    # 달력의 처음(1년)보다 앞이면 처음부터 — 모두 최근 안이다. 끝(9999년의 마지막 기간)을
+    # 넘으면 None — 끝이 열린 것과 같다.
+    since = query.advance(max(starts), -(within - 1), built.cohort.grain) or date.min
+    until = query.advance(max(starts), 1, built.cohort.grain)
 
     def having(found: list[query.Cell]) -> set[str]:
         return {
@@ -292,7 +321,11 @@ def _launched(
         }
 
     recent, _ = query.read(
-        db, user, den, query.Ask(dims=[dim], filters=filters, period_from=since), limit=limit
+        db,
+        user,
+        den,
+        query.Ask(dims=[dim], filters=filters, period_from=since, period_to=until),
+        limit=limit,
     )
     earlier, _ = query.read(
         db, user, den, query.Ask(dims=[dim], filters=filters, period_to=since), limit=limit
@@ -672,8 +705,9 @@ def _changes_scan(
 def evaluate(
     db: Session, user: User, metric: MetricDef, recipe: str, values: Mapping[str, str]
 ) -> Outcome:
-    """분석 하나를 `user` 의 눈으로 돌려 열쇠 붙은 결론을 낸다 — 적지도 알리지도 않는다."""
-    built = compute.built_of(db, metric)
+    """분석 하나를 `user` 의 눈으로 돌려 열쇠 붙은 결론을 낸다 — 적지도 알리지도 않는다. 결론
+    제목의 기준 값 이름도 그 사람의 눈이다(못 보는 객체는 「(볼 수 없는 객체)」)."""
+    built = compute.built_of(db, metric, viewer=user)
     if recipe == "sprt":
         return _sprt(db, user, metric, built, values)
     if recipe == "control":
@@ -839,6 +873,14 @@ def _raced(caught: Exception) -> bool:
     return getattr(caught.orig, "sqlstate", None) in RACE_STATES
 
 
+def _mark_hidden(alert: MetricAlert) -> None:
+    """지표가 주인에게 가려졌다(열람 제한) — 돌리지도 알리지도 않고 그렇다고만 적는다. **부르는
+    쪽이 커밋한다.** `last_checked_at` 은 그대로 둔다 — 마지막으로 돌려 본 때다(비었으면 다시
+    보이게 된 뒤의 첫 확인이 「처음부터 있던 것」 을 적는다)."""
+    alert.last_status = HIDDEN_STATUS
+    alert.last_error = None
+
+
 def check_one(db: Session, alert_id: uuid.UUID) -> int:
     """경보 하나 — 한 스냅샷으로 읽고, 새 결론을 적고 알리고 커밋한다. 새 결론 수를 돌려준다.
     실패는 경보에 적고 삼킨다(계산을 실패로 만들지 않는다).
@@ -846,7 +888,10 @@ def check_one(db: Session, alert_id: uuid.UUID) -> int:
     **같은 경보를 동시에 확인하면**(계산 둘이 겹침 · 증분과 전량) 둘 다 같은 스냅샷에서 같은
     새 열쇠를 보고 적는다 — 늦은 쪽은 유일 제약이나 직렬화 실패로 부딪친다. 그것은 실패가
     아니라 다른 쪽이 먼저 적은 것이다: 새 스냅샷으로 다시 돌면 그 열쇠는 이미 본 것이라
-    건너뛴다. 예전에는 경보 전체를 「실패」 로 적고 실패 알림까지 보냈다(2026-10-08)."""
+    건너뛴다. 예전에는 경보 전체를 「실패」 로 적고 실패 알림까지 보냈다(2026-10-08).
+
+    **지표가 주인에게 가려졌으면**(열람 제한) 돌리지도 알리지도 않고 「가려짐」 만 적는다(모듈
+    머리말)."""
     for attempt in range(RACE_RETRIES + 1):
         query.snapshot(db)
         alert = db.get(MetricAlert, alert_id)
@@ -859,6 +904,10 @@ def check_one(db: Session, alert_id: uuid.UUID) -> int:
             db.rollback()
             return 0
         try:
+            if access.blocked(viewlimits.limits_of(owner), metric):
+                _mark_hidden(alert)
+                db.commit()
+                return 0
             outcome = evaluate(db, owner, metric, alert.recipe, alert.params)
             added = record(db, alert, metric, outcome, notify=True)
             db.commit()
@@ -908,6 +957,25 @@ def after_recompute(db: Session, metric_id: uuid.UUID) -> dict[str, int]:
 def recipe_label(recipe: str) -> str:
     found = registry.RECIPES.get(recipe)
     return found.label if found is not None else recipe
+
+
+def hidden_metrics(db: Session, user: User) -> list[uuid.UUID]:
+    """이 사람의 경보가 걸린 지표 가운데 그 사람에게 가려진 것(열람 제한, ADR 0112) — 발생
+    목록이 그 지표의 발생을 뺀다. 규칙이 안 걸리는 사람(기본 설치 · 시스템 관리자)은 읽지
+    않는다."""
+    if viewlimits.limits_of(user).none:
+        return []
+    rows = list(
+        db.scalars(
+            select(MetricDef).where(
+                MetricDef.id.in_(
+                    select(MetricAlert.metric_id).where(MetricAlert.owner_id == user.id)
+                )
+            )
+        )
+    )
+    shown = {one.id for one in access.open_to(user, rows)}
+    return [one.id for one in rows if one.id not in shown]
 
 
 def event_counts(db: Session, alert_ids: list[uuid.UUID]) -> dict[uuid.UUID, int]:

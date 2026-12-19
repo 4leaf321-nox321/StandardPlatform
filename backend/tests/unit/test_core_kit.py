@@ -609,6 +609,81 @@ def test_되살아난_객체가_있으면_선을_처음부터_다시_받는다(t
     assert "since" not in asked["/core/part/relations"]
 
 
+def test_정의_판이_바뀐_뒤_첫_타입을_받다_끊겨도_다음_실행이_처음부터_받는다(
+    tmp_path: Path,
+) -> None:
+    """비운 기준 시각을 메모리에만 두었더니, 판이 바뀐 직후 첫 타입(큰 타입이면 몇 시간)을 받다
+    끊기면 state.json 에 옛 시각이 남았다 — catalog.json 은 이미 새 판이라 다음 실행은 판이
+    같다고 보고 증분만 받아, 새로 공개된 칸의 기존 값 · 새로 열린 관계의 예전 선이 경고 없이
+    안 왔다(2026-12-19 점검)."""
+    kit = _kit()
+    asked: list[tuple[str, dict[str, Any]]] = []
+    world: dict[str, Any] = {"catalog": _catalog("r1"), "down": False}
+
+    def fake(cfg_: dict[str, Any], path: str, params: dict[str, Any] | None = None) -> Any:
+        if path == "/core":
+            return world["catalog"]
+        asked.append((path, dict(params or {})))
+        if world["down"]:
+            raise SystemExit("서버 오류가 계속됩니다(HTTP 503)")
+        return {"as_of": "T9", "next": None, "items": []}
+
+    kit.request_json = fake
+    config = _config(tmp_path)
+    out = {"out_dir": tmp_path / "out"}
+    assert kit.main(["--config", config]) == 0
+    assert kit.load_state(out) == {"part": "T9", "vendor": "T9", "part#relations": "T9"}
+
+    # 판이 바뀌고 — 첫 타입을 받다 서버가 다시 시작해 5xx 세 번으로 멈춘다.
+    world.update(catalog=_catalog("r2", props=("grade", "budget")), down=True)
+    with pytest.raises(SystemExit):
+        kit.main(["--config", config])
+    assert kit.load_state(out) == {}, "비운 것이 받기 전에 남아야 한다"
+
+    # 다음 실행 — 판은 그대로(r2)지만 처음부터 받는다.
+    world["down"] = False
+    asked.clear()
+    assert kit.main(["--config", config]) == 0
+    assert asked and all("since" not in one[1] for one in asked), asked
+    assert kit.load_state(out) == {"part": "T9", "vendor": "T9", "part#relations": "T9"}
+
+
+def test_되살린_뒤_끊겨도_다음_실행이_선을_처음부터_받는다(tmp_path: Path) -> None:
+    """되살아난 객체의 선은 증분으로 다시 오지 않아 선을 처음부터 받는다 — 그 결정을 객체를 다
+    받은 뒤 메모리에서만 했더니, 되살린 행을 저장하고 끊기면 다음 실행에서는 그 객체가 이미
+    살아 있어(되살아남 0) 선을 증분으로만 받았다."""
+    kit = _kit()
+    out = tmp_path / "out"
+    cfg = {"out_dir": out, "page_size": 500}
+    kit.save_rows(cfg, "part", [_obj("P-1", deleted=True)])
+    kit.save_state(cfg, {"part": "T1", "part#relations": "T1"})
+    (out / "catalog.json").write_text(json.dumps(_catalog("r1")), encoding="utf-8")
+    asked: dict[str, dict[str, Any]] = {}
+    down = {"now": True}
+
+    def fake(cfg_: dict[str, Any], path: str, params: dict[str, Any] | None = None) -> Any:
+        if path == "/core":
+            return _catalog("r1")
+        asked[path] = dict(params or {})
+        if path == "/core/part" and not (params or {}).get("cursor"):
+            return {"as_of": None, "next": "c1", "items": [_obj("P-1")]}
+        if path == "/core/part" and down["now"]:
+            raise SystemExit("연결하지 못했습니다")
+        return {"as_of": "T2", "next": None, "items": []}
+
+    kit.request_json = fake
+    with pytest.raises(SystemExit):
+        kit.main(["--config", _config(tmp_path, "part")])
+    # 객체 흐름은 끝까지 못 받았으니 그대로, 선은 처음부터 받게 비운 것이 남았다.
+    assert kit.load_state(cfg) == {"part": "T1"}
+
+    down["now"] = False
+    asked.clear()
+    assert kit.main(["--config", _config(tmp_path, "part")]) == 0
+    assert asked["/core/part"].get("since") == "T1"
+    assert "since" not in asked["/core/part/relations"], asked
+
+
 def test_키트_판이_CHANGES_맨_위에_적혀_있다() -> None:
     """판을 올리고 바뀐 것을 안 적으면, 옛 키트를 가진 사람은 무엇을 해야 하는지 모른다."""
     kit = _kit()

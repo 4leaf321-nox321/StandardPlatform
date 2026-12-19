@@ -492,6 +492,10 @@ export interface RenameOptionOut {
   /** 함께 바뀌는(바뀐) 저장값의 수. */
   objects_with_value: number
   errors: string[]
+  /** 함께 바뀌는(바뀐) 열람 제한 값 규칙의 수 — 규칙은 값을 글자로 견준다. */
+  restrictions: number
+  /** 이 계획의 지문 — 작업으로 계획했으면 적용이 미리 본 것과 견준다. */
+  fingerprint?: string
 }
 
 export interface PromoteOut {
@@ -508,6 +512,8 @@ export interface PromoteOut {
   errors: string[]
   warnings: string[]
   snapshot_id: string | null
+  /** 이 계획의 지문 — 작업으로 계획했으면 적용이 미리 본 것과 견준다. */
+  fingerprint?: string
 }
 
 /** 종류 변경의 요청 — 새 종류와 그 종류의 칸, 그리고 값마다의 대체 값(ADR 0007). */
@@ -959,6 +965,23 @@ export const ontologyApi = {
       apply: boolean
     },
   ) => api.post<PromoteOut>(`/ontology/types/${slug}/properties/${key}/promote`, body),
+  /**
+   * 고를 값 이름 변경 · 승격을 **작업으로** — 바꿀 저장값이 많으면(ONTOLOGY-0125) 요청 안에서 안
+   * 끝난다. 계획 작업이 서고, 결과(`RenameOptionOut` · `PromoteOut` + 지문)를 본 뒤
+   * `jobsApi.apply` 로 적용한다.
+   */
+  renameOptionJob: (slug: string, key: string, body: { from: string; to: string; apply: boolean }) =>
+    api.post<Job>(`/ontology/types/${slug}/properties/${key}/rename-option/job`, body),
+  promotePropertyJob: (
+    slug: string,
+    key: string,
+    body: {
+      target_type_slug?: string | null
+      new_slug?: string | null
+      new_label?: string | null
+      apply: boolean
+    },
+  ) => api.post<Job>(`/ontology/types/${slug}/properties/${key}/promote/job`, body),
   /** 종류 변경 — 저장값을 새 종류로 변환한다. `apply=false` 면 계획만(ADR 0007). */
   retypeProperty: (slug: string, key: string, body: RetypeRequest) =>
     api.post<RetypeOut>(`/ontology/types/${slug}/properties/${key}/retype`, body),
@@ -1015,6 +1038,12 @@ export const ontologyApi = {
     body: { from: string; to: string; apply: boolean },
   ) =>
     api.post<RenameOptionOut>(`/ontology/interfaces/${slug}/properties/${key}/rename-option`, body),
+  /** 공통 속성의 고를 값 이름 변경을 **작업으로**(ONTOLOGY-0125) — 구현 타입을 통틀어 값이 많으면. */
+  renameInterfaceOptionJob: (
+    slug: string,
+    key: string,
+    body: { from: string; to: string; apply: boolean },
+  ) => api.post<Job>(`/ontology/interfaces/${slug}/properties/${key}/rename-option/job`, body),
   /** 구현하면 무엇이 되는가 — 아무것도 안 바꾼다. */
   implementPlan: (typeSlug: string, interfaceSlugs: string[]) =>
     api.post<ImplementPlan>(`/ontology/types/${typeSlug}/interfaces/plan`, {

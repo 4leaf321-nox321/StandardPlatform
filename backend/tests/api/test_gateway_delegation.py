@@ -12,6 +12,7 @@ from __future__ import annotations
 import uuid
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 import httpx
 import pytest
@@ -301,6 +302,38 @@ def test_점검의_거절도_서버_화면의_마지막_거절에_잡힌다(
     ]["last_refusal"]
     assert refusal is not None and refusal["status"] == 401
     assert "비밀이 다르다" in refusal["reason"]
+
+
+def test_접근_로그에_아직_안_든_거절도_서버_화면의_마지막_거절이다(
+    client: TestClient,
+    gateway_on: None,
+    admin: Signed,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """접근 로그는 몇 초씩 모아 넣는다(2026-12-19 점검 B4). 방금 한 거절이 아직 안 들어간
+    동안 서버 화면이 **그 앞의 거절을** 사유 없이 「마지막」 으로 보이면, 포털 담당이 「방금
+    403」 을 신고했을 때 화면은 엉뚱한 401 을 말한다 — 이 프로세스가 본 거절이 접근 로그의
+    마지막보다 새로우면 그것이 마지막이다."""
+    from app.shared import access_log
+
+    def last() -> dict[str, Any]:
+        got = client.get("/api/auth/portal-status", headers=admin.headers)
+        refusal: dict[str, Any] = got.json()["delegation"]["last_refusal"]
+        return refusal
+
+    # 앞의 거절 — 접근 로그에 든다(시험은 그 자리에서 넣는다).
+    assert _ask(client, None, path=VERIFY, secret="wrong").status_code == 401
+    clock_settled()  # 다음 거절이 이 거절보다 뒤에 찍히게
+    monkeypatch.setattr(access_log.writer, "immediate", False)  # 운영처럼 모아 둔다
+    stranger = f"new-{uuid.uuid4().hex[:6]}@corp.example"
+    assert _ask(client, stranger).status_code == 403
+    refusal = last()
+    assert refusal["status"] == 403 and "처음 보는 사람" in refusal["reason"]
+
+    # 들어간 뒤에도 같다 — 접근 로그의 그 줄에 이 프로세스가 본 사유가 붙는다.
+    assert access_log.writer.flush() >= 1
+    refusal = last()
+    assert refusal["status"] == 403 and "처음 보는 사람" in refusal["reason"]
 
 
 # --- 정상 발급 ---------------------------------------------------------------------

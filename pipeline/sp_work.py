@@ -28,6 +28,7 @@ import hashlib
 import json
 import re
 import sys
+from collections.abc import Callable, Sequence
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -50,7 +51,13 @@ DECISIONS = "결정기록.md"
 ONTOLOGY = f"{DEFINITION}/ontology.json"
 TABLES = {".csv"}
 DOCUMENTS = {".pdf", ".ppt", ".pptx", ".doc", ".docx", ".hwp", ".txt", ".md"}
-SHEETS = {".xlsx", ".xls"}
+#: 엑셀 — 키트 리더가 읽는 `.xlsx` · `.xlsm`(매크로 통합 문서)과, 다시 저장해 달라고 할
+#: 옛 `.xls`. `.xlsm` 이 빠졌던 때는 그 원천이 「기타」 가 되어 조사 · 대응 · 변환 · 안 쓴 열
+#: 할 일이 아예 뜨지 않았다(0.4.124 점검).
+SHEETS = {".xlsx", ".xlsm", ".xls"}
+#: 사람이 정한 열(`decision_record(columns=…)`)을 적어 두는 `work.json` 의 칸 — 대응에 안 쓴
+#: 열 가운데 이 이름과 **정확히** 같은 것만 「결정기록에 있음」 이다(ADR 0115).
+DECIDED_COLUMNS = "decided_columns"
 
 Stop = pipeline.Stop
 
@@ -240,34 +247,193 @@ def record(
     reason: str = "",
     decided_by: str = "",
     confirms_ontology: bool = False,
+    columns: Sequence[str] = (),
+    source: str = "",
 ) -> str:
     """결정 한 건을 덧붙인다. `confirms_ontology` 면 지금 정의의 지문을 확정으로 남긴다.
 
     **정의 파일이 없으면 「새 정의 없음」 을 확정한다** — 이미 있는 타입에 자료만 넣는 작업이다
     (가장 흔한 일이다). 이 길이 없어서 그런 작업에도 상태가 「정의 초안을 쓰라」 고 끝까지
     졸랐다(실측). 그 뒤에 정의 파일이 생기면 다시 확정받는다.
+
+    `columns` 는 이 결정이 정한 **원천의 열 이름**(대응에 안 쓴 열 — 버림 · 나중에)이다 —
+    `work.json` 에 이름 그대로 남고, 작업 상태 · 변환 보고서가 그 이름과 정확히 견준다
+    (`decided_columns`). `source` 를 주면 그 원천의 열만 — 비우면 모든 원천의 같은 이름이다.
     """
     work = load(folder)
     if not topic.strip() or not decision.strip():
         raise Stop("무엇에 대한 결정인지(topic)와 결정(decision)이 있어야 합니다")
-    lines = [f"\n## {_now()} — {topic.strip()}", "", f"- 결정: {decision.strip()}"]
+    named = list(
+        dict.fromkeys(one.strip() for one in columns if isinstance(one, str) and one.strip())
+    )
+    where = pipeline.source_name(source)
+    if where and not named:
+        raise Stop("원천(source)은 그 원천의 열 이름(columns)과 함께 적습니다")
+    if where:
+        # 작업 상태가 견주는 이름 그대로 — `00-원천/` 바로 아래의 파일 이름만 받는다.
+        names = sorted(one.name for one in (folder / SOURCES).glob("*") if one.is_file())
+        if where not in names:
+            raise Stop(
+                f"{SOURCES}/ 에 없는 원천입니다: {where} — 있는 원천: "
+                + (", ".join(names) or "없음")
+            )
+    at = _now()
+    lines = [f"\n## {at} — {topic.strip()}", "", f"- 결정: {decision.strip()}"]
     if reason.strip():
         lines.append(f"- 이유: {reason.strip()}")
+    if named:
+        lines.append(
+            "- 열: "
+            + " · ".join(f"「{one}」" for one in named)
+            + (f" — 원천 {where}" if where else "")
+        )
+        work.setdefault(DECIDED_COLUMNS, []).extend(
+            {"column": one, **({"source": where} if where else {}), "at": at} for one in named
+        )
     lines.append(f"- 정한 사람: {decided_by.strip() or '(적지 않음)'}")
     if confirms_ontology:
         digest = _sha(folder / ONTOLOGY)
         work.setdefault("confirmed", {})["ontology_sha256"] = digest or NO_DEFINITION
         work["confirmed"]["at"] = _now()
         work["confirmed"]["by"] = decided_by.strip()
-        pipeline._write(folder / WORK, work)
         lines.append(
             f"- 정의 확정: {ONTOLOGY} sha256 {digest[:12]}"
             if digest
             else "- 정의 확정: 새 정의 없음 — 플랫폼에 있는 타입에만 넣는다"
         )
+    if named or confirms_ontology:
+        pipeline._write(folder / WORK, work)
     with (folder / DECISIONS).open("a", encoding="utf-8") as handle:
         handle.write("\n".join(lines) + "\n")
-    return f"{DECISIONS} 에 적었습니다: {topic.strip()}"
+    return f"{DECISIONS} 에 적었습니다: {topic.strip()}" + (
+        f" — 열 {len(named)}개(" + " · ".join(named) + ")" if named else ""
+    )
+
+
+# --- 대응에 안 쓴 열 — 사람이 정했나 -------------------------------------------------
+#
+# 예전에는 열 이름이 `결정기록.md` 글 어딘가에 **부분 글자로** 들어 있기만 하면 정한 것으로
+# 봤다. 그런데 결정기록의 틀 자체가 「## 2026-12-07T13:05:00+09:00 — …」 · 「- 결정:」 ·
+# 「- 이유:」 를 담아, 연도별 계획 표의 「2026」 · 「1」~「12」 열과 「결정」 · 「이유」 열이
+# 늘 「결정기록에 있음」 이 되었고, 「식별자는 PART_NO」 같은 결정 한 줄이 「NO」 · 「PART」
+# 열을 맞췄다 — 그 열은 할 일에 안 뜨고 값이 말없이 버려졌다(0.4.124 점검, ADR 0115 §4 의
+# 안전망이 꺼짐).
+
+#: 구조로 적기 전(`columns` 없이)의 「버린 열」 결정 — 키트 지시서 · 작업 상태가 시킨 주제다.
+_COLUMN_TOPIC = re.compile(r"(?:버린|버릴|안\s*쓴|쓰지\s*않는|쓰지\s*않을)\s*열")
+#: 결정기록 항목의 머리(`record` 가 쓴다) — 「## <시각> — <주제>」.
+_ENTRY = re.compile(r"^## \S+ — (.*)$")
+#: `record` 가 쓰는 줄 머리 — 이 밖의 줄은 앞 줄(결정 · 이유)이 이어진 것이다.
+_LABELS = ("- 결정:", "- 이유:", "- 열:", "- 정한 사람:", "- 정의 확정:")
+#: 열 이름 뒤에 붙어도 낱말로 보는 토씨 — 「담당자는」 · 「빈열은」 · 「비고 열」.
+_PARTICLES = (
+    "으로",
+    "에서",
+    "까지",
+    "부터",
+    "이나",
+    "이랑",
+    "하고",
+    "은",
+    "는",
+    "이",
+    "가",
+    "을",
+    "를",
+    "과",
+    "와",
+    "도",
+    "만",
+    "의",
+    "에",
+    "로",
+    "나",
+    "랑",
+    "열",
+    "칸",
+    "들",
+)
+
+
+def _hangul(char: str) -> bool:
+    return "가" <= char <= "힣"
+
+
+def _word_in(text: str, name: str) -> bool:
+    """글에 열 이름이 **낱말로** 있나 — 앞뒤가 글자 · 숫자 · `_` 로 이어지지 않는다(한글로
+    끝나는 이름 뒤의 토씨는 된다). 「2026」 은 「2026년」 에, 「NO」 는 「PART_NO」 에 맞지
+    않는다."""
+    start = 0
+    while (at := text.find(name, start)) >= 0:
+        start = at + 1
+        before = text[at - 1] if at else ""
+        after = text[at + len(name) :]
+        if name[0].isalnum() and (before.isalnum() or before == "_"):
+            continue
+        joined = after[:1] and (after[0].isalnum() or after[0] == "_")
+        particle = _hangul(name[-1]) and after.startswith(_PARTICLES)
+        if name[-1].isalnum() and joined and not particle:
+            continue
+        return True
+    return False
+
+
+def _legacy_texts(text: str) -> list[str]:
+    """구조로 적기 전의 「버린 열」 결정 글 — 주제가 버린 열 · 안 쓴 열인 항목의 **결정**
+    글만(시각 · 「- 결정:」 같은 틀 글자, 이유(「넣을 이유가 없다」), 다른 주제의 결정은 뺀다).
+    `- 열:` 줄이 있는 항목은 구조로 남긴 것이라 그 이름만 센다(`work.json`)."""
+    entries: list[tuple[str, list[str], bool]] = []
+    field: list[str] | None = None
+    for line in text.splitlines():
+        found = _ENTRY.match(line)
+        if found:
+            entries.append((found.group(1), [], False))
+            field = None
+            continue
+        if not entries:
+            continue
+        topic, body, _structured = entries[-1]
+        if line.startswith(_LABELS[0]):
+            body.append(line.split(":", 1)[1].strip())
+            field = body
+        elif line.startswith(_LABELS[2]):
+            entries[-1] = (topic, body, True)
+            field = None
+        elif line.startswith(_LABELS):
+            field = None
+        elif field is not None and line.strip():
+            field.append(line.strip())  # 여러 줄로 적은 결정
+    return [
+        one
+        for topic, body, structured in entries
+        if not structured and _COLUMN_TOPIC.search(topic)
+        for one in body
+    ]
+
+
+def decided_columns(folder: Path) -> Callable[[str, str], bool]:
+    """(원천 파일 이름, 열 이름) → 사람이 그 열을 정했나(대응에 안 쓴 열, ADR 0115).
+
+    `decision_record(columns=…)` 가 `work.json` 에 남긴 이름과 **정확히** 견준다(원천을
+    적었으면 그 원천만). 구조로 적기 전의 결정(글로만 적은 「버린 열」)은 주제가 버린 열 ·
+    안 쓴 열인 항목의 결정 글에 그 이름이 낱말로 있을 때만 센다."""
+    body = pipeline._read_json(folder / WORK, [])
+    exact: dict[str, set[str]] = {}
+    for one in (body.get(DECIDED_COLUMNS) if isinstance(body, dict) else None) or []:
+        if isinstance(one, dict) and isinstance(one.get("column"), str):
+            exact.setdefault(str(one.get("source") or ""), set()).add(one["column"].strip())
+    path = folder / DECISIONS
+    texts = _legacy_texts(path.read_text(encoding="utf-8")) if path.is_file() else []
+
+    def decided(source: str, name: str) -> bool:
+        name = name.strip()
+        if not name:
+            return False
+        if name in exact.get("", set()) or name in exact.get(source, set()):
+            return True
+        return any(_word_in(text, name) for text in texts)
+
+    return decided
 
 
 def _target_of(seen: dict[str, Any]) -> pipeline.Target | None:
@@ -589,6 +755,19 @@ def _run_state(folder: Path, run: Path) -> dict[str, Any]:
         ):
             state["lock"] = lock["files"]
             state["applied_at"] = str(applied.get("at") or "")
+        elif (
+            isinstance(applied, dict)
+            and not (run / pipeline.SOURCES_LOCK).exists()
+            and applied.get("digest")
+            and applied.get("digest") == state["digest"]
+        ):
+            # **잠금 없이 적용한 실행** — 근거가 없어 미리 보기가 잠금을 안 남겼다(관계만 담은
+            # 표 변환, 0.4.124 까지). 폴더가 적용한 그 묶음 그대로면 실행이 적어 둔 원천을
+            # 센다 — 안 세면 그 원천의 새 판이 들어와도 「원천이 바뀜」 이 영영 안 뜬다.
+            files = pipeline.source_lock(body, loaded.manifest)
+            if files:
+                state["lock"] = files
+                state["applied_at"] = str(applied.get("at") or "")
     return state
 
 
@@ -729,24 +908,22 @@ def status(folder: Path) -> dict[str, Any]:
                 steps.append(
                     f"{one['name']}: 추출 — run_init 뒤 objects/ · relations/ 를 쓴다"
                 )
-    # **대응에 안 쓴 열** — 원천마다 마지막 변환이 버린 열 가운데 결정기록에 이름이 없는 것.
-    # 원천에 새 열이 생기거나 쓸 열을 빠뜨리면 여기 뜬다(ADR 0115).
-    decided = (
-        (folder / DECISIONS).read_text(encoding="utf-8")
-        if (folder / DECISIONS).exists()
-        else ""
-    )
+    # **대응에 안 쓴 열** — 원천마다 마지막 변환이 버린 열 가운데 사람이 정하지 않은 것.
+    # 원천에 새 열이 생기거나 쓸 열을 빠뜨리면 여기 뜬다(ADR 0115). 결정기록 글의 부분 글자가
+    # 아니라 결정이 남긴 열 이름과 견준다(`decided_columns`).
+    decided = decided_columns(folder)
     for one in sources:
         latest = [run for run in runs if one["name"] in run["sources"] and not run["closed"]]
         if not latest or one["kind"] not in {"표", "엑셀"}:
             continue
         named = latest[-1].get("unused_columns") or []
-        open_ = [name for name in named if name not in decided]
+        open_ = [name for name in named if not decided(one["name"], name)]
         if open_:
             shown = " · ".join(open_[:8]) + (f" 외 {len(open_) - 8}" if len(open_) > 8 else "")
             steps.append(
                 f"{one['name']}: 대응에 안 쓴 열 {len(open_)}개(결정기록에 없음) — {shown}. "
-                "버릴지 · 대응에 넣을지 사람에게 묻고 decision_record(topic=「버린 열」)"
+                "버릴지 · 대응에 넣을지 사람에게 묻고 decision_record(topic=「버린 열」, "
+                f'columns=[열 이름 그대로], source="{one["name"]}")'
             )
     for one in sources:
         seen = one.get("last")
@@ -922,6 +1099,13 @@ def main(argv: list[str] | None = None) -> int:
     note.add_argument("--reason", default="")
     note.add_argument("--by", default="")
     note.add_argument("--confirms-ontology", action="store_true")
+    note.add_argument(
+        "--column",
+        action="append",
+        default=[],
+        help="정한 원천의 열 이름(머리글 그대로, 여럿이면 되풀이) — 대응에 안 쓴 열",
+    )
+    note.add_argument("--source", default="", help="그 열의 원천 파일 이름(00-원천/ 안)")
     shut = sub.add_parser("close", help="쓰지 않을 실행을 닫는다(할 일에서 뺀다)")
     shut.add_argument("folder", type=Path)
     shut.add_argument("run", help="runs/<이름> 또는 그 이름")
@@ -947,6 +1131,8 @@ def main(argv: list[str] | None = None) -> int:
                     reason=args.reason,
                     decided_by=args.by,
                     confirms_ontology=args.confirms_ontology,
+                    columns=args.column,
+                    source=args.source,
                 )
             )
     except Stop as stop:

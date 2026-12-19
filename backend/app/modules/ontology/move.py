@@ -22,13 +22,22 @@ AI 가 문서마다 정의를 만들면 같은 개념이 두 타입에 갈린다
 ## 바꾸는 것 · 알리는 것
 
 바꾼다: 객체(타입 · 값의 키 · 사람이 수정한 칸 표시), 별칭, 원 표와 맺은 관계의 끝, 뜻으로
-찾기(다시 계산), 대상의 새 속성, 이 타입을 가리키던 참조 속성의 대상, 관계 종류의 끝(대상을
-더한다), 못 찾은 말. 알린다: 원 타입에 남는 뷰 · 지표 · 장표 틀 · 뜻으로 찾기 대상 · 웹훅,
-대상의 필수 칸이 빈 객체, 개정 칸이 다른 계보, 공개 타입. 원 타입은 빈 채로 남는다 —
-삭제는 삭제 미리 보기로.
+찾기(다시 계산), 대상의 새 속성, 이 타입을 가리키던 참조 속성 · 행동 입력의 대상, 관계 종류의
+끝(대상을 더한다), 못 찾은 말. 알린다: 원 타입에 남는 뷰 · 지표 · 장표 틀 · 뜻으로 찾기 대상 ·
+웹훅, 대상의 필수 칸이 빈 객체, 개정 칸이 다른 계보, 공개 타입, 옮긴 객체가 따를 대상의 열람
+제한. 원 타입은 빈 채로 남는다 — 삭제는 삭제 미리 보기로.
 
 이력은 이 변경의 감사 기록(`ontology.type.move`)을 보고, 옮기기 전 기록(감사 기록의 이름표가
-`<원 타입>:…`)의 키를 대상의 키로 읽는다.
+`<원 타입>:…`)의 키를 대상의 키로 읽는다 — 원 타입에서 키 · slug 를 바꾸기 전의 기록도 그 변경
+기록을 거쳐서(`objects/history.KeyReader`).
+
+## 열람 제한은 옮기지 않는다 — 대상이 덮지 않으면 막는다
+
+열람 제한(ADR 0112)은 타입에 붙고 판정도 객체의 지금 타입으로 한다 — 옮긴 객체는 원 타입의
+규칙을 벗고 대상의 규칙만 따른다. 원 타입의 규칙마다 대상에 같은 자리를 가리는 규칙이 있고 그
+볼 수 있는 부서가 같거나 그 일부여야 옮긴다(`_restrictions`). 칸을 버려도 그 값은 이력에 원 키
+그대로 남으므로 「칸」 규칙은 버리는 칸도 묻는다. 규칙을 대상으로 베끼지는 않는다 — 대상의
+원래 객체에도 함께 적용되는 일이라 사람이 정한다.
 
 ## 바뀐 때(`updated_at`)는 옮긴 때로 올린다
 
@@ -53,7 +62,7 @@ import copy
 import json
 import re
 import uuid
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -77,12 +86,13 @@ from app.modules.objects.models import (
     SavedView,
     SearchMiss,
 )
-from app.modules.ontology import bounded, interfaces
+from app.modules.ontology import bounded, interfaces, restrictions
 from app.modules.ontology.models import (
     DETACHED_KINDS,
     ObjectType,
     PropertyDef,
     RelationType,
+    ViewRestriction,
 )
 from app.modules.ontology.rename import (
     Place,
@@ -598,6 +608,7 @@ def plan(
     _addresses(db, source, target, out)
     _display(source, target, out)
     _leftovers(db, source, target, out)
+    _restrictions(db, source, target, out)
     if source.core and consumers:
         # **수신 시스템에 실제로 일어나는 일**을 적는다 — 전에는 「사라집니다」 · 「새 객체를
         # 받습니다」 라고 했지만 옮긴 객체의 바뀐 때가 그대로라 어느 쪽도 일어나지 않았다
@@ -635,7 +646,7 @@ def plan(
 
 
 def _definitions(db: Session, source: ObjectType, target: ObjectType, out: Plan) -> None:
-    """대상의 새 속성 · 이 타입을 가리키던 참조 속성 · 관계 종류의 끝."""
+    """대상의 새 속성 · 이 타입을 가리키던 참조 속성 · 행동 입력 · 관계 종류의 끝."""
     mine = _defs(db, source)
     created = [one for one in out.fields if one.action == "create" and not one.blocked]
     for one in created:
@@ -656,6 +667,25 @@ def _definitions(db: Session, source: ObjectType, target: ObjectType, out: Plan)
     for row in refs:
         out.edits.append(_setter(row, "ref_type_slug", target.slug))
     out.place("이 타입을 가리키던 참조 속성(대상으로)", len(refs))
+
+    # 행동(ADR 0121)의 입력이 가리키는 타입도 참조 속성처럼 대상으로 — slug
+    # 바꾸기(`rename._action_parts`)와 같은 칸이다. 안 바꾸면 칸 「대체 부품」 은 대상을
+    # 가리키는데 입력은 빈 원 타입을 가리켜, 값 지정 효과가 있는 행동은 모든 객체에서
+    # 「실행 안 됨」(입력이 가리키는 타입과 칸이 가리키는 타입이 다름)이 되고, 관계 추가만
+    # 하는 행동은 옮긴 객체를 입력으로 받지 못했다(대상 타입 검사, 2026-12-19 점검). 원
+    # 타입에 남는 행동도 같게 — 그 칸은 이미 대상을 가리킨다.
+    inputs = 0
+    for action in db.scalars(select(ObjectAction).order_by(ObjectAction.label)):
+        pointed = copy.deepcopy(list(action.inputs or []))
+        hits = 0
+        for item in pointed:
+            if isinstance(item, dict) and item.get("ref_type_slug") == source.slug:
+                item["ref_type_slug"] = target.slug
+                hits += 1
+        if hits:
+            inputs += hits
+            out.edits.append(_setter(action, "inputs", pointed))
+    out.place("이 타입을 가리키던 행동 입력(대상으로)", inputs)
 
     ends = 0
     for kind in db.scalars(select(RelationType)):
@@ -1082,6 +1112,242 @@ def _leftovers(db: Session, source: ObjectType, target: ObjectType, out: Plan) -
             f"대상의 필수 칸 {', '.join(one.label for one in required)} 이(가) 옮긴 객체 "
             f"{out.live:,}"
             "건에서 비게 됩니다 — 그 객체를 수정할 때 채우라고 거절됩니다."
+        )
+
+
+# --- 열람 제한(ADR 0112) -----------------------------------------------------------------
+#
+# 규칙은 타입에 붙고 판정도 객체의 **지금 타입**으로 한다(`viewlimits`) — 옮긴 객체는 원
+# 타입의 규칙을 벗고 대상의 규칙만 따른다. 처음에는 이것을 세지도 알리지도 않아, 규칙 없는
+# 대상으로 옮기면 원 타입에서 가려 두었던 객체 · 칸이 모든 사람 · AI 토큰 · 내보내기 · 검색에
+# 열렸다(2026-12-19 점검). 규칙을 대상으로 베끼지는 않는다 — 대상의 원래 객체에도 함께
+# 적용되는 일이라 사람이 정한다. 대상의 규칙이 원 규칙을 **덮지 않으면 막고**, 대상에 먼저
+# 추가할 규칙을 말한다.
+#
+# 「덮는다」 는 옮긴 뒤 새로 보게 되는 사람이 없다는 것이다 — 원 규칙마다 대상에 같은 자리를
+# 가리는 규칙이 있고, 그 볼 수 있는 부서가 원 규칙의 부서와 같거나 그 일부여야 한다:
+#
+#     타입 전부        대상의 「타입 전부」
+#     칸              옮긴 뒤 그 값이 놓일 대상 키의 「칸」 — 대응한 칸은 대상의 키, 버리는
+#                     칸 · 정의 없는 칸은 원 키 그대로(아래)
+#     값이 맞는 객체    값마다 대응하는 대상 칸의 같은 값 규칙, 또는 대상의 「타입 전부」
+#
+# 「칸」 은 **이력**까지 본다 — 칸을 버려도 그 값은 옮기기 전 기록에 남고, 이력은 칸 대응에
+# 있는 키만 대상의 키로 읽어(`objects/history.KeyReader` — 원 타입에서 키 · slug 를 바꾸기 전의
+# 기록은 옮길 때의 키로 먼저 읽는다) 버린 칸 · 정의 없는 칸은 옮길 때의 원 키 그대로 보이며,
+# 가리기는 대상의 규칙으로만 한다(`history._masked`). 처음에는 버리는 칸과 정의도 저장값도
+# 없는 칸의 「칸」 규칙을 묻지 않아, 버리고 옮기면 원 타입에서 가려 두었던 값이 허용 부서 밖
+# 사람의 이력(바뀐 칸 · 그때의 값)에 열렸다(2026-12-19 검토). 지금 저장값이 없어도 이력에는
+# 있을 수 있다 — 감사 기록을 훑어 확인하지는 않는다(규모가 크다).
+#
+# 부서가 같은 것만 받으면, 대상이 이미 더 좁게 가린 경우에도 막혀 대상의 규칙을 원 규칙만큼
+# 넓히라고 시키는 꼴이 된다 — 그러면 대상의 원래 객체가 그 부서에 열린다. 「칸」 은
+# 「타입 전부」 가 덮지 못한다 — 타입 · 값 규칙에는 소유 부서 예외가 있다(`viewlimits`
+# 머리말). 값이 지금 없어도 막는다 — 규칙은 그 칸 · 타입을 가리겠다는 설치의 정책이고, 옮긴
+# 뒤 대상에 들어올 값도 같은 정책을 따라야 한다. 정의도 저장값도 없는 칸의 「값이 맞는 객체」
+# 만 건너뛴다 — 맞는 객체가 없어 지금도 아무것도 가리지 않고, 값 규칙은 이력의 칸을 가리지
+# 않는다(객체를 통째로 가린다).
+
+#: 계획의 「바뀌는 자리」 — 원 타입의 규칙은 그대로 남고, 옮긴 객체는 대상의 규칙을
+#: 따른다.
+RESTRICTION_PLACE = "원 타입의 열람 제한(옮긴 객체는 대상의 규칙을 따름)"
+
+
+def _rules_of(db: Session, type_id: uuid.UUID) -> list[ViewRestriction]:
+    return list(
+        db.scalars(
+            select(ViewRestriction)
+            .where(ViewRestriction.type_id == type_id)
+            .order_by(ViewRestriction.created_at, ViewRestriction.id)
+        )
+    )
+
+
+def _seen_text(ids: Iterable[str], named: Mapping[str, str]) -> str:
+    return " · ".join(named.get(one, "(삭제된 부서)") for one in ids) or "없음"
+
+
+def _where(labels: Mapping[str, str], key: str) -> str:
+    """「단가(unit_price)」 — 이름이 없으면 키만."""
+    label = labels.get(key, key)
+    return f"{label}({key})" if label != key else key
+
+
+def _rule_text(
+    rule: ViewRestriction, labels: Mapping[str, str], named: Mapping[str, str]
+) -> str:
+    """「값이 맞는 객체」 보안등급(level) = 대외비(볼 수 있는 부서: 보안팀) — 계획의 문구."""
+    seen = f"(볼 수 있는 부서: {_seen_text(rule.workspace_ids or [], named)})"
+    if rule.kind == "type":
+        return f"「타입 전부」{seen}"
+    if rule.kind == "field":
+        return f"「칸」 {_where(labels, rule.key)}{seen}"
+    values = " · ".join(rule.values or [])
+    return f"「값이 맞는 객체」 {_where(labels, rule.key)} = {values}{seen}"
+
+
+def _uncovered(
+    rule: ViewRestriction,
+    landing: str | None,
+    theirs: list[ViewRestriction],
+    seen_by: Callable[[ViewRestriction], frozenset[str]],
+) -> list[str] | None:
+    """대상의 규칙이 원 규칙 하나를 덮나 — 덮으면 None, 아니면 덮이지 않은 값(값 규칙)이나 빈
+    목록. `landing` 은 원 칸이 옮겨 갈 대상의 칸(버리면 None).
+
+    「칸」 은 버려도 묻는다 — 이력에는 그 값이 원 키 그대로 남는다(위 머리말). 그 키를 가리는
+    대상의 「칸」 규칙이 덮으면 옮긴다."""
+    wanted = seen_by(rule)
+
+    def covers(one: ViewRestriction) -> bool:
+        return bool(seen_by(one) <= wanted)
+
+    whole = any(one.kind == "type" and covers(one) for one in theirs)
+    if rule.kind == "type":
+        return None if whole else []
+    if rule.kind == "field":
+        shown_as = rule.key if landing is None else landing
+        if any(one.kind == "field" and one.key == shown_as and covers(one) for one in theirs):
+            return None
+        return []
+    if whole:
+        return None
+    if landing is None:
+        return list(rule.values or [])
+    rows = [one for one in theirs if one.kind == "row" and one.key == landing and covers(one)]
+    missing = [
+        value
+        for value in rule.values or []
+        if not any(value in (one.values or []) for one in rows)
+    ]
+    return missing or None
+
+
+def _restrictions(db: Session, source: ObjectType, target: ObjectType, out: Plan) -> None:
+    """원 타입의 열람 제한 수 · 대상이 덮지 않는 규칙(막는다) · 옮긴 객체가 따를 대상의
+    규칙."""
+    mine, theirs = _rules_of(db, source.id), _rules_of(db, target.id)
+    out.place(RESTRICTION_PLACE, len(mine))
+    if not mine and not theirs:
+        return
+    ids = sorted({one for rule in (*mine, *theirs) for one in rule.workspace_ids or []})
+    named = {str(one.id): one.name for one in restrictions._named(db, ids)}
+
+    def seen_by(rule: ViewRestriction) -> frozenset[str]:
+        # 지워진 부서의 id 는 아무도 안 맞는다 — 없는 셈 친다.
+        return frozenset(one for one in rule.workspace_ids or [] if one in named)
+
+    source_defs = _defs(db, source)
+    source_labels = {key: one.label for key, one in source_defs.items()}
+    target_defs = _defs(db, target)
+    target_labels = {key: one.label for key, one in target_defs.items()}
+    name_keys = restrictions.name_keys(target)
+    landings: dict[str, str | None] = {one.source: one.target for one in out.fields}
+    for rule in mine:
+        if rule.kind == "row" and rule.key not in landings and rule.key not in out.carried:
+            # 정의도 저장값도 없는 칸의 값 규칙(예전에 삭제한 속성) — 맞는 객체가 없다. 「칸」
+            # 규칙은 건너뛰지 않는다 — 그 칸의 값이 이력에 남아 있을 수 있다(위 머리말).
+            continue
+        # 원 칸이 옮겨 갈 대상의 칸 — 칸 대응에 없는 키(정의 없이 남은 옛 값)는 키 그대로 간다.
+        landing = landings.get(rule.key, rule.key) if rule.kind != "type" else None
+        missing = _uncovered(rule, landing, theirs, seen_by)
+        if missing is None:
+            continue
+        seen = _seen_text(rule.workspace_ids or [], named)
+        if len(rule.workspace_ids or []) > 1:
+            seen += " 또는 그중 일부"
+        need = f"볼 수 있는 부서: {seen}"
+        # 「타입 전부」 · 「칸」 은 (타입 · 칸)마다 하나라, 대상에 넓은 것이 있으면 추가가
+        # 아니라 수정이다 — 그러면 대상의 원래 객체도 함께 좁아진다.
+        narrowed = " — 수정하면 대상의 원래 객체도 함께 좁아집니다"
+        if any(one.kind == "type" for one in theirs):
+            whole = (
+                f"대상 {target.label}의 「타입 전부」 규칙의 볼 수 있는 부서를 {seen}(으)로 "
+                "수정"
+            )
+            whole_note = narrowed
+        else:
+            whole = f"대상 {target.label}에 「타입 전부」 규칙({need})을 추가"
+            whole_note = ""
+        where = _where(target_labels, landing) if landing is not None else ""
+        values = f"값 {' · '.join(missing)}, {need}"
+        if rule.kind == "type":
+            todo = f"옮기기 전에 {whole}하십시오{whole_note}"
+        elif rule.key not in source_defs:
+            # 예전에 삭제한 속성에 남은 규칙 — 속성을 삭제해도 규칙과 저장값 · 이력은 남고
+            # 규칙이 그 값을 계속 가린다. 옮기면 남은 값과 이력의 값은 원 키 그대로 간다(버려도
+            # 이력에는 남는다) — 남은 값을 버리라고 권하면 안 된다(2026-12-19 검토).
+            if rule.kind == "field":
+                lost = "그 칸의 값(이력 · 남은 저장값)"
+                again = f"「칸」 규칙({need})을 추가하십시오"
+            else:
+                lost = "남은 값으로 가려 두던 객체"
+                again = (
+                    f"「값이 맞는 객체」 규칙({values})을 추가하거나, {whole}하십시오"
+                    f"{whole_note}"
+                )
+            todo = (
+                f"원 타입에 칸 {rule.key} 의 정의가 없습니다(예전에 삭제한 속성의 규칙) — "
+                f"옮긴 뒤에는 {lost}을(를) 대상에서 가릴 수 없습니다. 규칙이 필요 없으면 원 "
+                "타입에서 삭제한 뒤 옮기거나, 원 타입에 그 속성을 다시 만들어 대상의 칸에 "
+                f"대응(mapping)하고 그 칸에 {again}"
+            )
+        elif landing is None and rule.kind == "field":
+            todo = (
+                f"칸 {_where(source_labels, rule.key)}을(를) 버려도 이력에 남은 그 값은 옮긴 "
+                "뒤 대상의 규칙으로 가려지지 않습니다 — 대상의 칸에 대응(mapping)하고 그 칸에 "
+                f"「칸」 규칙({need})을 추가하거나, 규칙이 필요 없으면 원 타입에서 삭제한 뒤 "
+                "옮기십시오"
+            )
+        elif landing is None:
+            todo = (
+                f"칸 {_where(source_labels, rule.key)}을(를) 버리면 그 값으로 가려 두던 "
+                "객체를 대상에서 가릴 수 없습니다 — 칸을 버리지 말고 대상의 칸에 같은 값 "
+                f"규칙을 추가하거나, 옮기기 전에 {whole}하십시오{whole_note}"
+            )
+        elif rule.kind == "field" and landing in name_keys:
+            todo = (
+                f"대상 {target.label}의 칸 {where}은(는) 이름 틀 · 앞머리 · 개정 칸에 쓰여 "
+                "가릴 수 없습니다 — 다른 칸으로 대응(mapping)하거나 대상의 이름 설정에서 먼저 "
+                "빼십시오"
+            )
+        elif landing not in target_defs:
+            # 옮기기가 새로 만드는 칸 — 지금은 대상에 그 칸이 없어 규칙을 둘 수 없다.
+            then = (
+                f"「칸」 규칙({need})을 추가하십시오"
+                if rule.kind == "field"
+                else f"「값이 맞는 객체」 규칙({values})을 추가하거나, {whole}하십시오"
+                f"{whole_note}"
+            )
+            todo = (
+                f"대상 {target.label}에는 칸 {landing} 이(가) 아직 없습니다(옮기기가 새로 "
+                f"만듭니다) — 옮기기 전에 대상에 그 속성을 추가하고 {then}"
+            )
+        elif rule.kind == "field":
+            there = any(one.kind == "field" and one.key == landing for one in theirs)
+            todo = (
+                f"옮기기 전에 대상 {target.label}의 칸 {where}의 「칸」 규칙의 볼 수 있는 "
+                f"부서를 {seen}(으)로 수정하십시오{narrowed}"
+                if there
+                else f"옮기기 전에 대상 {target.label}의 칸 {where}에 「칸」 규칙({need})을 "
+                "추가하십시오"
+            )
+        else:
+            todo = (
+                f"옮기기 전에 대상 {target.label}의 칸 {where}에 「값이 맞는 객체」 "
+                f"규칙({values})을 추가하거나, {whole}하십시오{whole_note}"
+            )
+        out.errors.append(
+            f"열람 제한 {_rule_text(rule, source_labels, named)}이(가) 옮긴 객체에는 적용되지 "
+            f"않습니다 — 옮긴 객체는 대상의 규칙만 따릅니다. {todo}(정의 › 열람 제한)."
+        )
+    if theirs and out.objects:
+        shown = " / ".join(_rule_text(one, target_labels, named) for one in theirs[:_SHOWN])
+        more = f" 그 밖에 {len(theirs) - _SHOWN}개." if len(theirs) > _SHOWN else ""
+        out.warnings.append(
+            f"옮긴 객체는 대상 {target.label}의 열람 제한을 따릅니다 — {shown}.{more} 원 "
+            "타입에서 보던 사람도 이 규칙의 볼 수 있는 부서가 아니면 옮긴 뒤에는 그 객체 · "
+            "칸을 볼 수 없습니다."
         )
 
 

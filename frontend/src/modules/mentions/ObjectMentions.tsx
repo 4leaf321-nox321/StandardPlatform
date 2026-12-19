@@ -5,16 +5,21 @@
  *
  * 이 객체의 이름이 적혔는데 아직 확인 전인 문서는 아래 「이름이 적힌 문서(확인 전)」 에 따로 —
  * 확인 전은 언급이 아니다. 문서나 이 객체를 수정할 수 있는 사람이 「연결」 · 「아님」 을 정한다.
+ * 정하기가 실패해도 다시 읽는다 — 그 사이 다시 찾아 사라진 줄이 남아 같은 오류를 내지 않게.
  * 둘 다 없으면 안 선다.
+ *
+ * 언급한 문서는 최근에 고친 문서부터 서버가 정한 한 쪽씩 — 넘치면 쪽 넘기기(수천 편에 적힌 축
+ * 객체도 상세가 한 번에 다 받지 않는다).
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { BookOpen } from 'lucide-react'
 
 import { mentionApi } from '@/modules/mentions/api'
 import type { Mention, NameStatus } from '@/modules/mentions/api'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
+import { Pagination } from '@/shared/components/Pagination'
 import { Badge } from '@/shared/components/ui/badge'
 import { Button } from '@/shared/components/ui/button'
 import { useResource } from '@/shared/hooks/useResource'
@@ -48,11 +53,26 @@ export function ObjectMentions({
   /** 상세가 다시 읽힐 때 함께 — 문서를 고치면 언급이 바뀐다. */
   reloadKey?: unknown
 }) {
-  const list = useResource(() => mentionApi.ofObject(objectId), [objectId, reloadKey])
+  /** 언급한 문서의 쪽 — 다른 객체로 가면 처음 쪽부터. */
+  const [paged, setPaged] = useState({ objectId, offset: 0 })
+  const offset = paged.objectId === objectId ? paged.offset : 0
+  const list = useResource(
+    () => mentionApi.ofObject(objectId, offset),
+    [objectId, reloadKey, offset],
+  )
   const [busy, setBusy] = useState(false)
   const [failed, setFailed] = useState<Error | null>(null)
   const data = list.data
-  if (!data || (data.mentions.length === 0 && data.unconfirmed_total === 0)) return null
+  // 다시 읽는 사이 전체가 줄어 보던 쪽이 끝을 넘었으면 마지막 쪽으로 — 그대로 두면 머리에는 수가
+  // 서는데 목록은 비고, 남은 것이 한 쪽에 들면 쪽 넘기기도 사라져 다른 객체로 가야 풀렸다.
+  const past =
+    data !== null && !list.stale && data.offset > 0 && data.offset >= data.mentions_total
+      ? Math.max(0, Math.ceil(data.mentions_total / data.limit) - 1) * data.limit
+      : null
+  useEffect(() => {
+    if (past !== null) setPaged({ objectId, offset: past })
+  }, [past, objectId])
+  if (!data || (!data.mentions_total && !data.unconfirmed_total)) return null
 
   async function decide(one: Mention, status: NameStatus) {
     if (!one.link_id) return
@@ -60,22 +80,23 @@ export function ObjectMentions({
     setFailed(null)
     try {
       await mentionApi.decide([{ id: one.link_id, status }])
-      list.reload()
     } catch (caught) {
       setFailed(caught instanceof Error ? caught : new Error('알 수 없는 오류'))
     } finally {
       setBusy(false)
+      // 실패해도 다시 읽는다 — 그 사이 워커가 다시 찾아 지운 줄이면 목록에서 빠진다.
+      list.reload()
     }
   }
 
   return (
     <section className="space-y-2" aria-label="이 객체를 언급한 문서">
-      {data.mentions.length > 0 && (
+      {data.mentions_total > 0 && (
         <>
           <h2 className="flex items-center gap-2 text-sm font-semibold">
             <BookOpen className="size-4" />이 객체를 언급한 문서
             <span className="text-muted-foreground font-normal tabular-nums">
-              {data.mentions.length}
+              {data.mentions_total.toLocaleString()}
             </span>
           </h2>
           <ul className="divide-y rounded-md border text-sm">
@@ -85,6 +106,14 @@ export function ObjectMentions({
               </li>
             ))}
           </ul>
+          {data.mentions_total > data.limit && (
+            <Pagination
+              total={data.mentions_total}
+              limit={data.limit}
+              offset={data.offset}
+              onChange={(next) => setPaged({ objectId, offset: next })}
+            />
+          )}
         </>
       )}
       {data.unconfirmed_total > 0 && (

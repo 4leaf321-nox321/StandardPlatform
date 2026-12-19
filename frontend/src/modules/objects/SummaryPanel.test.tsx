@@ -375,6 +375,53 @@ describe('세부 기준', () => {
     await userEvent.click(screen.getByRole('button', { name: '히트맵' }))
     expect(onSettings).toHaveBeenCalledWith(expect.objectContaining({ chart: 'heatmap' }))
   })
+
+  it('세부 기준 값이 여덟을 넘어 서버가 히트맵을 권하면, 모양을 안 골랐을 때 히트맵으로 그리고 그 모양을 알린다', async () => {
+    // 증상 12종을 쌓은 막대로 그리면 여덟 색을 돌려 써 같은 색이 반드시 생긴다(2026-12-19 점검 M2).
+    const symptoms = Array.from({ length: 12 }, (_, i) => `증상 ${i + 1}`)
+    objectApi.summary.mockResolvedValue({
+      ...BASE,
+      split_field: 'properties.symptom',
+      split_label: '증상',
+      splits: symptoms,
+      split_total: 12,
+      chart_hint: 'heatmap',
+      buckets: BASE.buckets.map((one) => ({
+        ...one,
+        parts: symptoms.map((label) => ({ key: label, label, count: 1, value: null })),
+      })),
+    })
+    const { SummaryPanel, DEFAULT_SUMMARY } = await import('@/modules/objects/SummaryPanel')
+    const onShape = vi.fn()
+    render(
+      <MemoryRouter>
+        <SummaryPanel
+          typeSlug="part"
+          query={{}}
+          settings={{
+            ...DEFAULT_SUMMARY,
+            groupBy: 'properties.grade',
+            splitBy: 'properties.symptom',
+          }}
+          onSettings={vi.fn()}
+          onPick={vi.fn()}
+          onClose={vi.fn()}
+          onShape={onShape}
+        />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByTestId('plot')).toHaveTextContent('등급 × 증상')
+    expect(screen.getByRole('button', { name: '히트맵' })).toHaveAttribute('aria-pressed', 'true')
+    // 「뷰로 저장」 · 「홈 게시」 가 보던 그대로(히트맵) 담는다.
+    expect(onShape).toHaveBeenLastCalledWith({ chart: 'heatmap', order: 'desc' })
+  })
+
+  it('수 하나(count)는 이 패널에 없는 모양이라 막대로 그린다', async () => {
+    charts.kind = ''
+    await panel({ ...BASE, chart_hint: 'count', total: 2, buckets: [BASE.buckets[0]] })
+    expect(charts.kind).toBe('bar')
+    expect(screen.queryByTestId('plot')).not.toBeInTheDocument()
+  })
 })
 
 describe('개별 순위', () => {
@@ -517,6 +564,29 @@ describe('기간 단위', () => {
     expect(screen.getByRole('button', { name: '꺾은선형' })).toHaveAttribute('aria-pressed', 'true')
     expect(screen.getByText('그 밖에(이전 기간)')).toBeInTheDocument()
     expect(screen.getByText(/기간 조건을 걸면 보입니다/)).toBeInTheDocument()
+  })
+
+  it('그럴듯한 해 뒤(9999-12-31 같은 값)는 막대 대신 「그 뒤」 로 따로 센다', async () => {
+    await panel(
+      {
+        ...DATED,
+        total: 5,
+        recent: true,
+        offset: 0,
+        later_groups: 1,
+        later_count: 2,
+        later_from: '2100-01-01',
+      },
+      { groupBy: 'properties.made' },
+    )
+    expect(screen.getByText('그 뒤(2100년부터)')).toBeInTheDocument()
+    // 아무 기간 조건이 아니라 그 뒤만 남기는 조건이어야 막대로 선다 — 그 조건을 말한다.
+    expect(
+      screen.getByText(
+        /1개 2건은 따로 셉니다 — 2100-01-01 이후만 남기는 기간 조건을 추가하면 막대로 표시됩니다/,
+      ),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('그 밖에(이전 기간)')).toBeNull()
   })
 
   it('고른 그림 모양이 규칙보다 앞선다', async () => {

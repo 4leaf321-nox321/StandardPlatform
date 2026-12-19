@@ -115,7 +115,9 @@ export interface ActionLink {
   /** 방향에 맞는 관계의 말. */
   label: string
   direction: Direction
-  other_id: string
+  /** 상대 객체 — 이 사람이 못 보는 객체면 비었다(입력 없는 관계 해제는 그 선도 해제한다). */
+  other_id: string | null
+  /** 상대의 이름 — 못 보는 객체면 「(볼 수 없는 객체)」. */
   other_label: string
 }
 

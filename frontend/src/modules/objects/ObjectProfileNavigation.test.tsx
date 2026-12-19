@@ -14,7 +14,14 @@ import { ApiError } from '@/shared/api/client'
 const objectApi = vi.hoisted(() => ({
   profile: vi.fn(),
   setWatch: vi.fn(),
-  history: vi.fn().mockResolvedValue([]),
+  // 이력은 쪽으로 온다(`HistoryPage`) — 빈 이력의 첫 쪽.
+  history: vi.fn().mockResolvedValue({
+    items: [],
+    total: 0,
+    counts: { object: 0, relation: 0 },
+    limit: 50,
+    next_before: null,
+  }),
   rollup: vi.fn().mockResolvedValue([]),
   years: vi.fn().mockResolvedValue([]),
   // 관련 객체가 열린 제안을 따로 읽는다(ADR 0042).

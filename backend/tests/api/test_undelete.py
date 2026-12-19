@@ -10,15 +10,16 @@ import uuid
 from typing import Any
 
 from fastapi.testclient import TestClient
-from sqlalchemy import select
+from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
 from app.modules.accounts.models import User
-from app.modules.objects.models import ObjectDocumentMention, ObjectWatch
-from app.modules.ontology.models import ObjectType
+from app.modules.objects.models import ObjectDocumentMention, ObjectRef, ObjectWatch
+from app.modules.ontology.models import ObjectType, ViewRestriction
 from app.modules.slides.models import Slide, SlideTemplate
 from tests.api.conftest import Signed, notifications_of
 from tests.api.test_ontology import _make_object, _make_property, _make_type
+from tests.api.test_view_scope import _elsewhere
 
 
 def _delete(
@@ -418,3 +419,320 @@ def test_값을_잠근_사이_다른_부서로_옮겨졌으면_되살리지_않�
     refused = _undelete(client, admin, part, bolt["id"])
     assert refused.status_code == 404, refused.text
     assert "옮겨졌습니다" in refused.json()["error"]["message"]
+
+
+# --- 지운 동안 바뀐 정의 — 되살릴 때 맞춘다(2026-12-19 점검) ---------------------------------
+#
+# 지운 동안의 병합 · 선택할 값 이름 변경 · 종류 변경은 살아 있는 객체만 바꾼다. 남아 있던 값이
+# 그대로 돌아오면 그 칸은 지워진 것을 가리키거나 지금 정의에 안 맞아, 다른 칸 하나만 수정해도
+# 거절된다(수정은 저장된 값 전체를 지금 정의로 검사한다).
+
+
+def _note(notes: list[str], *parts: str) -> str:
+    """parts 를 모두 담은 알림 하나 — 없거나 둘이면 무엇이 왔나와 함께 떨어진다."""
+    found = [one for one in notes if all(part in one for part in parts)]
+    assert len(found) == 1, notes
+    return found[0]
+
+
+def test_지운_동안_병합된_객체를_가리키던_칸은_되살릴_때_남은_객체로_바꿔_적는다(
+    client: TestClient, admin: Signed, db: Session
+) -> None:
+    """그대로 되살리면 그 칸은 병합으로 지워진 것을 가리켜, 남은 객체의 「가리키는 것」 · 삭제
+    막기에서 빠지고 그 객체의 어느 칸도 수정할 수 없다(OBJECTS-0004)."""
+    vendor = _make_type(client, admin, label="공급사", key_policy="optional")
+    part = _make_type(client, admin, label="부품", key_policy="required")
+    _make_property(
+        client,
+        admin,
+        part,
+        key="vendor",
+        label="공급사",
+        data_type="object_ref",
+        ref_type_slug=vendor,
+    )
+    _make_property(
+        client,
+        admin,
+        part,
+        key="suppliers",
+        label="거래처",
+        data_type="object_ref",
+        ref_type_slug=vendor,
+        multi=True,
+    )
+    _make_property(client, admin, part, key="weight", label="무게", data_type="number")
+    acme = _make_object(client, admin, vendor, label="ACME")
+    inc = _make_object(client, admin, vendor, label="ACME Inc.")
+    bolt = _make_object(
+        client,
+        admin,
+        part,
+        key="P-1",
+        label="볼트",
+        properties={"vendor": acme["id"], "suppliers": [acme["id"], inc["id"]], "weight": 3},
+    )
+    _delete(client, admin, part, bolt["id"])
+    merged = client.post(
+        f"/api/objects/{vendor}/{acme['id']}/merge",
+        json={"into": inc["id"]},
+        headers=admin.headers,
+    )
+    assert merged.status_code == 200, merged.text
+
+    # 되살리기 전에 목록이 미리 말한다 — 막지는 않는다.
+    item = _deleted(client, admin, part)["items"][0]
+    assert item["can_undelete"] is True
+    _note(item["notes"], "「공급사」 칸: 「ACME」 → 「ACME Inc.」", "되살리면 남은 객체로")
+    _note(item["notes"], "「거래처」 칸: 「ACME」 → 「ACME Inc.」", "되살리면 남은 객체로")
+    assert len(item["notes"]) == 2
+
+    done = _undelete(client, admin, part, bolt["id"])
+    assert done.status_code == 200, done.text
+    _note(done.json()["notes"], "「공급사」 칸: 「ACME」 → 「ACME Inc.」", "바꿔 적었습니다")
+    got = client.get(f"/api/objects/{part}/{bolt['id']}", headers=admin.headers).json()
+    # 병합이 살아 있는 객체에 한 것과 같은 규칙 — 여러 값 칸은 그 자리만, 겹치면 하나로.
+    assert got["object"]["properties"] == {
+        "vendor": inc["id"],
+        "suppliers": [inc["id"]],
+        "weight": 3,
+    }
+    # 남은 객체의 「가리키는 것」 에 선다(참조 색인).
+    db.expire_all()
+    keys = set(
+        db.scalars(
+            select(ObjectRef.key).where(
+                ObjectRef.src_id == uuid.UUID(bolt["id"]),
+                ObjectRef.dst_id == uuid.UUID(inc["id"]),
+            )
+        )
+    )
+    assert keys == {"vendor", "suppliers"}
+    # 되살림 기록에 바꾼 칸이 남는다 — 이력이 그 칸을 되짚는다.
+    history = client.get(
+        f"/api/objects/{part}/{bolt['id']}/history", headers=admin.headers
+    ).json()
+    assert history[0]["action"] == "object.undelete"
+    assert history[0]["changes"]["properties.vendor"] == {
+        "before": acme["id"],
+        "after": inc["id"],
+    }
+    # 다른 칸 하나만 수정해도 저장된다.
+    patched = client.patch(
+        f"/api/objects/{part}/{bolt['id']}",
+        json={"properties": {"weight": 4}},
+        headers=admin.headers,
+    )
+    assert patched.status_code == 200, patched.text
+
+
+def test_지운_동안_바뀐_정의에_맞지_않는_칸은_막지_않고_칸마다_말한다(
+    client: TestClient, admin: Signed
+) -> None:
+    """선택할 값 이름 변경은 지운 객체의 값을 바꾸지 않는다 — 되살리기도 짐작으로 바꾸지 않고
+    (사람이 정할 값), 지운 객체는 수정할 수 없으니 막지도 않는다. 되살리기 전 · 후에 그 칸과
+    「함께 수정해야 저장된다」 를 말한다."""
+    vendor = _make_type(client, admin, label="공급사", key_policy="optional")
+    part = _make_type(client, admin, label="부품", key_policy="required")
+    _make_property(
+        client,
+        admin,
+        part,
+        key="stage",
+        label="상태",
+        data_type="enum",
+        enum_options=["진행", "완료"],
+    )
+    _make_property(
+        client,
+        admin,
+        part,
+        key="maker",
+        label="제조사",
+        data_type="object_ref",
+        ref_type_slug=vendor,
+    )
+    _make_property(client, admin, part, key="weight", label="무게", data_type="number")
+    maker = _make_object(client, admin, vendor, label="옛 제조사")
+    bolt = _make_object(
+        client,
+        admin,
+        part,
+        key="P-1",
+        label="볼트",
+        properties={"stage": "완료", "maker": maker["id"], "weight": 3},
+    )
+    _delete(client, admin, part, bolt["id"])
+    renamed = client.post(
+        f"/api/ontology/types/{part}/properties/stage/rename-option",
+        json={"from": "완료", "to": "종료", "apply": True},
+        headers=admin.headers,
+    )
+    assert renamed.status_code == 200, renamed.text
+    _delete(client, admin, vendor, maker["id"])
+
+    item = _deleted(client, admin, part)["items"][0]
+    assert item["can_undelete"] is True
+    status_note = _note(
+        item["notes"],
+        "「상태」 칸의 값(완료)이 지금 정의에 맞지 않습니다",
+        "진행, 종료 중에서 선택하세요",
+        "함께 수정해야 저장됩니다",
+    )
+    maker_note = _note(
+        item["notes"], "「제조사」 칸이 삭제된 객체를 가리킵니다: 「옛 제조사」"
+    )
+    assert len(item["notes"]) == 2
+
+    done = _undelete(client, admin, part, bolt["id"])
+    assert done.status_code == 200, done.text
+    # 목록이 미리 말한 그것을 되살린 뒤에도 말한다.
+    assert {status_note, maker_note} <= set(done.json()["notes"])
+    got = client.get(f"/api/objects/{part}/{bolt['id']}", headers=admin.headers).json()
+    assert got["object"]["properties"] == {"stage": "완료", "maker": maker["id"], "weight": 3}
+    # 말한 그대로 — 그 칸을 두고 다른 칸만 수정하면 거절되고, 함께 수정하면 저장된다.
+    refused = client.patch(
+        f"/api/objects/{part}/{bolt['id']}",
+        json={"properties": {"weight": 4, "maker": None}},
+        headers=admin.headers,
+    )
+    assert refused.status_code == 422, refused.text
+    assert "진행, 종료 중에서 선택하세요" in refused.json()["error"]["message"]
+    fixed = client.patch(
+        f"/api/objects/{part}/{bolt['id']}",
+        json={"properties": {"weight": 4, "maker": None, "stage": "종료"}},
+        headers=admin.headers,
+    )
+    assert fixed.status_code == 200, fixed.text
+
+
+def test_지운_동안_삭제한_속성의_남은_저장값도_되살리기_전후에_말한다(
+    client: TestClient, admin: Signed
+) -> None:
+    """속성을 삭제해도 객체에 그 키의 값이 남는다(용어집 「남은 저장값」). 화면에는 안 보이고
+    객체를 수정해도 그대로 남는 값이라(2026-12-19 점검 G1), 목록 · 되살리기가 그 키를 말한다.
+    값은 지우지 않는다(같은 키로 속성을 다시 추가하면 다시 보이는 값이다)."""
+    part = _make_type(client, admin, label="부품", key_policy="required")
+    _make_property(client, admin, part, key="old", label="옛 칸", data_type="text")
+    _make_property(client, admin, part, key="weight", label="무게", data_type="number")
+    bolt = _make_object(
+        client, admin, part, key="P-1", label="볼트", properties={"old": "x", "weight": 3}
+    )
+    _delete(client, admin, part, bolt["id"])
+    gone = client.delete(f"/api/ontology/types/{part}/properties/old", headers=admin.headers)
+    assert gone.status_code == 204, gone.text
+
+    item = _deleted(client, admin, part)["items"][0]
+    assert item["can_undelete"] is True
+    leftover = _note(
+        item["notes"],
+        "「old」 칸은 지금 정의에 없습니다",
+        "남은 저장값: x",
+        "객체를 수정해도 그대로 남습니다",
+        "같은 키로 속성을 다시 추가하면",
+    )
+    assert len(item["notes"]) == 1
+
+    done = _undelete(client, admin, part, bolt["id"])
+    assert done.status_code == 200, done.text
+    assert leftover in done.json()["notes"]
+    got = client.get(f"/api/objects/{part}/{bolt['id']}", headers=admin.headers).json()
+    assert got["object"]["properties"] == {"old": "x", "weight": 3}
+    # 말한 그대로 — 다른 칸을 수정해도 저장되고 남은 값은 그대로다(2026-12-19 점검 G1).
+    saved = client.patch(
+        f"/api/objects/{part}/{bolt['id']}",
+        json={"properties": {"weight": 4}},
+        headers=admin.headers,
+    )
+    assert saved.status_code == 200, saved.text
+    assert saved.json()["properties"] == {"old": "x", "weight": 4}
+
+
+def test_바꿔_적은_참조가_유일_칸에서_다른_객체와_겹치면_되살리지_않는다(
+    client: TestClient, admin: Signed
+) -> None:
+    """병합이 살아 있는 객체의 그 칸을 남은 객체로 바꿨다 — 되살린 것도 남은 객체로 바꾸면 같은
+    값이 둘이 된다. 옛 값 그대로 되살려도 같은 것(병합된 것)을 가리키니, 막고 그 객체를 알린다
+    (OBJECTS-0166)."""
+    vendor = _make_type(client, admin, label="공급사", key_policy="optional")
+    part = _make_type(client, admin, label="부품", key_policy="required")
+    _make_property(
+        client,
+        admin,
+        part,
+        key="vendor",
+        label="공급사",
+        data_type="object_ref",
+        ref_type_slug=vendor,
+        unique=True,
+    )
+    acme = _make_object(client, admin, vendor, label="ACME")
+    inc = _make_object(client, admin, vendor, label="ACME Inc.")
+    bolt = _make_object(
+        client, admin, part, key="P-1", label="볼트", properties={"vendor": acme["id"]}
+    )
+    _delete(client, admin, part, bolt["id"])
+    nut = _make_object(
+        client, admin, part, key="P-2", label="너트", properties={"vendor": acme["id"]}
+    )
+    merged = client.post(
+        f"/api/objects/{vendor}/{acme['id']}/merge",
+        json={"into": inc["id"]},
+        headers=admin.headers,
+    )
+    assert merged.status_code == 200, merged.text
+
+    refused = _undelete(client, admin, part, bolt["id"])
+    assert refused.status_code == 409, refused.text
+    error = refused.json()["error"]
+    assert error["code"].endswith("OBJECTS-0166")
+    assert error["details"]["object_id"] == nut["id"]
+    assert _deleted(client, admin, part)["total"] == 1
+
+
+def test_못_보는_칸은_되살리기_알림에서도_말하지_않는다(
+    client: TestClient, admin: Signed, manager: Signed, db: Session
+) -> None:
+    """칸 규칙(ADR 0112)에 걸린 칸은 응답 · 이력에서 빠진다 — 되살리기 알림이 그 칸과 값을
+    말하면 그 길로 샌다."""
+    far = _elsewhere(client, admin)
+    part = _make_type(client, admin, label="부품", key_policy="required")
+    _make_property(
+        client,
+        admin,
+        part,
+        key="grade",
+        label="등급",
+        data_type="enum",
+        enum_options=["상", "하"],
+    )
+    _make_property(client, admin, part, key="weight", label="무게", data_type="number")
+    bolt = _make_object(
+        client, admin, part, key="P-1", label="볼트", properties={"grade": "상", "weight": 3}
+    )
+    _delete(client, admin, part, bolt["id"])
+    renamed = client.post(
+        f"/api/ontology/types/{part}/properties/grade/rename-option",
+        json={"from": "상", "to": "특", "apply": True},
+        headers=admin.headers,
+    )
+    assert renamed.status_code == 200, renamed.text
+    try:
+        rule = client.post(
+            "/api/ontology/view-restrictions",
+            json={"type_slug": part, "kind": "field", "key": "grade", "workspaces": [far]},
+            headers=admin.headers,
+        )
+        assert rule.status_code == 201, rule.text
+        # 그 칸을 보는 사람(시스템 관리자)에게는 말한다.
+        _note(_deleted(client, admin, part)["items"][0]["notes"], "「등급」 칸의 값(상)")
+        # 못 보는 사람에게는 목록에서도, 되살린 뒤에도 그 칸을 말하지 않는다.
+        item = _deleted(client, manager, part)["items"][0]
+        assert item["can_undelete"] is True
+        assert item["notes"] == []
+        done = _undelete(client, manager, part, bolt["id"])
+        assert done.status_code == 200, done.text
+        assert not [one for one in done.json()["notes"] if "등급" in one]
+    finally:
+        db.execute(delete(ViewRestriction))
+        db.commit()

@@ -119,7 +119,7 @@ export function SavedAnalyses({ metric, current }: SavedAnalysesProps) {
       )}
       {rows.length === 0 ? (
         <p className="text-muted-foreground text-xs">
-          아직 없습니다. 분석 인자를 고른 뒤 「분석 저장」 을 클릭하면 다음에 같은 인자로 다시
+          아직 없습니다. 분석 인자를 선택한 뒤 「분석 저장」 을 클릭하면 다음에 같은 인자로 다시
           엽니다.
         </p>
       ) : (

@@ -159,10 +159,16 @@ def _covered(period_to: date | None, through: date, grain: str | None) -> bool:
 
 def _gap_head(through: date, grain: str) -> str:
     """미반영 구간의 머리 — 「2026-08 이후는 미반영 구간입니다(원천 최종 반영 기간 2026-07)」.
-    「이후」 는 그 기간을 넣는다(원천 최종 반영 기간의 다음 기간부터)."""
+    「이후」 는 그 기간을 넣는다(원천 최종 반영 기간의 다음 기간부터). 원천 기록 끝은 계산
+    시점의 기간 뒤로 가지 않아 늘 다음이 있다 — 없으면(달력 끝) 그 기간 뒤로 적는다."""
     after = axes.next_period(through, grain)
+    since = (
+        f"{axes.period_label(after.isoformat(), grain)} 이후"
+        if after is not None
+        else f"{axes.period_label(through.isoformat(), grain)} 뒤"
+    )
     return (
-        f"{axes.period_label(after.isoformat(), grain)} 이후는 미반영 구간입니다"
+        f"{since}는 미반영 구간입니다"
         f"(원천 최종 반영 기간 {axes.period_label(through.isoformat(), grain)})"
     )
 

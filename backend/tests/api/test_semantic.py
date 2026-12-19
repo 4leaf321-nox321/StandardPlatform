@@ -898,6 +898,79 @@ def test_뜻의_글에_값_규칙에_걸린_참조의_이름은_누구에게나_
         db.commit()
 
 
+def test_돌던_계산_중에_열람_제한이_바뀌면_버리지_않고_끝난_뒤_전부를_넣는다(
+    client: TestClient, admin: Signed, db: Session, ollama: list[list[str]]
+) -> None:
+    """규칙이 바뀐 때 계산이 이미 돌면 「전부」 요청을 버렸다 — 도는 차례가 이미 지난
+    묶음에는 가린 칸이 하루 한 번의 「전부」 까지 남았다(2026-12-19 최종 확인). 이제 도는
+    차례에 「끝나면 전부 한 번 더」 를 적고 타이머가 끝난 뒤 넣는다. 기다리는 차례는 「전부」
+    로 올린다."""
+    from tests.api.test_view_scope import _elsewhere
+
+    db.execute(delete(ViewRestriction))
+    db.commit()
+    try:
+        far = _elsewhere(client, admin)
+        part = _make_type(client, admin, label="부품")
+        _make_property(client, admin, part, key="memo", label="메모", data_type="text")
+        _make_object(client, admin, part, label="볼트", properties={"memo": "기밀"})
+        _put(client, admin, [part])
+        running = db.scalar(
+            select(Job).where(Job.kind == services.SYNC_KIND, Job.status == "queued")
+        )
+        assert running is not None
+        db.execute(update(Job).where(Job.id == running.id).values(status="running"))
+        db.commit()
+
+        made = client.post(
+            "/api/ontology/view-restrictions",
+            json={"type_slug": part, "kind": "field", "key": "memo", "workspaces": [far]},
+            headers=admin.headers,
+        )
+        assert made.status_code == 201, made.text
+        db.expire_all()
+        marked = db.get(Job, running.id)
+        assert marked is not None and marked.params.get("again") == "열람 제한(칸)", marked
+        assert services.schedule(db) is None  # 아직 돈다
+
+        db.execute(
+            update(Job)
+            .where(Job.id == running.id)
+            .values(status="done", finished_at=datetime.now(UTC))
+        )
+        db.commit()
+        assert services.schedule(db) == "full"  # 하루를 기다리지 않는다
+        queued = db.scalar(
+            select(Job).where(Job.kind == services.SYNC_KIND, Job.status == "queued")
+        )
+        assert queued is not None and queued.params == {
+            "full": True,
+            "reason": "열람 제한(칸)(돌던 차례 뒤에 이어서)",
+        }
+
+        # 기다리는 차례가 「바뀐 것만」 이면 「전부」 로 올린다 — 새 차례는 넣지 않는다.
+        db.execute(
+            update(Job)
+            .where(Job.id == queued.id)
+            .values(params={"full": False, "reason": "timer"})
+        )
+        db.commit()
+        dropped = client.delete(
+            f"/api/ontology/view-restrictions/{made.json()['id']}", headers=admin.headers
+        )
+        assert dropped.status_code == 204, dropped.text
+        db.expire_all()
+        waiting = db.scalars(
+            select(Job).where(Job.kind == services.SYNC_KIND, Job.status == "queued")
+        ).all()
+        assert [one.params for one in waiting] == [
+            {"full": True, "reason": "열람 제한(칸)"}
+        ], waiting
+    finally:
+        db.execute(delete(ViewRestriction))
+        db.commit()
+
+
 def test_뜻으로_찾기도_값_규칙에_가려진_객체를_안_낸다(
     client: TestClient, admin: Signed, member: Signed, db: Session, ollama: list[list[str]]
 ) -> None:

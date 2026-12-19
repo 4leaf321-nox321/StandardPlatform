@@ -17,7 +17,9 @@
 
 from __future__ import annotations
 
+import logging
 import math
+import re
 from dataclasses import dataclass
 from io import BytesIO
 from typing import Any
@@ -33,6 +35,8 @@ from pptx.util import Emu, Inches, Pt
 from app.modules.metrics.schemas import SeriesOut
 from app.modules.slides.schemas import AreaOut, RecordOut, SlideOut
 
+logger = logging.getLogger(__name__)
+
 WIDTH_IN = 13.333
 HEIGHT_IN = 7.5
 MARGIN_IN = 0.4
@@ -46,6 +50,15 @@ HEAD_PT, VALUE_PT, SMALL_PT = 11.0, 10.0, 9.0
 MIN_SCALE = 0.8
 #: 지표 그림 영역의 차트 높이(인치) — 글자처럼 줄지 않는다(그림은 작아지면 못 읽는다).
 CHART_IN = 2.4
+#: XML 1.0 에 없는 글자 — 탭 · 줄바꿈 · CR 을 뺀 C0 제어 문자, 홀로 선 대리 문자,
+#: U+FFFE · U+FFFF. python-pptx 는 차트 XML 을 글로 만든 뒤 다시 읽어 이 글자에서
+#: XMLSyntaxError 를 낸다 — 나눔 값(객체 이름 · 글 칸)에 PowerPoint 에서 복사한 줄바꿈(세로
+#: 탭 `\x0b`) 하나만 섞여도 장표의 pptx 전체가 500 이었다(2026-12-19 점검). 입력은 NUL 만
+#: 거절하므로 내보낼 때 공백으로 바꾼다.
+_NOT_XML = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+#: 그중 글 상자 · 표 칸(`run.text`)이 못 받는 것 — python-pptx 는 C0 제어 문자를 「_x000B_」 로
+#: 바꿔 적지만, 나머지에서는 ValueError 를 낸다.
+_NOT_XML_RUN = re.compile(r"[\ud800-\udfff\ufffe\uffff]")
 
 
 def _rgb(hex_value: str) -> RGBColor:
@@ -478,17 +491,36 @@ def _metric_chart(
         )
         return
     chart_data = CategoryChartData()  # type: ignore[no-untyped-call]
-    chart_data.categories = categories
+    chart_data.categories = [_NOT_XML.sub(" ", one) for one in categories]
     for label, values in lines:
-        chart_data.add_series(label, values)  # type: ignore[no-untyped-call]
-    graphic = page.shapes.add_chart(
-        XL_CHART_TYPE.LINE_MARKERS,
-        Inches(block.left),
-        Inches(below),
-        Inches(block.width),
-        Inches(CHART_IN),
-        chart_data,
-    )
+        chart_data.add_series(_NOT_XML.sub(" ", label), values)  # type: ignore[no-untyped-call]
+    try:
+        graphic = page.shapes.add_chart(
+            XL_CHART_TYPE.LINE_MARKERS,
+            Inches(block.left),
+            Inches(below),
+            Inches(block.width),
+            Inches(CHART_IN),
+            chart_data,
+        )
+    except Exception:
+        # 차트 하나를 못 만들었다고 장표의 pptx 전체가 500 이 되지 않게 — 다른 실패처럼
+        # 그 자리에 까닭을 적는다(ADR 0119). python-pptx 는 차트 부분을 다 만든 뒤에야 장에
+        # 잇는다 — 실패하면 장에 남는 것이 없다.
+        logger.exception(
+            "장표 pptx 의 지표 그림 영역 %s 를 차트로 만들지 못했습니다", area.key
+        )
+        _box(
+            page,
+            block.left,
+            below + 0.05,
+            block.width,
+            0.4,
+            "그리지 못했습니다 — 차트를 만들지 못했습니다. 서버 로그를 확인하세요.",
+            VALUE_PT * scale,
+            color=MUTED,
+        )
+        return
     chart = graphic.chart
     chart.font.size = Pt(SMALL_PT)
     chart.font.name = FONT
@@ -631,7 +663,8 @@ def _paragraphs(
     for index, line in enumerate(text.split("\n")):
         paragraph = frame.paragraphs[0] if index == 0 else frame.add_paragraph()
         run = paragraph.add_run()
-        run.text = line
+        # 이름 · 값 하나의 U+FFFE 로 장표의 pptx 전체가 500 이 되지 않게(`_NOT_XML_RUN`).
+        run.text = _NOT_XML_RUN.sub(" ", line)
         font = run.font
         font.size = Pt(round(size, 1))
         font.bold = bold

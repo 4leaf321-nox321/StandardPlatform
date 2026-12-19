@@ -43,6 +43,7 @@ import math
 import uuid
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
+from datetime import date
 from typing import Literal
 
 from sqlalchemy import select
@@ -229,6 +230,15 @@ def available(built: spec_module.Built) -> str | None:
 registry.register(registry.Recipe(NAME, LABEL, available))
 
 
+def _stop_of(cohorts: Sequence[life.Cohort], grain: str) -> date | None:
+    """코호트들의 볼 기간의 끝(「앞까지」) — 닫힌 마지막 경과 중 가장 늦은 것의 다음 기간. 닫힌
+    경과까지라 늘 달력 안이다 — 넘치면(None) 끝이 열린 것으로 달력 끝까지 편다."""
+    ends = [query.advance(one.start, one.horizon, grain) for one in cohorts]
+    if None in ends:
+        return None
+    return axes.next_period(max(one for one in ends if one is not None), grain)
+
+
 def _follow(db: Session, user: User, target: str, via: str) -> str:
     """새 모델 객체의 `via` 칸이 가리키는 전작."""
     try:
@@ -334,9 +344,22 @@ def run(
     left: tuple[float, float] | None = None
     looks_left: tuple[float | None, float | None] = (None, None)
     if target_cohorts:
-        launch = target_cohorts[0].start
-        last = max(query.advance(one.start, one.horizon, grain) for one in target_cohorts)
-        timeline = query.dense(launch, axes.next_period(last, grain), grain)
+        # 기간 상한을 넘으면 볼 기간의 끝에서 상한만큼(`query.dense` 는 최근 쪽을 남긴다) 안의
+        # 코호트만 견준다 — 그 앞 코호트(판매일을 모를 때 적는 0001-01-01 같은 값)는 견주지
+        # 않고 그 기록 수를 주의로 말한다. 예전에는 앞에서부터 상한에서 끊긴 기간 목록에 없는
+        # 코호트를 찾다 500 이었다(2026-12-19 점검). 끝의 빈 기간부터 자르는
+        # `query.line_periods` 는 쓰지 않는다 — 볼 기간은 마지막 코호트의 시작이 아니라 닫힌
+        # 마지막 경과까지다.
+        window = query.dense(target_cohorts[0].start, _stop_of(target_cohorts, grain), grain)
+        early = [one for one in target_cohorts if window and one.start < window[0]]
+        if early:
+            excluded["earlier"] = sum(sum(one.counts.values()) for one in early)
+            target_cohorts = [one for one in target_cohorts if one.start >= window[0]]
+    if target_cohorts:
+        # 남은 코호트로 끝을 다시 잡는다(뺀 코호트의 창이 끝을 밀지 않게) — 남은 코호트는 모두
+        # 상한 안이라 펴진 기간에 시작이 든다. 모두 뺐으면(창이 코호트 시작보다 뒤) 견줄 것이
+        # 없다.
+        timeline = query.dense(target_cohorts[0].start, _stop_of(target_cohorts, grain), grain)
         index = {when: k for k, when in enumerate(timeline)}
         observed = [0.0] * len(timeline)
         expected = [0.0] * len(timeline)
@@ -505,6 +528,14 @@ def _caveats(
             f"기대 건수가 {final.expected:.1f}건뿐입니다 — 결론이 서기 전이면 「아직」 이고, "
             "표준화 비의 구간이 넓습니다.",
             level="info",
+        )
+    if excluded.get("earlier"):
+        caveats.add(
+            "earlier_excluded",
+            f"기간이 상한({query.MAX_PERIODS:,}기간)을 넘어 최근 쪽 코호트만 견줬습니다 — "
+            "그 앞 코호트의 기록은 제외했습니다. 판매일을 모를 때 입력하는 1970-01-01 · "
+            "0001-01-01 같은 값일 수 있습니다 — 거르기나 코호트 범위로 제외하고 봅니다.",
+            count=excluded["earlier"],
         )
     if excluded.get("beyond_reference"):
         caveats.add(
