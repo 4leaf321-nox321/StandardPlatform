@@ -9,13 +9,23 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
+import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import update
 from sqlalchemy.orm import Session
 
+from app.modules.ontology import checkup
 from app.modules.ontology.models import ObjectType, RelationType
 from tests.api.conftest import Signed
 from tests.api.test_ontology import _make_object, _make_property, _make_type
+
+
+@pytest.fixture(autouse=True)
+def _all_rows(monkeypatch: pytest.MonkeyPatch) -> None:
+    """종류마다 앞 `PER_KIND` 건만 싣는 상한을 넉넉히 — 앞선 시험이 남긴 타입(이름이 이
+    시험의 타입보다 앞서는 「부품」 등)이 그 상한을 채우면 이 시험이 만든 줄이 밀려 안
+    선다(CI 의 작업자 DB 에서 2026-12-20 에 떨어졌다)."""
+    monkeypatch.setattr(checkup, "PER_KIND", 1_000_000)
 
 
 def _hex() -> str:

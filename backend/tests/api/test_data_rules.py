@@ -676,7 +676,9 @@ def test_볼_수_없는_칸을_쓰는_규칙은_그_사람에게_없다(
             assert client.get(f"{PATH}/{one['id']}", headers=member.headers).status_code == 404
             watched = client.put(f"{PATH}/{one['id']}/watch", headers=member.headers)
             assert watched.status_code == 404, watched.text
-        assert names(admin, slug) == ["단가 100만 초과", "양산인데 규격서 없음"]
+        # 목록은 이름 차례(DB 정렬)다 — CI 의 en_US 정렬은 한글 이름을 로컬(C.UTF-8)과
+        # 다르게 세운다.
+        assert sorted(names(admin, slug)) == ["단가 100만 초과", "양산인데 규격서 없음"]
         assert names(admin, product) == ["비싼 부품을 쓰는 제품"]
 
         # 깨진 규칙은 누구의 눈으로도 안 선다 — 숨기면 고칠 사람이 못 찾는다. 다만 깨졌어도
