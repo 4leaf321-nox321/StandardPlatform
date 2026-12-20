@@ -34,6 +34,8 @@ from app.modules.aiexamples import routes as aiexamples_routes
 from app.modules.audit import routes as audit_routes
 from app.modules.auth import delegation
 from app.modules.auth import routes as auth_routes
+from app.modules.autopipe import policy as autopipe_policy
+from app.modules.autopipe import routes as autopipe_routes
 from app.modules.board import models as board_models
 from app.modules.board import routes as board_routes
 from app.modules.board import services as board_services
@@ -98,7 +100,15 @@ from app.modules.webhooks import services as webhooks_services
 from app.modules.workspaces import routes as workspaces_routes
 from app.modules.workspaces import services as workspaces_services
 from app.schema_version import warn_if_behind
-from app.shared import events, extensions, ops, public_url, scopes, system_sources
+from app.shared import (
+    access_log,
+    events,
+    extensions,
+    ops,
+    public_url,
+    scopes,
+    system_sources,
+)
 from app.shared.access_log import AccessLogMiddleware
 from app.shared.errors import NotFound, code, register_error_handlers
 from app.shared.read_override import ReadOverrideMiddleware
@@ -211,6 +221,8 @@ def _api_router(settings: Settings) -> APIRouter:
     router.include_router(actions_routes.router)
     # 문서 속 이름 — 본문에 링크 없이 적힌 객체 이름을 찾아 사람이 연결한다(ADR 0122).
     router.include_router(mentions_routes.router)
+    # 자동 파이프라인 — HWAX 포털 엔진에 과제 변경을 알리고, 해석 결과를 적는다(ADR 0124).
+    router.include_router(autopipe_routes.router)
 
     # --- 확장의 라우터 ---------------------------------------------------
     # 코어는 확장을 import 하지 않는다. 이름으로 찾아 붙이는 자리가 여기 하나다.
@@ -466,6 +478,16 @@ def _register_extensions() -> None:
     # **등록하지 않는다** — 토큰은 「화면에서 하세요」 를 받는다. AI 는 검토함의 종류 「문서 속
     # 이름」 으로 정한다(위 `/api/review` — 미리 보기를 사람이 확인한 뒤).
     scopes.register_read_only_post("/api/review/plan")
+    # 자동 파이프라인(ADR 0124) — 엔진의 서비스 계정은 이 둘만 받는다(`autopipe/policy.py`).
+    # 읽기(변경 목록 · profile · 상태 · 결과 봉투)는 좁은 읽기로, 확인은 POST 지만 읽기다.
+    # 결과 기록은 `autopipe:submit` — 사람의 위임 토큰에는 싣지 않는다(서비스 계정만 쓴다).
+    # 서버 화면(`/setup` · `/settings` · `/result-type`)은 시스템 관리자만(라우트)이다.
+    scopes.register_read_scope("/api/autopipe", autopipe_policy.READ_SCOPE)
+    scopes.register_read_only_post("/api/autopipe/check")
+    scopes.register_write_scope("/api/autopipe/runs", autopipe_policy.SUBMIT_SCOPE)
+    # 엔진이 2분마다 묻는 두 길 — 요청 시간 기록에서 뺀다(접근 로그는 GET 을 원래 안 남긴다).
+    access_log.register_polling_route("/api/autopipe/changes")
+    access_log.register_polling_route("/api/autopipe/runs/{run_ref}/status")
     # 장표는 기록을 모아 보는 글이다 — 객체를 넣는 범위와 같다. 틀은 시스템 관리자만이라 토큰의
     # 범위가 있어도 사람의 권한이 막는다. 틀의 미리 보기는 POST 지만 읽기다.
     scopes.register_write_scope("/api/slides", "objects:write")

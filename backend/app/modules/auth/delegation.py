@@ -61,7 +61,7 @@ from fastapi import Request
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
-from app.config import Settings
+from app.config import Settings, get_settings
 from app.modules.accounts.models import User
 from app.modules.audit.models import AccessLog
 from app.modules.auth import security
@@ -73,6 +73,7 @@ from app.modules.auth.schemas import (
     GatewayRefusalOut,
 )
 from app.modules.auth.services import normalize_login_id
+from app.modules.autopipe import policy as autopipe_policy
 from app.modules.server import services as server_services
 from app.shared import audit, scopes
 from app.shared.access_log import GATEWAY_SSO, USER_ID_SCOPE_KEY
@@ -118,14 +119,23 @@ def token_name(client: str) -> str:
     return f"HWAX 게이트웨이({client})"
 
 
-def granted_scopes(db: Session) -> list[str]:
+def granted_scopes(db: Session, user: User | None = None) -> list[str]:
     """위임 토큰의 범위 — `read` + 등록된 쓰기 범위 전부(꺼진 확장의 것은 빼고).
 
     관리 범위는 주지 않는다 — 지금 그런 범위는 없고(계정 · 부서 · 서버 관리는 어느 범위로도 안
     열린다, `shared/auth.py` 의 「모르는 것은 막는다」), 누가 `…:admin` 같은 것을 등록하는
-    날에도 게이트웨이 너머의 AI 에게 저절로 가지 않게 이름으로 거른다."""
+    날에도 게이트웨이 너머의 AI 에게 저절로 가지 않게 이름으로 거른다.
+
+    **자동 파이프라인의 서비스 계정이면 자동 도구의 범위만**(ADR 0124 — 규격 3.5 「필요한
+    범위만」). 그 계정은 결과를 적을 뿐 과제와 다른 기준정보를 고치지 않는다. 사람의 토큰에는
+    결과 기록(`autopipe:submit`)을 주지 않는다 — 그 길은 서비스 계정만 쓴다."""
+    if user is not None and autopipe_policy.is_service_email(user.email, get_settings()):
+        return list(autopipe_policy.SERVICE_SCOPES)
     live = scopes.write_scopes(server_services.enabled_names(db))
-    return [scopes.READ, *(one for one in live if not _admin_like(one))]
+    return [
+        scopes.READ,
+        *(one for one in live if not _admin_like(one) and one != autopipe_policy.SUBMIT_SCOPE),
+    ]
 
 
 def _admin_like(scope: str) -> bool:
@@ -434,7 +444,7 @@ def issue(db: Session, request: Request, settings: Settings) -> DelegatedTokenOu
             db.delete(one)
 
     raw, prefix, token_hash = security.new_pat()
-    granted = granted_scopes(db)
+    granted = granted_scopes(db, user)
     name = token_name(client)
     token = PersonalAccessToken(
         user_id=user.id,

@@ -31,6 +31,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/shared/components/ui
 import { CallExamples } from '@/modules/aiexamples/CallExamples'
 import { SemanticPanel } from '@/modules/semantic/SemanticPanel'
 import { MentionTargetsPanel } from '@/modules/mentions/MentionTargetsPanel'
+import { AutopipePanel } from '@/modules/autopipe/AutopipePanel'
 import { PlatformProfile } from '@/modules/server/PlatformProfile'
 import { PortalLogin } from '@/modules/server/PortalLogin'
 import { Performance, periodOf, sortOf } from '@/modules/server/Performance'
@@ -123,7 +124,9 @@ export default function ServerPage() {
       <PageHeader title="서버" description="이 설치의 상태입니다." />
       <Tabs
         value={tab}
-        onValueChange={(next) => setParams(next === 'status' ? {} : { tab: next }, { replace: true })}
+        onValueChange={(next) =>
+          setParams(next === 'status' ? {} : { tab: next }, { replace: true })
+        }
       >
         <TabsList>
           <TabsTrigger value="status">상태</TabsTrigger>
@@ -336,6 +339,9 @@ function ServerStatusTab() {
 
       {isSystemAdmin(user) && <PortalLogin />}
 
+      {/* 자동 파이프라인(ADR 0124) — 포털의 엔진이 해석 결과를 적는 설정. */}
+      {isSystemAdmin(user) && <AutopipePanel />}
+
       <section className="space-y-3">
         <h2 className="text-base font-semibold">쌓인 것</h2>
         {/* 도메인이 `shared/extensions.py` 에 등록한 만큼 늘어난다 — 이 화면은
@@ -378,10 +384,10 @@ function OrphanFiles() {
     <section className="space-y-2">
       <h2 className="text-base font-semibold">첨부 저장소</h2>
       <p className="text-muted-foreground text-sm">
-        첨부를 삭제하면 기록만 삭제하고 파일은 남깁니다(같은 파일을 다른 첨부가 사용할 수
-        있습니다). 아무 첨부도 사용하지 않는 파일은 워커가 하루 한 번 삭제합니다 — 업로드한 지
-        하루가 안 된 것은 남깁니다. 저장소 파일 대부분을 이 DB 가 모르면 다른 DB 의 저장소일 수
-        있어 자동 정리를 멈추고 시스템 관리자에게 알립니다.
+        첨부를 삭제하면 기록만 삭제하고 파일은 남깁니다(같은 파일을 다른 첨부가 사용할 수 있습니다).
+        아무 첨부도 사용하지 않는 파일은 워커가 하루 한 번 삭제합니다 — 업로드한 지 하루가 안 된
+        것은 남깁니다. 저장소 파일 대부분을 이 DB 가 모르면 다른 DB 의 저장소일 수 있어 자동 정리를
+        멈추고 시스템 관리자에게 알립니다.
       </p>
       <Button type="button" variant="outline" size="sm" disabled={busy} onClick={count}>
         고아 파일 지금 세어 보기

@@ -578,6 +578,17 @@ class Settings(BaseSettings):
     읽는 값이 하나라도 있으면 **전부 거절한다**(오타 하나로 제한이 풀리지 않게) — 서버 화면의
     「HWAX 포털 로그인」 이 그 값을 말한다."""
 
+    # ── HWAX 자동 파이프라인(ADR 0124) ────────────────────────────────────────────
+    # 포털의 자동 파이프라인 엔진이 `auto_*` 도구를 **서비스 계정**으로 부른다 —
+    # 게이트웨이가 그 이메일로 위임(`/api/auth/sso`)을 받는다. 과제 타입 · 결과 타입 같은
+    # 나머지 설정은 서버 화면 「자동 파이프라인」(DB 한 행)이다.
+    autopipe_service_email: str = ""
+    """게이트웨이 서비스 계정의 이메일 — **비우면 결과 기록을 받지 않는다**(`auto_profiles` 의
+    `service_identity: false`). 포털 운영에게서 받는다(CompCore · SimEngBay 와 같은 이메일). 이
+    이메일의 계정은 운영자가 **미리 만들어 승인한다** — 앱은 계정을 만들지 않는다. 시스템
+    관리자로 두지 않는다. 이 계정의 토큰은 자동 도구의 범위(`autopipe:read` ·
+    `autopipe:submit`)만 받고, 화면(세션)으로는 쓰지 못한다."""
+
     @model_validator(mode="after")
     def _derive_from_slug(self) -> Settings:
         """slug 를 검사하고, 비워 둔 것들을 slug 에서 채운다."""

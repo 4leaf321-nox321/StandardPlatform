@@ -30261,6 +30261,445 @@
         "x-sp-admin": "system"
       }
     },
+    "/api/autopipe/changes": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Changes",
+        "description": "`auto_changes` — 과제가 바뀐 것. 쪽이 남으면 `complete: false` 와 다음 쪽의\n`next_since`.",
+        "operationId": "auto_changes_api_autopipe_changes_get",
+        "parameters": [
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 2000
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "지난 답의 `next_since` 그대로 — 비우면 지금 있는 과제 전부",
+              "title": "Since"
+            },
+            "description": "지난 답의 `next_since` 그대로 — 비우면 지금 있는 과제 전부"
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "maximum": 500,
+              "minimum": 1,
+              "default": 200,
+              "title": "Limit"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoChangesOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read",
+          "autopipe:read"
+        ]
+      }
+    },
+    "/api/autopipe/catalog": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Profiles",
+        "description": "`auto_profiles` — profile `record-result` 와 서비스 계정을 받을 수 있나.",
+        "operationId": "auto_profiles_api_autopipe_catalog_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoCatalogOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read",
+          "autopipe:read"
+        ]
+      }
+    },
+    "/api/autopipe/check": {
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Check",
+        "description": "`auto_check` — **읽기다**(POST 는 봉투를 싣느라). 아무것도 쓰지 않는다.",
+        "operationId": "auto_check_api_autopipe_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoCheckIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoCheckOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read",
+          "autopipe:read"
+        ]
+      }
+    },
+    "/api/autopipe/runs": {
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Submit",
+        "description": "`auto_submit` — 결과 객체와 과제로 가는 관계를 한 번에 만들고 `done`. 같은\n`idem_key` 로 다시 와도 200(`created` 가 가른다). 서비스 계정만 부른다.",
+        "operationId": "auto_submit_api_autopipe_runs_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutoSubmitIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoSubmitOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "autopipe:submit"
+        ]
+      }
+    },
+    "/api/autopipe/runs/{run_ref}/status": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Status",
+        "operationId": "auto_status_api_autopipe_runs__run_ref__status_get",
+        "parameters": [
+          {
+            "name": "run_ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoStatusOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read",
+          "autopipe:read"
+        ]
+      }
+    },
+    "/api/autopipe/runs/{run_ref}/result": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Auto Result",
+        "description": "`auto_result` — 기록 단계의 결과 봉투(판정은 `unknown`).",
+        "operationId": "auto_result_api_autopipe_runs__run_ref__result_get",
+        "parameters": [
+          {
+            "name": "run_ref",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "title": "Run Ref"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutoResultOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read",
+          "autopipe:read"
+        ]
+      }
+    },
+    "/api/autopipe/setup": {
+      "get": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Autopipe Setup",
+        "description": "설정 · 서비스 계정 · 고칠 것 · 고를 타입 · 미리 보기.",
+        "operationId": "autopipe_setup_api_autopipe_setup_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutopipeSetupOut"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read",
+          "autopipe:read"
+        ],
+        "x-sp-admin": "system"
+      }
+    },
+    "/api/autopipe/settings": {
+      "put": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Save Settings",
+        "description": "설정 저장 — 준 칸 모두를 그대로 적는다(빈 값은 「정하지 않음」).",
+        "operationId": "save_settings_api_autopipe_settings_put",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutopipeSettingIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutopipeSetupOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
+      }
+    },
+    "/api/autopipe/result-type": {
+      "post": {
+        "tags": [
+          "autopipe"
+        ],
+        "summary": "Make Result Type",
+        "description": "「표준 모양으로 만들기」 — 결과 타입 · 관계 · 상태 흐름을 한 번에(같은 slug 가 있으면\n409).",
+        "operationId": "make_result_type_api_autopipe_result_type_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutopipeResultTypeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AutopipeSetupOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [],
+        "x-sp-admin": "system"
+      }
+    },
     "/api/ext/caegroup/dt/defs": {
       "get": {
         "tags": [
@@ -36846,6 +37285,973 @@
           "created_at"
         ],
         "title": "AuditEntryOut"
+      },
+      "AutoArtifactOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "location": {
+            "type": "string",
+            "title": "Location"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "location"
+        ],
+        "title": "AutoArtifactOut"
+      },
+      "AutoCatalogOut": {
+        "properties": {
+          "app_version": {
+            "type": "string",
+            "title": "App Version"
+          },
+          "service_identity": {
+            "type": "boolean",
+            "title": "Service Identity"
+          },
+          "profiles": {
+            "items": {
+              "$ref": "#/components/schemas/AutoProfileEntryOut"
+            },
+            "type": "array",
+            "title": "Profiles"
+          }
+        },
+        "type": "object",
+        "required": [
+          "app_version",
+          "service_identity",
+          "profiles"
+        ],
+        "title": "AutoCatalogOut"
+      },
+      "AutoChangeOut": {
+        "properties": {
+          "subject": {
+            "$ref": "#/components/schemas/AutoSubjectOut"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/AutoInputOut"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "ready": {
+            "$ref": "#/components/schemas/AutoReadyOut"
+          },
+          "updated_at": {
+            "type": "string",
+            "title": "Updated At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject",
+          "inputs",
+          "ready",
+          "updated_at"
+        ],
+        "title": "AutoChangeOut",
+        "description": "바뀐 과제 하나(`auto_changes`)."
+      },
+      "AutoChangesOut": {
+        "properties": {
+          "items": {
+            "items": {
+              "$ref": "#/components/schemas/AutoChangeOut"
+            },
+            "type": "array",
+            "title": "Items"
+          },
+          "next_since": {
+            "type": "string",
+            "title": "Next Since"
+          },
+          "complete": {
+            "type": "boolean",
+            "title": "Complete"
+          }
+        },
+        "type": "object",
+        "required": [
+          "items",
+          "next_since",
+          "complete"
+        ],
+        "title": "AutoChangesOut"
+      },
+      "AutoCheckIn": {
+        "properties": {
+          "subject": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Subject"
+          },
+          "profile": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Profile"
+          },
+          "upstream": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upstream"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject",
+          "profile"
+        ],
+        "title": "AutoCheckIn"
+      },
+      "AutoCheckOut": {
+        "properties": {
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "missing": {
+            "items": {
+              "$ref": "#/components/schemas/AutoMissingOut"
+            },
+            "type": "array",
+            "title": "Missing"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/AutoInputOut"
+            },
+            "type": "array",
+            "title": "Inputs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "ready",
+          "missing",
+          "inputs"
+        ],
+        "title": "AutoCheckOut"
+      },
+      "AutoInputOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "title": "Kind"
+          },
+          "ref": {
+            "type": "string",
+            "title": "Ref"
+          },
+          "sha256": {
+            "type": "string",
+            "title": "Sha256"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "ref",
+          "sha256"
+        ],
+        "title": "AutoInputOut"
+      },
+      "AutoMetricOut": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "unit": {
+            "type": "string",
+            "title": "Unit"
+          },
+          "value": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "number"
+              }
+            ],
+            "title": "Value"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name",
+          "label",
+          "unit",
+          "value"
+        ],
+        "title": "AutoMetricOut"
+      },
+      "AutoMissingOut": {
+        "properties": {
+          "kind": {
+            "type": "string",
+            "enum": [
+              "project_key",
+              "revision",
+              "input",
+              "human_input",
+              "infra",
+              "permission"
+            ],
+            "title": "Kind"
+          },
+          "name": {
+            "type": "string",
+            "title": "Name"
+          },
+          "why": {
+            "type": "string",
+            "title": "Why"
+          }
+        },
+        "type": "object",
+        "required": [
+          "kind",
+          "name",
+          "why"
+        ],
+        "title": "AutoMissingOut"
+      },
+      "AutoProfileEntryOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "title": "Id"
+          },
+          "title": {
+            "type": "string",
+            "title": "Title"
+          },
+          "description": {
+            "type": "string",
+            "title": "Description"
+          },
+          "version": {
+            "type": "integer",
+            "title": "Version"
+          },
+          "inputs": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "sync": {
+            "type": "boolean",
+            "title": "Sync"
+          },
+          "outputs": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Outputs"
+          },
+          "cost": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Cost"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "title",
+          "description",
+          "version",
+          "inputs",
+          "sync",
+          "outputs"
+        ],
+        "title": "AutoProfileEntryOut",
+        "description": "`auto_profiles` 의 profile 하나 — 계약의 칸 이름 그대로."
+      },
+      "AutoReadyOut": {
+        "properties": {
+          "current": {
+            "type": "boolean",
+            "title": "Current"
+          }
+        },
+        "type": "object",
+        "required": [
+          "current"
+        ],
+        "title": "AutoReadyOut"
+      },
+      "AutoResultOut": {
+        "properties": {
+          "run_ref": {
+            "type": "string",
+            "title": "Run Ref"
+          },
+          "subject": {
+            "$ref": "#/components/schemas/AutoSubjectOut"
+          },
+          "profile": {
+            "type": "string",
+            "title": "Profile"
+          },
+          "app_version": {
+            "type": "string",
+            "title": "App Version"
+          },
+          "verdict": {
+            "type": "string",
+            "enum": [
+              "pass",
+              "fail",
+              "marginal",
+              "unknown"
+            ],
+            "title": "Verdict"
+          },
+          "metrics": {
+            "items": {
+              "$ref": "#/components/schemas/AutoMetricOut"
+            },
+            "type": "array",
+            "title": "Metrics"
+          },
+          "artifacts": {
+            "items": {
+              "$ref": "#/components/schemas/AutoArtifactOut"
+            },
+            "type": "array",
+            "title": "Artifacts"
+          },
+          "inputs": {
+            "items": {
+              "$ref": "#/components/schemas/AutoInputOut"
+            },
+            "type": "array",
+            "title": "Inputs"
+          },
+          "notes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Notes"
+          },
+          "finished_at": {
+            "type": "string",
+            "title": "Finished At"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_ref",
+          "subject",
+          "profile",
+          "app_version",
+          "verdict",
+          "metrics",
+          "artifacts",
+          "inputs",
+          "notes",
+          "finished_at"
+        ],
+        "title": "AutoResultOut",
+        "description": "결과 봉투(계약 §2 `auto_result`)."
+      },
+      "AutoStatusOut": {
+        "properties": {
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "title": "State"
+          },
+          "progress": {
+            "anyOf": [
+              {
+                "type": "number"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Progress"
+          },
+          "detail": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Detail"
+          }
+        },
+        "type": "object",
+        "required": [
+          "state"
+        ],
+        "title": "AutoStatusOut"
+      },
+      "AutoSubjectOut": {
+        "properties": {
+          "project": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Project"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "refs": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Refs"
+          }
+        },
+        "type": "object",
+        "required": [
+          "project",
+          "revision"
+        ],
+        "title": "AutoSubjectOut"
+      },
+      "AutoSubmitIn": {
+        "properties": {
+          "subject": {
+            "additionalProperties": true,
+            "type": "object",
+            "title": "Subject"
+          },
+          "profile": {
+            "type": "string",
+            "maxLength": 64,
+            "minLength": 1,
+            "title": "Profile"
+          },
+          "upstream": {
+            "anyOf": [
+              {
+                "additionalProperties": true,
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upstream"
+          },
+          "idem_key": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 1,
+            "title": "Idem Key"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject",
+          "profile",
+          "idem_key"
+        ],
+        "title": "AutoSubmitIn"
+      },
+      "AutoSubmitOut": {
+        "properties": {
+          "run_ref": {
+            "type": "string",
+            "title": "Run Ref"
+          },
+          "state": {
+            "type": "string",
+            "enum": [
+              "queued",
+              "running",
+              "done",
+              "failed",
+              "cancelled"
+            ],
+            "title": "State"
+          },
+          "created": {
+            "type": "boolean",
+            "title": "Created"
+          }
+        },
+        "type": "object",
+        "required": [
+          "run_ref",
+          "state",
+          "created"
+        ],
+        "title": "AutoSubmitOut"
+      },
+      "AutopipeFieldOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "data_type": {
+            "type": "string",
+            "title": "Data Type"
+          },
+          "enum_options": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Enum Options"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "data_type"
+        ],
+        "title": "AutopipeFieldOut"
+      },
+      "AutopipePreviewRowOut": {
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Id"
+          },
+          "key": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "status": {
+            "type": "string",
+            "title": "Status"
+          },
+          "raw_revision": {
+            "title": "Raw Revision"
+          },
+          "revision": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revision"
+          },
+          "current": {
+            "type": "boolean",
+            "title": "Current"
+          }
+        },
+        "type": "object",
+        "required": [
+          "id",
+          "key",
+          "label",
+          "status",
+          "revision",
+          "current"
+        ],
+        "title": "AutopipePreviewRowOut",
+        "description": "미리 보기의 과제 하나 — 지금 설정으로 엔진이 받을 모양."
+      },
+      "AutopipeResultTypeIn": {
+        "properties": {
+          "slug": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{1,31}$",
+            "title": "Slug",
+            "default": "auto_result"
+          },
+          "label": {
+            "type": "string",
+            "maxLength": 100,
+            "minLength": 1,
+            "title": "Label",
+            "default": "해석 결과"
+          },
+          "relation_slug": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9_]{1,31}$",
+            "title": "Relation Slug",
+            "default": "auto_result_of"
+          },
+          "nav_group_slug": {
+            "anyOf": [
+              {
+                "type": "string",
+                "maxLength": 64
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Nav Group Slug"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AutopipeResultTypeIn",
+        "description": "「표준 모양으로 만들기」 — 결과 타입 · 관계 · 상태 흐름을 한 번에."
+      },
+      "AutopipeServiceOut": {
+        "properties": {
+          "email": {
+            "type": "string",
+            "title": "Email"
+          },
+          "account_found": {
+            "type": "boolean",
+            "title": "Account Found"
+          },
+          "user_id": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "uuid"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "User Id"
+          },
+          "display_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Display Name"
+          },
+          "delegation_enabled": {
+            "type": "boolean",
+            "title": "Delegation Enabled"
+          },
+          "ready": {
+            "type": "boolean",
+            "title": "Ready"
+          },
+          "problems": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Problems"
+          }
+        },
+        "type": "object",
+        "required": [
+          "email",
+          "account_found",
+          "delegation_enabled",
+          "ready",
+          "problems"
+        ],
+        "title": "AutopipeServiceOut",
+        "description": "서비스 계정의 상태 — 빠진 것을 말한다."
+      },
+      "AutopipeSettingIn": {
+        "properties": {
+          "project_type_slug": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Project Type Slug",
+            "default": ""
+          },
+          "revision_key": {
+            "type": "string",
+            "maxLength": 48,
+            "title": "Revision Key",
+            "default": ""
+          },
+          "revision_map": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "maxProperties": 200,
+            "title": "Revision Map"
+          },
+          "input_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "maxItems": 50,
+            "title": "Input Keys"
+          },
+          "result_type_slug": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Result Type Slug",
+            "default": ""
+          },
+          "relation_slug": {
+            "type": "string",
+            "maxLength": 64,
+            "title": "Relation Slug",
+            "default": ""
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "title": "AutopipeSettingIn",
+        "description": "설정 저장 — 준 칸 모두를 그대로 적는다(빈 값은 「정하지 않음」)."
+      },
+      "AutopipeSettingOut": {
+        "properties": {
+          "project_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutopipeTypeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "revision_key": {
+            "type": "string",
+            "title": "Revision Key"
+          },
+          "revision_map": {
+            "additionalProperties": {
+              "type": "string"
+            },
+            "type": "object",
+            "title": "Revision Map"
+          },
+          "input_keys": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Input Keys"
+          },
+          "result_type": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/AutopipeTypeOut"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "relation_slug": {
+            "type": "string",
+            "title": "Relation Slug"
+          },
+          "updated_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated At"
+          },
+          "updated_by_name": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Updated By Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "revision_key",
+          "revision_map",
+          "input_keys",
+          "relation_slug"
+        ],
+        "title": "AutopipeSettingOut"
+      },
+      "AutopipeSetupOut": {
+        "properties": {
+          "service": {
+            "$ref": "#/components/schemas/AutopipeServiceOut"
+          },
+          "setting": {
+            "$ref": "#/components/schemas/AutopipeSettingOut"
+          },
+          "problems": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Problems"
+          },
+          "service_identity": {
+            "type": "boolean",
+            "title": "Service Identity"
+          },
+          "revision_codes": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Revision Codes"
+          },
+          "types": {
+            "items": {
+              "$ref": "#/components/schemas/AutopipeTypeOut"
+            },
+            "type": "array",
+            "title": "Types"
+          },
+          "relations": {
+            "items": {
+              "additionalProperties": true,
+              "type": "object"
+            },
+            "type": "array",
+            "title": "Relations"
+          },
+          "preview": {
+            "items": {
+              "$ref": "#/components/schemas/AutopipePreviewRowOut"
+            },
+            "type": "array",
+            "title": "Preview"
+          },
+          "raw_revision_values": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Raw Revision Values"
+          }
+        },
+        "type": "object",
+        "required": [
+          "service",
+          "setting",
+          "problems",
+          "service_identity",
+          "revision_codes",
+          "types",
+          "relations",
+          "preview",
+          "raw_revision_values"
+        ],
+        "title": "AutopipeSetupOut",
+        "description": "서버 › 자동 파이프라인 — 설정 · 준비 상태 · 고를 것."
+      },
+      "AutopipeTypeOut": {
+        "properties": {
+          "slug": {
+            "type": "string",
+            "title": "Slug"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "key_policy": {
+            "type": "string",
+            "title": "Key Policy"
+          },
+          "fields": {
+            "items": {
+              "$ref": "#/components/schemas/AutopipeFieldOut"
+            },
+            "type": "array",
+            "title": "Fields"
+          }
+        },
+        "type": "object",
+        "required": [
+          "slug",
+          "label",
+          "key_policy",
+          "fields"
+        ],
+        "title": "AutopipeTypeOut"
       },
       "AvailableActionOut": {
         "properties": {

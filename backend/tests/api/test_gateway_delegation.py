@@ -364,11 +364,17 @@ def test_승인된_사람에게_하루짜리_개인_토큰을_봉투_없이_준�
     assert token.expires_at is not None
     left = token.expires_at - datetime.now(UTC)
     assert timedelta(hours=23) < left <= timedelta(days=1)
-    # 범위 — 읽기 + 쓰기 범위 전부. 좁은 읽기(core:read)도 관리 범위도 없다.
+    # 범위 — 읽기 + 쓰기 범위 전부. 좁은 읽기(core:read)도 관리 범위도 없다. 자동
+    # 파이프라인의 결과 기록(`autopipe:submit`)은 서비스 계정만 받는다(ADR 0124).
     assert token.scopes == [
         "read",
-        *scopes.write_scopes(server_services.enabled_names(db)),
+        *(
+            one
+            for one in scopes.write_scopes(server_services.enabled_names(db))
+            if one != "autopipe:submit"
+        ),
     ]
+    assert "autopipe:submit" not in token.scopes
     assert "core:read" not in token.scopes
     assert not [one for one in token.scopes if one == "admin" or one.endswith(":admin")]
 

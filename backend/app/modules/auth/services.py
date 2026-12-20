@@ -24,6 +24,7 @@ from app.modules.accounts.models import User
 from app.modules.auth import security
 from app.modules.auth.models import LoginThrottle, PersonalAccessToken, RefreshToken
 from app.modules.auth.schemas import PatOut, UserOut, WorkspaceMembershipOut
+from app.modules.autopipe import policy as autopipe_policy
 from app.modules.server import services as server_services
 from app.modules.workspaces import services as workspaces
 from app.modules.workspaces.models import Workspace, WorkspaceMember
@@ -64,6 +65,22 @@ def ensure_can_sign_in(user: User) -> None:
         )
     if user.status != "active":
         raise Forbidden(code("AUTH", 2), "정지된 계정입니다. 관리자에게 문의하세요.")
+    refuse_service_session(user)
+
+
+def refuse_service_session(user: User) -> None:
+    """**자동 파이프라인 서비스 계정은 화면(세션)으로 쓰지 않는다**(ADR 0124, AUTH-0111).
+
+    세션에는 범위가 없어 그 계정의 권한이 모두 열린다 — 서비스 계정의 토큰을 자동 도구의
+    범위(`autopipe:read` · `autopipe:submit`)로만 좁힌 것이 화면 로그인 하나로 풀린다. 비밀번호
+    로그인 · 포털 로그인 · 세션 갱신 · 세션으로 부르는 요청이 모두 이 길을 지난다."""
+    if autopipe_policy.is_service_email(user.email, get_settings()):
+        raise Forbidden(
+            code("AUTH", 111),
+            "이 계정은 자동 파이프라인의 서비스 계정이라 화면으로 로그인하지 않습니다 — "
+            "포털의 자동 파이프라인 엔진만 이 계정을 사용합니다.",
+            details={"reason": "service_account"},
+        )
 
 
 # --- 로그인 -----------------------------------------------------------------
@@ -297,6 +314,8 @@ def authenticate(db: Session, email: str, password: str) -> User:
 
 def issue_session(db: Session, user: User, user_agent: str | None) -> tuple[str, int, str]:
     """(access JWT, 만료 초, refresh 평문)."""
+    # 포털 로그인은 `ensure_can_sign_in` 을 안 지나 여기서도 본다(서비스 계정, ADR 0124).
+    refuse_service_session(user)
     settings = get_settings()
     raw = security.new_opaque_token()
     db.add(

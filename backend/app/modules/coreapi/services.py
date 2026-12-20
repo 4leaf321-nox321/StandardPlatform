@@ -783,7 +783,23 @@ def _extra_of(row: ObjectInstance, found: list[ObjectAlias]) -> CoreRowExtraOut:
     )
 
 
-def page(
+@dataclass(frozen=True)
+class Changed:
+    """바뀐 행 한 쪽(`changed_rows`) — 코어 API 의 쪽과 자동 파이프라인의 `auto_changes`
+    (ADR 0124)가 함께 쓴다. 모양(무덤 · 칸 · 감사 기록)은 부르는 쪽이 정한다."""
+
+    rows: list[ObjectInstance]
+    """쪽의 행 — 정렬(바뀐 때 · id) 그대로. 지운 것 · 더 이상 안 보이는 것도 든다."""
+    hidden: set[uuid.UUID]
+    """그 가운데 **이 자격에게 더 이상 안 보이는 것**(보이던 부서에서 옮겨 간 것)."""
+    more: bool
+    as_of: datetime
+    """첫 쪽의 시계 — 끝까지 받았을 때만 밖에 준다(`more` 가 거짓일 때)."""
+    next: str | None
+    """다음 쪽 커서 — 쪽이 남았을 때만."""
+
+
+def changed_rows(
     db: Session,
     user: User,
     object_type: ObjectType,
@@ -791,21 +807,18 @@ def page(
     since: datetime | None,
     cursor: str | None,
     limit: int,
-    shape: str = "core",
-) -> CorePageOut:
-    """한 쪽 — 바뀐 것과 **사라진 것**(지운 것 · 더 이상 안 보이는 것)을 함께.
+) -> Changed:
+    """그 타입에서 `since` 뒤에 바뀐 행 한 쪽 — **시계 · 커서 · 보이는 범위를 한 곳에서.**
 
-    `shape="sp"` 면 행마다 `extra`(설명 · 유효 연도 · 별칭의 출처와 확인 표시)를 싣는다 —
-    형제 SP 가 기준정보를 묶음 없이 받는 길이다(ADR 0055)."""
+    코어 API 의 쪽(`page`)과 자동 파이프라인의 `auto_changes`(ADR 0124)가 이것 하나를
+    부른다 — 「도는 적재보다 앞서지 않는 시계」(`watermark`) · 「첫 쪽의 시계를 커서에
+    싣기」(`_cursor`) · 「옮겨 가 안 보이게 된 것도 무덤으로」(`_moved_away`)를 두 벌로 적으면
+    한쪽만 고쳐진다."""
     # **시계는 DB 것을 쓰고, 도는 적재보다 앞서지 않는다**(`watermark` 의 설명). 쪽을 넘기는
     # 중이면 첫 쪽의 시각이 커서에 실려 온다.
     started = _cursor(cursor)[2] if cursor else None
     now = watermark(db)
     as_of = min(started, now) if started is not None else now
-    # 토큰 주인에게 가려진 칸(열람 제한, ADR 0112)은 줄에 싣지 않는다 — 카탈로그의 칸 목록은
-    # 그대로다(정의는 누구나 본다). 받는 쪽에는 그 칸이 비어 온다.
-    masked = viewlimits.limits_of(user).masked_keys(object_type.id)
-    defs = [one for one in _shown_defs(db, object_type) if one.key not in masked]
     seen = visible_owner_clause(user, ObjectInstance.owner_workspace_id)
     shown: ColumnElement[bool] = seen
     if since is not None and not user.is_system_admin:
@@ -836,12 +849,47 @@ def page(
     ).all()
     more = len(picked) > limit
     picked = picked[:limit]
-    hidden = {one.id for one, visible in picked if not visible}
+    last_row = picked[-1][0] if picked else None
+    return Changed(
+        rows=[one for one, _ in picked],
+        hidden={one.id for one, visible in picked if not visible},
+        more=more,
+        as_of=as_of,
+        next=(
+            _next_cursor(last_row.updated_at, last_row.id, as_of)
+            if more and last_row
+            else None
+        ),
+    )
+
+
+def page(
+    db: Session,
+    user: User,
+    object_type: ObjectType,
+    *,
+    since: datetime | None,
+    cursor: str | None,
+    limit: int,
+    shape: str = "core",
+) -> CorePageOut:
+    """한 쪽 — 바뀐 것과 **사라진 것**(지운 것 · 더 이상 안 보이는 것)을 함께.
+
+    `shape="sp"` 면 행마다 `extra`(설명 · 유효 연도 · 별칭의 출처와 확인 표시)를 싣는다 —
+    형제 SP 가 기준정보를 묶음 없이 받는 길이다(ADR 0055)."""
+    changed = changed_rows(db, user, object_type, since=since, cursor=cursor, limit=limit)
+    # 토큰 주인에게 가려진 칸(열람 제한, ADR 0112)은 줄에 싣지 않는다 — 카탈로그의 칸 목록은
+    # 그대로다(정의는 누구나 본다). 받는 쪽에는 그 칸이 비어 온다.
+    masked = viewlimits.limits_of(user).masked_keys(object_type.id)
+    defs = [one for one in _shown_defs(db, object_type) if one.key not in masked]
+    hidden = changed.hidden
     # 병합으로 같은 `key` 의 이긴 쪽이 있는 무덤은 빼거나 이긴 쪽의 지금 행으로(머리말). 쪽의
     # 자리(커서)는 받은 행 그대로다.
     found = _without_same_key_graves(
-        _same_key_winners(db, user, object_type, [one for one, seen in picked if seen]),
-        [one for one, _ in picked],
+        _same_key_winners(
+            db, user, object_type, [one for one in changed.rows if one.id not in hidden]
+        ),
+        changed.rows,
         since,
     )
     shown_rows = [one for one in found if one.id not in hidden]
@@ -903,7 +951,6 @@ def page(
         )
         db.commit()
 
-    last_row = picked[-1][0] if picked else None
     # 옮긴 타입은 빈 쪽을 준다 — 쪽마다 떠난 때 · 간 곳을 실어 「바뀐 것 없음」 으로 안 읽게.
     moved_to, moved_at = moved_of(_trail(db), object_type, {one.id for one in core_types(db)})
     return CorePageOut(
@@ -911,13 +958,9 @@ def page(
         # **끝까지 받았을 때만 시계가 온다.** 쪽이 남았는데 `as_of` 를 주면, 거기서 멈춘 쪽은
         # 남은 쪽을 영영 안 받는다 — 그래서 남았으면 아예 안 준다(null). 주는 시계는 **첫 쪽의
         # 것**이다(`_cursor`).
-        as_of=None if more else _stamp(as_of),
+        as_of=None if changed.more else _stamp(changed.as_of),
         since=_stamp(since),
-        next=(
-            _next_cursor(last_row.updated_at, last_row.id, as_of)
-            if more and last_row
-            else None
-        ),
+        next=changed.next,
         items=items,
         moved_at=moved_at,
         moved_to=moved_to,

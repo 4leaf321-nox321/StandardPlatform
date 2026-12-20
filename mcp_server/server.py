@@ -46,6 +46,7 @@ from urllib.parse import quote, urlsplit
 
 import httpx
 from mcp.server.fastmcp import Context, FastMCP
+from mcp.types import CallToolResult, TextContent, ToolAnnotations
 
 API_BASE = os.environ.get("PLATFORM_API_BASE", "http://localhost:8040").rstrip("/")
 
@@ -99,6 +100,8 @@ BASE_INSTRUCTIONS = (
     "  같은 개념의 두 타입을 합치기     ontology_move (apply=false 로 먼저)\n"
     "  정의를 그때로 되돌린다          ontology_restore\n"
     "  이 설치에만 있는 기능           extensions_schema → extension_call\n"
+    "  (`auto_` 로 시작하는 도구 여섯은 포털 자동 파이프라인 엔진 전용 — 대화에서 "
+    "부르지 않는다)\n"
     "\n"
     "지켜야 할 셋(위 자기소개 · 메모와 엇갈리면 이 셋을 따른다):\n"
     "1. **이름은 해소하고 쓴다.** `object_resolve` 가 `candidates` 를 주면 고르지 "
@@ -311,7 +314,7 @@ WRITE_KINDS = ("name", "id", "none")
 TOOL_WRITES: dict[str, str] = {}
 
 
-def tool(writes: str | None = None) -> Any:
+def tool(writes: str | None = None, annotations: ToolAnnotations | None = None) -> Any:
     """`@tool()` 과 같되 자취를 남긴다 — 등록과 측정을 한 자리에서 정한다.
 
     도구마다 따로 감싸면 새 도구를 넣은 사람이 그 한 줄을 잊고, 그러면 **그 도구만
@@ -320,7 +323,9 @@ def tool(writes: str | None = None) -> Any:
     **화면 주소**(`_with_screen_urls`)도 — 새 도구의 답에 `link` 가 있으면 저절로 `url` 이
     붙는다. **도구 이름**(`_named`)도 — 새 도구가 백엔드를 부르면 저절로 그 이름이 실린다(ADR
     0078). **경로 지키기**(`_paths_guarded`)도 — 인자로 다른 엔드포인트를 부르려던 도구는
-    요청을 보내기 전에 보통 오류로 끝난다. **쓰기 갈래**(`writes`)도 — 위 `TOOL_WRITES`."""
+    요청을 보내기 전에 보통 오류로 끝난다. **쓰기 갈래**(`writes`)도 — 위 `TOOL_WRITES`.
+    `annotations` 는 MCP 의 도구 힌트(`readOnlyHint` 등) — 자동 파이프라인 도구만 단다(계약
+    이 정한다, ADR 0124)."""
 
     if writes is not None and writes not in WRITE_KINDS:
         raise ValueError(f"writes 는 {WRITE_KINDS} 중 하나입니다: {writes!r}")
@@ -328,7 +333,8 @@ def tool(writes: str | None = None) -> Any:
     def wrap(fn: Any) -> Any:
         if writes is not None:
             TOOL_WRITES[fn.__name__] = writes
-        return mcp.tool()(_named(_traced(_with_screen_urls(_admin_only(_paths_guarded(fn))))))
+        guarded = _named(_traced(_with_screen_urls(_admin_only(_paths_guarded(fn)))))
+        return mcp.tool(annotations=annotations)(guarded)
 
     return wrap
 
@@ -3860,6 +3866,184 @@ async def object_mentions(ctx: Context, object_id: str, offset: int = 0) -> Any:
         f"/api/mentions/objects/{_seg(object_id)}",
         {"offset": offset} if offset else None,
     )
+
+
+# --------------------------------------------------------------------------- #
+# 자동 파이프라인 — HWAX 포털의 엔진이 서비스 계정으로 부른다(ADR 0124)
+# --------------------------------------------------------------------------- #
+#
+# 답의 꼴은 포털의 계약(v1.3)이 정한다 — 성공은 백엔드의 JSON 그대로(`error` 칸 없음),
+# 실패는 `isError: true` 와 `{"error": <낱말>, "detail": <사람 글>}` 하나. 그래서 다른 도구의
+# 오류 꼴(`_unwrap` 의 `{"error": "[코드] …"}`)을 쓰지 않는다 — 포털은 `isError` 로 성공을
+# 가르고 낱말로 다시 부를지 정한다.
+
+#: 한 번이 백엔드를 기다리는 최대 초 — 엔진은 110초에서 끊는다.
+AUTO_TIMEOUT = 100.0
+
+#: 백엔드가 낱말(`details.reason`)을 싣지 않은 오류의 HTTP 상태 → 계약의 낱말.
+_AUTO_ERROR_WORDS = {
+    400: "bad_request",
+    403: "permission",
+    404: "not_found",
+    409: "conflict",
+    422: "bad_request",
+}
+
+#: 읽기만 하는 자동 도구의 힌트 — 계약 §3: 결과 기록(`auto_submit`) 말고는 모두.
+_AUTO_READ = ToolAnnotations(readOnlyHint=True)
+#: 결과 기록 — 객체를 만들지만 지우거나 덮어쓰지 않는다.
+_AUTO_SUBMIT = ToolAnnotations(destructiveHint=False)
+
+
+def _auto_failed(error: str, detail: str, **extra: Any) -> CallToolResult:
+    """계약의 실패 꼴. 예외로 올리면 FastMCP 가 글 앞에 `Error executing tool …: ` 를
+    붙여 JSON 으로 읽히지 않는다 — 그래서 결과로 낸다."""
+    payload = {"error": error, "detail": detail, **extra}
+    text = json.dumps(payload, ensure_ascii=False)
+    return CallToolResult(isError=True, content=[TextContent(type="text", text=text)])
+
+
+def _auto_refusal(response: httpx.Response) -> CallToolResult:
+    """백엔드의 오류 봉투 → 계약의 실패 꼴. 낱말은 백엔드가 `details.reason` 에 싣는다
+    (`not_ready` 면 `missing` 도) — 없으면 HTTP 상태로 고른다."""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    error = body.get("error") if isinstance(body, dict) else None
+    error = error if isinstance(error, dict) else {}
+    details = error.get("details")
+    details = details if isinstance(details, dict) else {}
+    word = details.get("reason")
+    if not isinstance(word, str) or not word:
+        status = response.status_code
+        word = "infra" if status >= 500 else _AUTO_ERROR_WORDS.get(status, "bad_request")
+    said = error.get("message") or f"HTTP {response.status_code}"
+    tag = error.get("code")
+    extra: dict[str, Any] = {}
+    if word == "not_ready":
+        extra["missing"] = details.get("missing") or []
+    return _auto_failed(word, f"[{tag}] {said}" if tag else str(said), **extra)
+
+
+def _auto_unreached(failed: Exception) -> CallToolResult:
+    """요청이 백엔드에 닿지 못했다 — 경로가 막혔거나(인자), 시간 · 연결."""
+    if isinstance(failed, UnsafePath):
+        return _auto_failed("bad_request", str(failed))
+    if isinstance(failed, httpx.TimeoutException):
+        return _auto_failed("infra", f"백엔드가 {AUTO_TIMEOUT:.0f}초 안에 답하지 않았습니다.")
+    return _auto_failed("infra", f"백엔드에 닿지 못했습니다({type(failed).__name__}).")
+
+
+def _auto_answer(response: httpx.Response) -> dict[str, Any] | CallToolResult:
+    """백엔드의 답 → 계약의 꼴. **401 만은 예외로**(`BackendUnauthorized`) — 게이트웨이가
+    서비스 계정의 위임 토큰을 새로 받아 한 번 다시 부르는 신호다(다른 도구와 같다)."""
+    if response.status_code == 401:
+        raise _rejected(response)
+    if response.status_code >= 400:
+        return _auto_refusal(response)
+    try:
+        got = response.json()
+    except ValueError:
+        return _auto_failed("infra", "백엔드가 JSON 이 아닌 답을 주었습니다.")
+    if not isinstance(got, dict) or "error" in got:
+        return _auto_failed("infra", "백엔드의 답이 계약의 꼴이 아닙니다.")
+    return got
+
+
+async def _auto_get(
+    ctx: Context, path: str, params: dict[str, Any] | None = None
+) -> dict[str, Any] | CallToolResult:
+    """읽는 자동 도구의 한 길 — 몰림(429 · 503)도 다시 부르지 않는다(엔진이 다시 부른다)."""
+    try:
+        async with _client(AUTO_TIMEOUT) as client:
+            response = await client.get(path, params=params, headers=_forward_headers(ctx))
+    except (UnsafePath, httpx.HTTPError) as failed:
+        return _auto_unreached(failed)
+    return _auto_answer(response)
+
+
+async def _auto_post(
+    ctx: Context, path: str, body: dict[str, Any]
+) -> dict[str, Any] | CallToolResult:
+    """보내는 자동 도구의 한 길(확인 · 결과 기록) — 다시 보내지 않는다."""
+    try:
+        async with _client(AUTO_TIMEOUT) as client:
+            response = await client.post(path, json=body, headers=_forward_headers(ctx))
+    except (UnsafePath, httpx.HTTPError) as failed:
+        return _auto_unreached(failed)
+    return _auto_answer(response)
+
+
+@tool(annotations=_AUTO_READ)
+async def auto_profiles(ctx: Context) -> Any:
+    """**자동 파이프라인 엔진(HWAX 포털) 전용 — 대화에서 부르지 않는다.** 이 설치가 받는
+    자동 profile(`record-result` — 앞 단계의 해석 결과를 허브에 「확인 전」 으로 적는다)과
+    앱 판(`app_version`), 서비스 계정을 쓸 수 있는지(`service_identity`)를 준다."""
+    return await _auto_get(ctx, "/api/autopipe/catalog")
+
+
+@tool(annotations=_AUTO_READ)
+async def auto_changes(ctx: Context, since: str | None = None, limit: int = 200) -> Any:
+    """**자동 파이프라인 엔진 전용 — 대화에서 부르지 않는다.** 지난번 뒤로 바뀐 과제 —
+    `items[]` 마다 `subject`(과제 key · 단계 코드) · `inputs`(입력 칸의 해시) ·
+    `ready.current`. `since` 는 지난 답의 `next_since` 를 그대로 주고, `complete` 가 거짓이면
+    곧바로 다음 쪽을 읽는다. 처음에는 `since` 없이(전부)."""
+    params: dict[str, Any] = {"limit": limit}
+    if since:
+        params["since"] = since
+    return await _auto_get(ctx, "/api/autopipe/changes", params)
+
+
+@tool(writes="none", annotations=_AUTO_READ)
+async def auto_check(
+    ctx: Context,
+    subject: dict[str, Any],
+    profile: str,
+    upstream: dict[str, Any] | None = None,
+) -> Any:
+    """**자동 파이프라인 엔진 전용 — 대화에서 부르지 않는다.** 이 과제(`subject`)의 앞 단계
+    결과(`upstream` — 단계 id → 결과 봉투)를 적을 수 있나 — 아무것도 쓰지 않고 본다. 답은
+    `ready` · `missing[]`(kind · name · why) · `inputs[]`."""
+    body = {"subject": subject, "profile": profile, "upstream": upstream or {}}
+    return await _auto_post(ctx, "/api/autopipe/check", body)
+
+
+@tool(writes="id", annotations=_AUTO_SUBMIT)
+async def auto_submit(
+    ctx: Context,
+    subject: dict[str, Any],
+    profile: str,
+    idem_key: str,
+    upstream: dict[str, Any] | None = None,
+) -> Any:
+    """**자동 파이프라인 엔진 전용 — 대화에서 부르지 않는다.** 앞 단계의 결과를 서비스
+    계정 명의로 「해석 결과」 객체(상태 「확인 전」)로 적고 과제에 잇는다 — 바로 끝난다
+    (`state: done`). 같은 `idem_key`(64자 소문자 16진수)면 새로 적지 않고 같은 `run_ref` 를
+    `created: false` 로 준다. 입력이 안 갖춰졌으면 적지 않고 `not_ready` · `missing` 으로
+    실패한다."""
+    body = {
+        "subject": subject,
+        "profile": profile,
+        "idem_key": idem_key,
+        "upstream": upstream or {},
+    }
+    return await _auto_post(ctx, "/api/autopipe/runs", body)
+
+
+@tool(annotations=_AUTO_READ)
+async def auto_status(ctx: Context, run_ref: str) -> Any:
+    """**자동 파이프라인 엔진 전용 — 대화에서 부르지 않는다.** 결과 기록 하나의 상태 — 기록은
+    제출 때 끝나므로 늘 `done`(진행률 1)이다. 없는 `run_ref` 면 `not_found`."""
+    return await _auto_get(ctx, f"/api/autopipe/runs/{_seg(run_ref)}/status")
+
+
+@tool(annotations=_AUTO_READ)
+async def auto_result(ctx: Context, run_ref: str) -> Any:
+    """**자동 파이프라인 엔진 전용 — 대화에서 부르지 않는다.** 결과 기록의 봉투 — 받은 과제 ·
+    단계를 그대로, 판정은 `unknown`(기록 단계는 판정하지 않는다), 적은 객체 수 ·
+    화면 주소(`artifacts`) · 지금 상태(확인 전 · 확정 · 반려, `notes`)."""
+    return await _auto_get(ctx, f"/api/autopipe/runs/{_seg(run_ref)}/result")
 
 
 @tool(writes="id")

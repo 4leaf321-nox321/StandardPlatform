@@ -43,8 +43,17 @@ class _FakeFastMCP:
     def __init__(self, *_args: Any, **_kwargs: Any) -> None:
         self.settings = SimpleNamespace()
 
-    def tool(self) -> Callable[[Any], Any]:
+    def tool(self, **_kwargs: Any) -> Callable[[Any], Any]:
         return lambda function: function
+
+
+class _FakeModel:
+    """`mcp.types` 의 모델 자리(`ToolAnnotations` · `CallToolResult` · `TextContent`) —
+    받은 칸을 그대로 든다. 자동 파이프라인 도구의 힌트 · 실패 꼴은 MCP 쪽 시험이 진짜
+    라이브러리로 본다."""
+
+    def __init__(self, **fields: Any) -> None:
+        self.__dict__.update(fields)
 
 
 def _load_server() -> Any:
@@ -54,6 +63,11 @@ def _load_server() -> Any:
     for name in ("mcp", "mcp.server"):
         sys.modules.setdefault(name, types.ModuleType(name))
     sys.modules["mcp.server.fastmcp"] = fake
+    if "mcp.types" not in sys.modules:
+        models = types.ModuleType("mcp.types")
+        for name in ("CallToolResult", "TextContent", "ToolAnnotations"):
+            setattr(models, name, _FakeModel)
+        sys.modules["mcp.types"] = models
     spec = importlib.util.spec_from_file_location("mcp_server_under_test", SERVER_PY)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)

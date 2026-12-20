@@ -36,6 +36,7 @@ from app.modules.auth.models import (
     PortalLaunchJti,
     RefreshToken,
 )
+from app.modules.autopipe.models import AutopipeSetting
 from app.modules.board.models import BoardComment, BoardPost
 from app.modules.bundles.models import BundleRun, BundleUndoEntry
 from app.modules.checks.models import DefinitionCheck
@@ -114,6 +115,7 @@ __all__ = [
     "Attachment",
     "AttachmentTicket",
     "AuditEntry",
+    "AutopipeSetting",
     "Base",
     "BoardComment",
     "BoardPost",

@@ -19,9 +19,11 @@ import logging
 from fastapi import Depends, Request
 from sqlalchemy.orm import Session
 
+from app.config import get_settings
 from app.database import get_db
 from app.modules.accounts.models import User
 from app.modules.auth import delegation, security, services
+from app.modules.autopipe import policy as autopipe_policy
 from app.shared import scopes
 from app.shared.access_log import ACTION_SCOPE_KEY, GATEWAY_API, USER_ID_SCOPE_KEY
 from app.shared.errors import AppError, Forbidden, code
@@ -166,6 +168,17 @@ def _enforce_password_change(request: Request, user: User) -> None:
     )
 
 
+def _clamped(user: User, granted: list[str]) -> list[str]:
+    """**자동 파이프라인 서비스 계정의 토큰은 자동 도구의 범위로만 통한다**(ADR 0124).
+
+    위임 발급은 처음부터 그 범위만 준다(`delegation.granted_scopes`). 여기서는 그 밖의 토큰 —
+    이메일을 설정하기 전에 그 계정이 만들어 둔 것 — 도 같은 범위로 자른다. 토큰에 적힌 범위는
+    그대로 두므로, 설정에서 이메일을 비우면 원래대로 통한다."""
+    if not autopipe_policy.is_service_email(user.email, get_settings()):
+        return granted
+    return [one for one in granted if one in autopipe_policy.SERVICE_SCOPES]
+
+
 def current_user(request: Request, db: Session = Depends(get_db)) -> User:
     token = _bearer(request)
     if token is None:
@@ -188,11 +201,12 @@ def current_user(request: Request, db: Session = Depends(get_db)) -> User:
             # 적는다. 통로는 서버가 정한다(머리의 X-Client 는 믿지 않는다).
             set_actor_client(delegation.CLIENT)
             request.scope[ACTION_SCOPE_KEY] = GATEWAY_API
-        _enforce_token_scope(request, list(pat.scopes or []), scope_path(request))
+        granted = _clamped(user, list(pat.scopes or []))
+        _enforce_token_scope(request, granted, scope_path(request))
         _enforce_token_admin_only(request, db, user, scope_path(request))
         # 한 요청이 **범위 둘**을 요구할 때(정의가 든 묶음) 라우트가 더 물을 수 있게 남긴다.
         # 사람 세션에는 없다 — 범위는 기계 자격에만 있는 개념이다.
-        request.state.token_scopes = list(pat.scopes or [])
+        request.state.token_scopes = granted
         # **감사에 토큰 이름을 남긴다.** 소유자만 남기면 사람이 넣은 것과 기계가
         # 넣은 것이 구별되지 않는다.
         set_actor_token(pat.name)
