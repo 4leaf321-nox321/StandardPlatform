@@ -339,6 +339,19 @@ def test_날짜_칸_색인을_세우고_증분이_그것을_탄다(client: TestC
         where = incremental.period_filter(built, periods).compile(
             dialect=engine.dialect, compile_kwargs={"literal_binds": True}
         )
+        # 기록이 몇 건뿐이면 타입 색인을 읽어 거르는 비용과 거의 같아, 통계가 언제 모였나에
+        # 따라 고르는 색인이 갈린다(2026-12-21 CI: 12.58 대 13.06). 큰 타입으로 본다 — 기간 밖
+        # 기록을 이 트랜잭션에만 채우고 통계를 모은다(되돌리면 둘 다 사라진다).
+        db.execute(
+            text(
+                "INSERT INTO objects (id, type_id, label, properties) "
+                "SELECT gen_random_uuid(), :t, '채움' || n, "
+                "jsonb_build_object('received', '2024-01-11') "
+                "FROM generate_series(1, 2000) AS n"
+            ),
+            {"t": source},
+        )
+        db.execute(text("ANALYZE objects"))
         db.execute(text("SET LOCAL enable_seqscan = off"))
         plan = "\n".join(
             db.scalars(
@@ -349,6 +362,7 @@ def test_날짜_칸_색인을_세우고_증분이_그것을_탄다(client: TestC
             )
         )
         assert name in plan, plan
+        db.rollback()
         # 범위로 건 것이 기간 식과 같은 뜻이다 — 2월 둘(건2 · 건3) + 못 읽는 날짜 하나(건6).
         counted = db.scalar(
             select(func.count())
