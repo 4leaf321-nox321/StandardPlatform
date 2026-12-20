@@ -14,6 +14,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy.orm import Session
 
+from app.modules.graph import routes as graph_routes
 from app.modules.objects.models import ObjectLink, ObjectRelation
 from app.modules.ontology import promotion
 from app.modules.ontology.models import ObjectType
@@ -550,7 +551,7 @@ def test_승격은_id_를_보존하고_관계를_선으로_옮긴다(
 
 
 def test_그래프가_원_표와_이은_선을_본다(
-    client: TestClient, admin: Signed, workspace: Workspace
+    client: TestClient, admin: Signed, workspace: Workspace, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """「담당 부서」 로만 이어진 객체가 그림에서 외톨이로 보이면 그것은 「관계없음」 으로
     읽힌다. 정의 그림의 굵기·이웃 펼치기·찾기·한 타입 전부가 전부 링크를 알아야 한다."""
@@ -586,7 +587,10 @@ def test_그래프가_원_표와_이은_선을_본다(
     assert from_dept["focus"] == str(workspace.id)
     assert {n["label"] for n in from_dept["nodes"]} >= {workspace.name, "볼트"}
 
-    # 찾기에 부서도 걸린다.
+    # 찾기에 부서도 걸린다. 부서를 원 표로 삼은 타입마다 같은 부서가 한 번씩 걸리므로, 다른
+    # 시험이 남긴 그런 타입이 상한(20)을 넘으면 이 시험의 타입이 밀려난다(2026-12-21 CI) —
+    # 상한을 풀고 본다.
+    monkeypatch.setattr(graph_routes, "SEARCH_LIMIT", 10_000)
     hits = client.get(
         "/api/graph/search", params={"q": workspace.slug}, headers=admin.headers
     ).json()
