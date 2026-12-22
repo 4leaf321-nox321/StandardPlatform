@@ -732,6 +732,25 @@
             }
           },
           {
+            "name": "q",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "아이디 · 이름의 일부",
+              "title": "Q"
+            },
+            "description": "아이디 · 이름의 일부"
+          },
+          {
             "name": "limit",
             "in": "query",
             "required": false,
@@ -5563,13 +5582,47 @@
         "x-sp-admin": "token"
       }
     },
+    "/api/audit/actions": {
+      "get": {
+        "tags": [
+          "audit"
+        ],
+        "summary": "List Actions",
+        "description": "변경 이력에 **있는** 일의 종류와 이름 — 거르는 자리가 이것으로 고르게 한다(ADR 0125).\n\n그 사람이 볼 수 있는 기록에 있는 것만 싣는다(범위는 `/entries` 와 같다). 이름을 모르는 일은\n코드 그대로 「그 밖」 에 선다.",
+        "operationId": "list_actions_api_audit_actions_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/AuditActionGroupOut"
+                  },
+                  "type": "array",
+                  "title": "Response List Actions Api Audit Actions Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      }
+    },
     "/api/audit/entries": {
       "get": {
         "tags": [
           "audit"
         ],
         "summary": "List Entries",
-        "description": "무엇이 바뀌었는가.\n\n부서 관리자도 본다 — 자기 부서의 자료가 왜 사라졌는지 물을 사람은 시스템\n관리자가 아니라 그 부서다. 그래서 **부서 관리자는 자기가 관리자인 부서의 기록만**\n본다(`workspace_id`). 예전에는 어느 부서든 관리자이기만 하면 모든 부서의 기록 —\n남의 부서 객체 이름 · 바뀐 값 · 계정 일까지 — 이 다 보였다(2026-10-08). 부서가 없는\n기록(전역 자료 · 계정 · 정의)은 시스템 관리자의 일이라 시스템 관리자만 본다.\n\n**자기 부서의 기록이라도 그 사람이 못 보는 것은 뺀다**(열람 제한, ADR 0112) — 객체\n수정 기록은 속성 전체의 전 · 후를 담아, 칸 규칙으로 가린 단가가 재질 하나 고친 기록에서\n그대로 보였고, 관계 기록은 못 보는 끝의 이름을 박아 두었다(2026-12-19 점검). 무엇을\n가릴지는 기록을 남긴 도메인이 답한다(`extensions.audit_views` — 객체 이력과 같은 판정).",
+        "description": "무엇이 바뀌었는가.\n\n부서 관리자도 본다 — 자기 부서의 자료가 왜 사라졌는지 물을 사람은 시스템\n관리자가 아니라 그 부서다. 그래서 **부서 관리자는 자기가 관리자인 부서의 기록만**\n본다(`workspace_id`). 예전에는 어느 부서든 관리자이기만 하면 모든 부서의 기록 —\n남의 부서 객체 이름 · 바뀐 값 · 계정 일까지 — 이 다 보였다(2026-10-08). 부서가 없는\n기록(전역 자료 · 계정 · 정의)은 시스템 관리자의 일이라 시스템 관리자만 본다.\n\n**자기 부서의 기록이라도 그 사람이 못 보는 것은 뺀다**(열람 제한, ADR 0112) — 객체\n수정 기록은 속성 전체의 전 · 후를 담아, 칸 규칙으로 가린 단가가 재질 하나 고친 기록에서\n그대로 보였고, 관계 기록은 못 보는 끝의 이름을 박아 두었다(2026-12-19 점검). 무엇을\n가릴지는 기록을 남긴 도메인이 답한다(`extensions.audit_views` — 객체 이력과 같은 판정).\n\n거르기(일 · 묶음 · 누가 · 기간)는 함께 준 것을 **모두** 만족하는 기록만 낸다. 대상의\n이름으로는 거르지 않는다 — 가린 이름이 있는지를 건수로 알 수 있게 된다(`entries.py`).",
         "operationId": "list_entries_api_audit_entries_get",
         "parameters": [
           {
@@ -5586,8 +5639,86 @@
                   "type": "null"
                 }
               ],
+              "description": "일 하나 — 이름은 `/audit/actions`",
               "title": "Action"
-            }
+            },
+            "description": "일 하나 — 이름은 `/audit/actions`"
+          },
+          {
+            "name": "group",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 40
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "일 묶음 하나 — `ontology`(정의) · `account` …",
+              "title": "Group"
+            },
+            "description": "일 묶음 하나 — `ontology`(정의) · `account` …"
+          },
+          {
+            "name": "actor",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "maxLength": 100
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "누가 — 이름의 일부. 「시스템」 이라고만 적으면 사람 없이(워커가) 한 일만",
+              "title": "Actor"
+            },
+            "description": "누가 — 이름의 일부. 「시스템」 이라고만 적으면 사람 없이(워커가) 한 일만"
+          },
+          {
+            "name": "since",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "이 날짜부터(YYYY-MM-DD)",
+              "title": "Since"
+            },
+            "description": "이 날짜부터(YYYY-MM-DD)"
+          },
+          {
+            "name": "until",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string",
+                  "format": "date"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "이 날짜까지 — 그날 끝까지 든다",
+              "title": "Until"
+            },
+            "description": "이 날짜까지 — 그날 끝까지 든다"
           },
           {
             "name": "target_table",
@@ -6877,6 +7008,36 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "bearer": []
+          }
+        ],
+        "x-sp-scope": [
+          "read"
+        ]
+      }
+    },
+    "/api/ontology/proposals/count": {
+      "get": {
+        "tags": [
+          "ontology"
+        ],
+        "summary": "Count Open",
+        "description": "처리를 기다리는 제안의 수 — 목록과 같은 범위(시스템 관리자는 전부, 그 밖은 자기 것).\n목록은 제안마다 계획을 통째로 실어 무거우므로, 수만 적을 자리는 이것을 부른다.",
+        "operationId": "count_open_api_ontology_proposals_count_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProposalCountOut"
                 }
               }
             }
@@ -30160,7 +30321,7 @@
           "mentions"
         ],
         "summary": "Get Targets",
-        "description": "서버 화면의 「문서 속 이름 찾기」 — 축 타입마다 켬 · 이름 · 수, 지난 차례.",
+        "description": "온톨로지 › 찾기 설정의 「문서 속 이름 찾기」 — 축 타입마다 켬 · 이름 · 수, 지난\n차례.",
         "operationId": "get_targets_api_mentions_targets_get",
         "responses": {
           "200": {
@@ -37172,6 +37333,51 @@
         ],
         "title": "AttachmentOut"
       },
+      "AuditActionGroupOut": {
+        "properties": {
+          "key": {
+            "type": "string",
+            "title": "Key"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          },
+          "actions": {
+            "items": {
+              "$ref": "#/components/schemas/AuditActionOut"
+            },
+            "type": "array",
+            "title": "Actions"
+          }
+        },
+        "type": "object",
+        "required": [
+          "key",
+          "label",
+          "actions"
+        ],
+        "title": "AuditActionGroupOut",
+        "description": "변경 이력의 「한 일」 한 묶음 — 거르는 자리가 이 모양 그대로 그린다."
+      },
+      "AuditActionOut": {
+        "properties": {
+          "action": {
+            "type": "string",
+            "title": "Action"
+          },
+          "label": {
+            "type": "string",
+            "title": "Label"
+          }
+        },
+        "type": "object",
+        "required": [
+          "action",
+          "label"
+        ],
+        "title": "AuditActionOut"
+      },
       "AuditEntryOut": {
         "properties": {
           "id": {
@@ -37182,6 +37388,11 @@
           "action": {
             "type": "string",
             "title": "Action"
+          },
+          "action_label": {
+            "type": "string",
+            "title": "Action Label",
+            "default": ""
           },
           "actor_label": {
             "type": "string",
@@ -38220,7 +38431,7 @@
           "raw_revision_values"
         ],
         "title": "AutopipeSetupOut",
-        "description": "서버 › 자동 파이프라인 — 설정 · 준비 상태 · 고를 것."
+        "description": "서버 › 포털 연결 › 자동 파이프라인 — 설정 · 준비 상태 · 고를 것."
       },
       "AutopipeTypeOut": {
         "properties": {
@@ -65541,6 +65752,19 @@
         "title": "PropertyUsage",
         "description": "**지우기 전에 무엇이 사라지는지.**\n\n\"정말 삭제하시겠습니까\" 만 묻는 창은 아무도 안 읽고 예를 누른다 — 읽을 것이\n없어서다. 속성 하나를 지우면 그 값이 전부 사라지므로, 몇 개인지 말해 준다."
       },
+      "ProposalCountOut": {
+        "properties": {
+          "open": {
+            "type": "integer",
+            "title": "Open"
+          }
+        },
+        "type": "object",
+        "required": [
+          "open"
+        ],
+        "title": "ProposalCountOut"
+      },
       "ProposalOut": {
         "properties": {
           "id": {
@@ -77787,7 +78011,7 @@
           "pending"
         ],
         "title": "TargetsOut",
-        "description": "서버 화면의 「문서 속 이름 찾기」."
+        "description": "온톨로지 › 찾기 설정의 「문서 속 이름 찾기」."
       },
       "TemplateIn": {
         "properties": {

@@ -277,8 +277,8 @@ def _write_trace(fn: Any, started: float, signal: dict[str, Any]) -> None:
 
 #: 지금 도는 도구의 이름과 **이번 부름의 id** — 백엔드로 가는 요청마다 머리에 싣는다
 #: (`X-SP-Tool` · `X-SP-Tool-Call`, `_forward_headers`). 백엔드가 요청 시간 기록에 남겨 「어떤
-#: 도구가 쓰이고 어디서 0건 · 거절이 나나」 를 센다(ADR 0078 — 관리 › 서버 › 성능의 「AI
-#: 도구마다」). 이름만 싣는다 — 인자 · 값 · 물음은 싣지 않는다. 한 부름이 백엔드를 여러 번
+#: 도구가 쓰이고 어디서 0건 · 거절이 나나」 를 센다(ADR 0078 — 서버 › 느린 요청 · 큰 응답의
+#: 「AI 도구마다」). 이름만 싣는다 — 인자 · 값 · 물음은 싣지 않는다. 한 부름이 백엔드를 여러 번
 #: 부르기도 해서(관리자 확인 · 작업 기다리기) id 로 묶는다.
 _TOOL_CALL: contextvars.ContextVar[tuple[str, str] | None] = contextvars.ContextVar(
     "tool_call", default=None
@@ -3484,21 +3484,38 @@ async def bulk_edit_undo(
 async def audit_recent(
     ctx: Context,
     action: str | None = None,
+    group: str | None = None,
+    actor: str | None = None,
+    since: str | None = None,
+    until: str | None = None,
     target_table: str | None = None,
     limit: int = 50,
     offset: int = 0,
 ) -> Any:
-    """**누가 언제 무엇을 바꿨나** — 객체를 가리지 않고 최근 것부터.
+    """**누가 언제 무엇을 바꿨나** — 객체를 가리지 않고 최근 것부터. `object_history` 는 객체
+    하나의 이력이고, 이것은 「지난주에 정의를 누가 바꿨나」 · 「어제 무슨 일이 있었나」 다.
 
-    `object_history` 는 객체 하나의 이력이고, 이것은 「어제 무슨 일이 있었나」 다.
-    `action`(예 `object.update` · `relation.add` · `ontology.import`) · `target_table` 로
-    거른다. 시간 · 사람으로는 못 거른다 — 최근 것부터 받아 여기서 본다.
-    **부서 관리자 이상만** 볼 수 있다. 거절되면 그렇게 알린다."""
+    거르기는 함께 준 것을 모두 만족하는 줄만: `group` 은 일의 묶음 하나 — `object`(객체) ·
+    `relation`(관계) · `ontology`(정의) · `mention` · `metric` · `exchange`(가져오기 · 연동) ·
+    `account`(계정 · 로그인) · `workspace`(부서) · `server` · `writing`(게시판 · 장표).
+    `action` 은 일 하나(예 `object.update` · `object.relation.add` · `ontology.import`).
+    `actor` 는 이름의 일부(`시스템` 이라고만 주면 사람 없이 워커가 한 일만), `since` ·
+    `until` 은 날짜(YYYY-MM-DD, `until` 은 그날 끝까지). **대상의 이름으로는 못 거른다** —
+    객체 하나면 `object_history` 를 부른다.
+
+    줄마다 `action_label` 이 사람에게 전할 이름이다(`action` 은 코드). **부서 관리자 이상만**,
+    부서 관리자는 자기 부서의 기록만 본다. 거절되면 그렇게 알린다."""
     params: list[tuple[str, Any]] = [("limit", limit), ("offset", offset)]
-    if action:
-        params.append(("action", action))
-    if target_table:
-        params.append(("target_table", target_table))
+    for name, value in (
+        ("action", action),
+        ("group", group),
+        ("actor", actor),
+        ("since", since),
+        ("until", until),
+        ("target_table", target_table),
+    ):
+        if value:
+            params.append((name, value))
     return await _get(ctx, "/api/audit/entries", params=params)
 
 

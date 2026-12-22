@@ -12,6 +12,7 @@
  */
 
 import { useState } from 'react'
+import { Link } from 'react-router-dom'
 
 import { api } from '@/shared/api/client'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
@@ -75,7 +76,7 @@ export function PlatformProfile() {
   }
 
   return (
-    <section className="space-y-3" id="platform-profile">
+    <section className="scroll-mt-4 space-y-3" id="platform-profile">
       <h2 className="text-base font-semibold">플랫폼 자기소개</h2>
       <p className="text-muted-foreground text-sm">
         같은 틀로 띄운 플랫폼 여럿이 한 에이전트(MCP)에 붙으면 도구가 모두 같아서, 에이전트는 이
@@ -132,7 +133,10 @@ export function PlatformProfile() {
             </Button>
             <span className="text-muted-foreground text-xs">
               {one.updated_at ? `마지막 저장 ${shownDateTime(one.updated_at)}` : '저장한 적 없음'}
-              {' · '}변경 기록은 관리 › 감사 기록의 <code>server.profile</code>
+              {' · '}
+              <Link to="/audit?action=server.profile" className="underline underline-offset-4">
+                변경 이력
+              </Link>
             </span>
           </div>
           <div className="space-y-1">

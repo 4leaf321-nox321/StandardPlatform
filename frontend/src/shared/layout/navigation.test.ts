@@ -38,6 +38,11 @@ describe('사이드바', () => {
     expect(visibleGroups(ADMIN).length).toBe(NAV_GROUPS.length)
   })
 
+  it('차트 보기는 관리의 맨 뒤다 — 개발자의 문서가 운영하는 화면 사이에 끼지 않는다', () => {
+    const admin = NAV_GROUPS.find((group) => group.title === '관리')
+    expect(admin?.items.at(-1)?.to).toBe('/admin/charts')
+  })
+
   it('빈 그룹은 제목까지 사라진다', () => {
     // **제목만 남으면 「뭔가 안 나온다」 로 읽힌다.** 항목이 하나도 없는 그룹은
     // 있으나 마나가 아니라 오해를 만든다.

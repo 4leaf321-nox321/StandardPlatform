@@ -5,7 +5,7 @@
  * 읽고 예를 누른다 — 읽을 것이 없기 때문이다.
  */
 
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { ReactNode } from 'react'
 
 import { ApiError } from '@/shared/api/client'
@@ -52,6 +52,11 @@ export function ConfirmDialog({
     setWasOpen(open)
     if (open) setError(null)
   }
+  // **사라지는 동안에는 열려 있던 말을 붙든다.** 부르는 쪽은 대상을 비우며 닫으므로, 안 붙들면 창이
+  // 흐려지는 0.1초 동안 제목이 「undefined 을(를) 제외합니다」 로 바뀐다.
+  const words = useRef({ title, description, confirmLabel, destructive })
+  if (open) words.current = { title, description, confirmLabel, destructive }
+  const shown = words.current
 
   async function run() {
     setBusy(true)
@@ -71,9 +76,9 @@ export function ConfirmDialog({
     <Dialog open={open} onOpenChange={(next) => !next && !busy && onClose()}>
       <DialogContent>
         <DialogHeader>
-          <DialogTitle>{title}</DialogTitle>
+          <DialogTitle>{shown.title}</DialogTitle>
           <DialogDescription asChild>
-            <div className="text-sm">{description}</div>
+            <div className="text-sm">{shown.description}</div>
           </DialogDescription>
         </DialogHeader>
         <ErrorNotice error={error} />
@@ -82,11 +87,11 @@ export function ConfirmDialog({
             취소
           </Button>
           <Button
-            variant={destructive ? 'destructive' : 'default'}
+            variant={shown.destructive ? 'destructive' : 'default'}
             onClick={run}
             disabled={busy || confirmDisabled}
           >
-            {busy ? '처리 중…' : confirmLabel}
+            {busy ? '처리 중…' : shown.confirmLabel}
           </Button>
         </DialogFooter>
       </DialogContent>

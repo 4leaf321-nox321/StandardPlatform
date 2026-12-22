@@ -10,13 +10,16 @@
  * 다르니 서버가 알 일이 아니다).
  *
  * **맨 위의 「메뉴 찾기」** 는 접힌 묶음까지 뒤진다 — 묶음을 하나씩 펴 가며 찾지 않게. 타입이
- * 수백 개가 되어도 길이와 상관없이 닿는다.
+ * 수백 개가 되어도 길이와 상관없이 닿는다. **화면 안쪽의 자리**(서버 화면의 「자동 파이프라인」
+ * 탭의 한 칸 · 온톨로지의 「열람 제한」)와 달리 부르는 말(「감사 기록」 → 변경 이력)도 함께
+ * 찾는다(`places.ts`, ADR 0125).
  */
 
 import { useEffect, useState } from 'react'
 import type { KeyboardEvent } from 'react'
 import { ChevronRight, Search } from 'lucide-react'
-import { NavLink, useLocation, useNavigate } from 'react-router-dom'
+import type { LucideIcon } from 'lucide-react'
+import { Link, NavLink, useLocation, useNavigate } from 'react-router-dom'
 
 import { UNKNOWN_VERSION, systemApi } from '@/shared/api/system'
 import { useAuth } from '@/shared/auth/AuthContext'
@@ -27,7 +30,7 @@ import { Sheet, SheetContent, SheetHeader, SheetTitle } from '@/shared/component
 import { useResource } from '@/shared/hooks/useResource'
 import { ontologyApi } from '@/modules/ontology/api'
 import { extensionNavGroups, useEnabledExtensions } from '@/extensions'
-import type { NavGroup, NavItem } from '@/shared/layout/navigation'
+import type { NavGroup } from '@/shared/layout/navigation'
 import { itemHref, visibleGroups } from '@/shared/layout/navigation'
 import { onNavChanged } from '@/shared/layout/navSignal'
 import { cn } from '@/shared/lib/utils'
@@ -102,20 +105,73 @@ function activeGroupKeys(groups: NavGroup[], pathname: string, workspaceSlug: st
   })
 }
 
-/** 메뉴 찾기의 한 줄 — 항목과 그것이 든 묶음(같은 이름이 두 묶음에 있을 수 있다: 「설명회」). */
-interface FoundItem {
-  item: NavItem
+/** 메뉴 찾기의 한 줄 — 메뉴 항목이거나 그 화면 안쪽의 자리. */
+interface Findable {
+  label: string
+  /** 어디 있는 것인가 — 같은 이름이 두 묶음에 있을 수 있다(「설명회」 · 「데이터 규칙」). */
   where: string
+  icon: LucideIcon
+  to: string
+  /** 화면 안쪽의 자리인가 — 메뉴 항목보다 뒤에 선다. */
+  inner: boolean
+  /**
+   * 있는 곳으로 찾을 때 견주는 말. 자리는 **화면 · 탭의 이름만** — 묶음 이름까지 견주면 「관리」 를
+   * 친 사람에게 안쪽 자리 수십 줄이 쏟아진다.
+   */
+  within: string
+  keywords: string[]
 }
 
-function flatItems(groups: NavGroup[], trail: string[] = []): FoundItem[] {
+function flatItems(groups: NavGroup[], workspaceSlug: string, trail: string[] = []): Findable[] {
   return groups.flatMap((group) => {
     const path = group.title ? [...trail, group.title] : trail
     return [
-      ...group.items.map((item) => ({ item, where: path.join(' › ') })),
-      ...flatItems(group.children ?? [], path),
+      ...group.items.flatMap((item) => [
+        {
+          label: item.label,
+          where: path.join(' › '),
+          icon: item.icon,
+          to: itemHref(item, workspaceSlug),
+          inner: false,
+          within: path.join(' › '),
+          keywords: item.keywords ?? [],
+        },
+        ...(item.places ?? []).map((place) => {
+          const inside = place.under ? [item.label, place.under] : [item.label]
+          return {
+            label: place.label,
+            where: [...path, ...inside].join(' › '),
+            icon: item.icon,
+            to: place.to,
+            inner: true,
+            within: inside.join(' › '),
+            keywords: place.keywords ?? [],
+          }
+        }),
+      ]),
+      ...flatItems(group.children ?? [], workspaceSlug, path),
     ]
   })
+}
+
+interface Found extends Findable {
+  /** 달리 부르는 말로 찾았으면 그 말 — 왜 나왔는지 줄에 적는다. */
+  by?: string
+}
+
+/**
+ * 맞는 것을 **이름이 맞은 것부터** — 그다음 있는 곳이 맞은 것, 달리 부르는 말이 맞은 것. 같은
+ * 무게에서는 메뉴 항목이 안쪽 자리보다 앞서고, 그 안은 메뉴의 차례다.
+ */
+function findMenu(all: Findable[], needle: string): Found[] {
+  const scored = all.flatMap((one): { score: number; found: Found }[] => {
+    const inner = one.inner ? 1 : 0
+    if (squash(one.label).includes(needle)) return [{ score: inner, found: one }]
+    if (squash(one.within).includes(needle)) return [{ score: 2 + inner, found: one }]
+    const by = one.keywords.find((word) => squash(word).includes(needle))
+    return by ? [{ score: 4 + inner, found: { ...one, by } }] : []
+  })
+  return scored.sort((a, b) => a.score - b.score).map((one) => one.found)
 }
 
 /** 띄어쓰기 · 대소문자를 안 가린다 — 「시뮬레이션해석」 으로 쳐도 「시뮬레이션 해석」 이 나온다. */
@@ -299,11 +355,7 @@ function SidebarBody({ workspaceSlug, onNavigate }: Omit<SidebarProps, 'collapse
   const [query, setQuery] = useState('')
   const [cursor, setCursor] = useState(0)
   const needle = squash(query)
-  const found = needle
-    ? flatItems(groups).filter(
-        (one) => squash(one.item.label).includes(needle) || squash(one.where).includes(needle),
-      )
-    : []
+  const found = needle ? findMenu(flatItems(groups, workspaceSlug), needle) : []
   const at = Math.min(cursor, Math.max(found.length - 1, 0))
 
   function picked() {
@@ -324,7 +376,7 @@ function SidebarBody({ workspaceSlug, onNavigate }: Omit<SidebarProps, 'collapse
       setCursor((at - 1 + found.length) % found.length)
     } else if (event.key === 'Enter' && found[at]) {
       event.preventDefault()
-      navigate(itemHref(found[at].item, workspaceSlug))
+      navigate(found[at].to)
       picked()
     }
   }
@@ -387,33 +439,34 @@ function SidebarBody({ workspaceSlug, onNavigate }: Omit<SidebarProps, 'collapse
           ) : (
             <ul className="space-y-0.5" aria-label="찾은 메뉴">
               {found.map((one, index) => (
-                <li key={`${one.where}/${one.item.label}`}>
-                  <NavLink
-                    to={itemHref(one.item, workspaceSlug)}
-                    end={one.item.end}
+                <li key={`${one.where}/${one.label}`}>
+                  <Link
+                    to={one.to}
                     onClick={picked}
-                    className={({ isActive }) =>
-                      cn(
-                        'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors',
-                        index === at
-                          ? 'bg-sidebar-accent text-sidebar-accent-foreground'
-                          : 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground',
-                        isActive && 'font-medium',
-                      )
-                    }
+                    className={cn(
+                      'flex items-center gap-2 rounded-md px-2 py-1.5 text-sm transition-colors',
+                      index === at
+                        ? 'bg-sidebar-accent text-sidebar-accent-foreground'
+                        : 'text-muted-foreground hover:bg-sidebar-accent/60 hover:text-foreground',
+                    )}
                   >
-                    <one.item.icon className="size-4 shrink-0" />
+                    <one.icon className="size-4 shrink-0" />
                     {/* 이름과 묶음을 두 줄로 — 한 줄에 두면 「시뮬레이션 …」 둘이 똑같이 잘린다. */}
                     <span className="min-w-0 flex-1">
-                      <span className="block truncate">{one.item.label}</span>
-                      {/* 어느 묶음의 것인가 — 같은 이름이 두 묶음에 있을 수 있다(「설명회」). */}
-                      {one.where && (
-                        <span className="text-muted-foreground/80 block truncate text-xs font-normal">
-                          {one.where}
+                      <span className="block truncate">{one.label}</span>
+                      {/* 어느 묶음의 것인가 — 같은 이름이 두 묶음에 있을 수 있다(「설명회」). 달리
+                          부르는 말로 찾았으면 그 말도 — 「감사 기록」 을 쳤는데 「변경 이력」 이 나온
+                          까닭이 보이게. */}
+                      {(one.where || one.by) && (
+                        <span
+                          className="text-muted-foreground/80 block truncate text-xs font-normal"
+                          title={one.where}
+                        >
+                          {one.by ? `「${one.by}」 · ${one.where}` : one.where}
                         </span>
                       )}
                     </span>
-                  </NavLink>
+                  </Link>
                 </li>
               ))}
             </ul>

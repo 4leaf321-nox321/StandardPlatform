@@ -2,8 +2,9 @@
  * 정의 › 타입의 「행동」(ADR 0121 2단계) — 그 타입에 정해 둔 변경 묶음(AI 스키마의 `actions` 와 같은
  * 것)과 「행동 추가…」.
  *
- * 정의는 시스템 관리자만 본다 — 다른 사람에게는 구역이 서지 않는다. 원천이 관리하는 타입(허브 ·
- * 확장)에는 행동을 두지 않는다(값을 원천이 정한다).
+ * 정의는 시스템 관리자만 본다. 원천이 관리하는 타입(허브 · 확장)에는 행동을 두지 않는다(값을 원천이
+ * 정한다). 어느 쪽이든 까닭을 적는다 — 탭 하나를 차지하므로 아무것도 안 그리면 고장으로 읽힌다
+ * (ADR 0125).
  */
 
 import { useState } from 'react'
@@ -43,13 +44,23 @@ export function TypeActions({
   const [editing, setEditing] = useState<ObjectAction | 'new' | null>(null)
   const rows = found.data ?? []
   if (found.error) {
-    if (found.error instanceof ApiError && found.error.status === 403) return null
+    if (found.error instanceof ApiError && found.error.status === 403) {
+      return <p className="text-muted-foreground text-sm">행동의 정의는 시스템 관리자만 봅니다.</p>
+    }
     return <ErrorNotice error={found.error} />
   }
-  if (rows.length === 0 && readOnly) return null
+  if (!found.data) return null
+  if (rows.length === 0 && readOnly) {
+    return (
+      <p className="text-muted-foreground text-sm">
+        이 타입에는 행동이 없습니다. 원천이 관리하는 타입에는 행동을 두지 않습니다 — 값을 원천이
+        정합니다.
+      </p>
+    )
+  }
 
   return (
-    <section className="space-y-2 border-t pt-3">
+    <section className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-medium">행동 {rows.length > 0 && `${rows.length}개`}</h3>
         {!readOnly && (

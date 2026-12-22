@@ -168,7 +168,10 @@ def project_problems(cfg: Config) -> list[str]:
     """과제 타입의 설정에서 고칠 것 — 첫 셋은 변경 목록을 막는다(`changes`)."""
     found = cfg.project_type
     if found is None:
-        return ["과제 타입을 정하지 않았습니다 — 서버 › 자동 파이프라인에서 선택합니다."]
+        return [
+            "과제 타입을 정하지 않았습니다 — 서버 › 포털 연결 › 자동 파이프라인에서 "
+            "선택합니다."
+        ]
     out: list[str] = []
     if not found.is_active:
         out.append(f"과제 타입 「{found.label}」 이 비활성입니다.")
@@ -203,8 +206,8 @@ def result_problems(cfg: Config) -> list[str]:
     found = cfg.result_type
     if found is None:
         return [
-            "결과 타입을 정하지 않았습니다 — 서버 › 자동 파이프라인의 「표준 모양으로 "
-            "생성」 으로 생성하거나 선택합니다."
+            "결과 타입을 정하지 않았습니다 — 서버 › 포털 연결 › 자동 파이프라인의 「표준 "
+            "모양으로 생성」 으로 생성하거나 선택합니다."
         ]
     out: list[str] = []
     label = found.label
@@ -1211,7 +1214,8 @@ REVISION_CODES: tuple[str, ...] = (
 
 
 def setup(db: Session, admin: User) -> AutopipeSetupOut:
-    """서버 › 자동 파이프라인 — 설정 · 서비스 계정 · 고칠 것 · 고를 것 · 미리 보기."""
+    """서버 › 포털 연결 › 자동 파이프라인 — 설정 · 서비스 계정 · 고칠 것 · 고를 것 ·
+    미리 보기."""
     cfg = load(db)
     service = service_state(db)
     types = [

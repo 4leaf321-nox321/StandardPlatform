@@ -1813,8 +1813,8 @@ def mention_scan(work: Work) -> dict[str, Any]:
     return scan.run(work.db, mark=mark, progress=work.progress, commit=work.db.commit)
 
 
-# 문서 속 이름 찾기 — 타이머(워커가 1분마다 `mentions.scan.schedule`)와 서버 화면의 「지금 전부
-# 찾기」 · 타입 설정이 넣는다. 본문은 고치지 않고 찾은 것만 적는다.
+# 문서 속 이름 찾기 — 타이머(워커가 1분마다 `mentions.scan.schedule`)와 온톨로지 › 찾기 설정의
+# 「지금 전부 찾기」 · 타입 설정이 넣는다. 본문은 고치지 않고 찾은 것만 적는다.
 register(
     Kind(
         "mention_scan",

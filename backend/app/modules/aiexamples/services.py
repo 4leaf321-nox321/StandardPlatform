@@ -171,8 +171,8 @@ def save(db: Session, user: User, payload: CallExampleIn) -> CallExample:
         if count >= LIMIT:
             raise AppError(
                 code("AIEXAMPLES", 2),
-                f"호출 예시는 {LIMIT}개까지입니다 — 관리 › 서버 › 「AI 호출 예시」 에서 안 "
-                "쓰는 것을 삭제한 뒤 저장하세요.",
+                f"호출 예시는 {LIMIT}개까지입니다 — 관리 › 서버 › AI 활용의 「AI 호출 예시」 "
+                "에서 안 쓰는 것을 삭제한 뒤 저장하세요.",
                 status=409,
             )
         row = CallExample(id=uuid.uuid4(), question_key=key)

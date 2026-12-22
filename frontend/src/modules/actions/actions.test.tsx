@@ -306,12 +306,12 @@ describe('정의 › 타입의 행동', () => {
     expect(screen.getByText(/이 타입에 칸 「stage」 이 없습니다/)).toBeInTheDocument()
   })
 
-  it('시스템 관리자가 아니면(403) 구역이 서지 않는다', async () => {
+  it('시스템 관리자가 아니면(403) 오류가 아니라 그렇게 말한다', async () => {
     const { TypeActions } = await import('@/modules/actions/TypeActions')
     actionApi.list.mockRejectedValue(
       new ApiError(403, { error: { code: 'AUTH-0003', message: '시스템 관리자만' } }),
     )
-    const { container } = render(
+    render(
       <TypeActions
         typeSlug="part"
         typeLabel="부품"
@@ -320,8 +320,25 @@ describe('정의 › 타입의 행동', () => {
         types={[]}
       />,
     )
-    await waitFor(() => expect(actionApi.list).toHaveBeenCalledWith('part'))
-    expect(container).toBeEmptyDOMElement()
+    expect(await screen.findByText('행동의 정의는 시스템 관리자만 봅니다.')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '행동 추가…' })).toBeNull()
+  })
+
+  it('원천이 관리하는 타입에는 행동을 두지 않는다고 말한다 — 탭이 비어 있지 않게', async () => {
+    const { TypeActions } = await import('@/modules/actions/TypeActions')
+    actionApi.list.mockResolvedValue([])
+    render(
+      <TypeActions
+        typeSlug="part"
+        typeLabel="부품"
+        properties={[]}
+        relationTypes={[]}
+        types={[]}
+        readOnly
+      />,
+    )
+    expect(await screen.findByText(/이 타입에는 행동이 없습니다/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '행동 추가…' })).toBeNull()
   })
 
   it('새 행동 — 효과의 종류가 쓰지 않는 칸은 보내지 않고, 서버의 거절을 보인다', async () => {

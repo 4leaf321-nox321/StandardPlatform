@@ -61,6 +61,7 @@ const OntologyProposalsPage = lazy(() => import('@/modules/ontology/OntologyProp
 const OntologyCorePage = lazy(() => import('@/modules/ontology/OntologyCorePage'))
 const OntologyCheckPage = lazy(() => import('@/modules/ontology/OntologyCheckPage'))
 const OntologyRestrictionsPage = lazy(() => import('@/modules/ontology/OntologyRestrictionsPage'))
+const OntologySearchPage = lazy(() => import('@/modules/ontology/OntologySearchPage'))
 const NotificationsPage = lazy(() => import('@/modules/notifications/NotificationsPage'))
 const ProfilePage = lazy(() => import('@/modules/auth/ProfilePage'))
 const ServerPage = lazy(() => import('@/modules/server/ServerPage'))
@@ -170,6 +171,7 @@ export const router = createBrowserRouter(
                 { path: 'import', element: <OntologyImportPage /> },
                 { path: 'core', element: <OntologyCorePage /> },
                 { path: 'restrictions', element: <OntologyRestrictionsPage /> },
+                { path: 'search', element: <OntologySearchPage /> },
                 { path: 'check', element: <OntologyCheckPage /> },
                 { path: 'proposals', element: <OntologyProposalsPage /> },
               ],

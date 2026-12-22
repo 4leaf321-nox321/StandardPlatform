@@ -7,18 +7,17 @@
  *
  * **볼 수 있는 것만 센다.** 남의 부서 것을 세어 주면 수가 새고, 고칠 수도 없다.
  *
- * 위에는 「채울 곳」(어디부터 채우나 — `FillPriorities`)과 「AI 활용 현황」(시스템 관리자만 —
- * `AiUsage`, ADR 0115) · 「데이터 규칙」(밤마다 확인한 위반 — `DataRulesSection`, ADR 0120) ·
- * 「상태 흐름」(정한 걸음 밖으로 바뀐 것 — `StateFlowsSection`, ADR 0121)이, 아래에는 「못 찾은 이름」(검색 ·
- * 이름 풀이가 못 찾은 말 — 별칭으로 추가하면 다음부터 찾힌다)이 선다(ADR 0025). 셋 다 「데이터를
- * 손볼 자리」 라 한 화면에 둔다 — 화면을 따로 두면 관리자가 여는 화면이 하나 더 는다.
+ * 위에는 「채울 곳」(어디부터 채우나 — `FillPriorities`)과 「데이터 규칙」(밤마다 확인한 위반 —
+ * `DataRulesSection`, ADR 0120) · 「상태 흐름」(정한 걸음 밖으로 바뀐 것 — `StateFlowsSection`,
+ * ADR 0121)이, 아래에는 「못 찾은 이름」(검색 · 이름 풀이가 못 찾은 말 — 별칭으로 추가하면 다음부터
+ * 찾힌다)이 선다(ADR 0025). 모두 「데이터를 손볼 자리」 라 한 화면에 둔다 — 화면을 따로 두면 관리자가
+ * 여는 화면이 하나 더 는다. 손볼 것이 없는 「AI 활용 현황」 은 서버 › AI 활용으로 옮겼다(ADR 0125).
  */
 
 import { useEffect, useMemo, useState } from 'react'
 import { Link, useLocation } from 'react-router-dom'
 import { AlertTriangle, SearchX, ShieldCheck } from 'lucide-react'
 
-import { AiUsage } from '@/modules/objects/AiUsage'
 import { AliasCandidatesDialog } from '@/modules/objects/AliasCandidatesDialog'
 import { AliasReviewDialog } from '@/modules/objects/AliasReviewDialog'
 import { candidateSummary } from '@/modules/objects/aliasCandidateText'
@@ -100,7 +99,6 @@ export default function QualityPage() {
         }
       />
       <FillPriorities />
-      <AiUsage />
       <DataRulesSection />
       <StateFlowsSection />
       {report.error && <ErrorNotice error={report.error} />}

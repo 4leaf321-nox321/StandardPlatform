@@ -324,7 +324,8 @@ function DialogTitle({
     <DialogPrimitive.Title
       data-slot="dialog-title"
       className={cn(
-        "font-heading text-base leading-none font-medium",
+        // `pr-6` 은 닫기 단추의 자리다 — 이름이 든 긴 제목이 단추 밑으로 들어가 읽히지 않았다.
+        "font-heading pr-6 text-base leading-none font-medium",
         className
       )}
       {...props}

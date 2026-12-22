@@ -4,10 +4,14 @@
  * 감사 기록에 남는 변경이 곧 이벤트다. 웹훅마다 어떤 이벤트(`object.*`)·어떤 타입만 받을지
  * 정하고, 「보내 보기」 로 그 자리에서 확인한다. 보낸 기록이 표에 남아 실패한 것을 다시 보낼
  * 수 있다 — 「왜 안 오지」 를 바깥 시스템 로그에서 찾게 하지 않는다.
+ *
+ * **펼친 웹훅은 주소가 든다**(`?hook=<id>`) — 「보내기를 포기했습니다」 알림이 이 주소로 보내는데
+ * 화면이 그것을 안 읽어, 알림을 누른 사람은 목록에서 이름으로 다시 찾아야 했다(ADR 0125).
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Plus, RefreshCw, Send, Trash2 } from 'lucide-react'
+import { useSearchParams } from 'react-router-dom'
 
 import { ontologyApi } from '@/modules/ontology/api'
 import { webhookApi } from '@/modules/webhooks/api'
@@ -49,11 +53,28 @@ export default function WebhooksPage() {
   const schema = useResource(() => ontologyApi.schema(), [])
   const [editing, setEditing] = useState<Webhook | 'new' | null>(null)
   const [removing, setRemoving] = useState<Webhook | null>(null)
-  const [opened, setOpened] = useState<string | null>(null)
+  const [params, setParams] = useSearchParams()
+  const opened = params.get('hook')
+  // 링크로 들어온 것만 그 줄까지 내린다 — 여기서 이름을 눌러 펼칠 때는 이미 보고 있다.
+  const [arrived] = useState(opened)
   const [error, setError] = useState<Error | null>(null)
   const [lastTest, setLastTest] = useState<Delivery | null>(null)
 
   const hooks = list.data ?? []
+  const listed = list.data !== null
+  const missing =
+    listed && arrived !== null && opened === arrived && !hooks.some((one) => one.id === arrived)
+
+  function setOpened(id: string | null) {
+    const next = new URLSearchParams(params)
+    if (id) next.set('hook', id)
+    else next.delete('hook')
+    setParams(next, { replace: true })
+  }
+
+  useEffect(() => {
+    if (listed && arrived) document.getElementById(`hook-${arrived}`)?.scrollIntoView?.()
+  }, [listed, arrived])
 
   async function test(hook: Webhook) {
     setError(null)
@@ -94,6 +115,12 @@ export default function WebhooksPage() {
         </p>
       )}
 
+      {missing && (
+        <p className="text-muted-foreground text-sm">
+          링크가 가리키는 웹훅이 없습니다 — 그 뒤에 삭제됐을 수 있습니다.
+        </p>
+      )}
+
       {list.data && hooks.length === 0 ? (
         <EmptyState
           title="웹훅이 없습니다"
@@ -102,11 +129,12 @@ export default function WebhooksPage() {
       ) : (
         <ul className="divide-y rounded-md border">
           {hooks.map((hook) => (
-            <li key={hook.id} className="space-y-2 p-4">
+            <li key={hook.id} id={`hook-${hook.id}`} className="scroll-mt-4 space-y-2 p-4">
               <div className="flex flex-wrap items-center gap-3">
                 <button
                   type="button"
                   className="text-left font-medium hover:underline"
+                  aria-expanded={opened === hook.id}
                   onClick={() => setOpened(opened === hook.id ? null : hook.id)}
                 >
                   {hook.name}

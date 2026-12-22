@@ -213,7 +213,7 @@ class AutopipePreviewRowOut(BaseModel):
 
 
 class AutopipeSetupOut(BaseModel):
-    """서버 › 자동 파이프라인 — 설정 · 준비 상태 · 고를 것."""
+    """서버 › 포털 연결 › 자동 파이프라인 — 설정 · 준비 상태 · 고를 것."""
 
     service: AutopipeServiceOut
     setting: AutopipeSettingOut

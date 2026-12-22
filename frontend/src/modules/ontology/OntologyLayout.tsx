@@ -11,7 +11,7 @@
  */
 
 import { useState } from 'react'
-import { NavLink, Outlet, useOutletContext } from 'react-router-dom'
+import { NavLink, Outlet, useLocation, useOutletContext } from 'react-router-dom'
 import {
   Boxes,
   EyeOff,
@@ -19,10 +19,12 @@ import {
   LayoutList,
   ListChecks,
   Radio,
+  Search as SearchIcon,
   Shapes,
   Share2,
   Upload,
 } from 'lucide-react'
+import type { LucideIcon } from 'lucide-react'
 
 import { OntologyExportButton } from '@/modules/ontology/OntologyExportButton'
 import { ontologyApi } from '@/modules/ontology/api'
@@ -31,6 +33,8 @@ import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { PageHeader } from '@/shared/components/PageHeader'
 import { useResource } from '@/shared/hooks/useResource'
 import { navChanged } from '@/shared/layout/navSignal'
+import { ONTOLOGY_SECTIONS } from '@/shared/layout/places'
+import type { OntologySection } from '@/shared/layout/places'
 import { cn } from '@/shared/lib/utils'
 
 export interface OntologyContext {
@@ -38,83 +42,51 @@ export interface OntologyContext {
   reload: () => void
   /** 화면들이 같은 자리에 오류를 세우도록 위로 올린다. */
   setError: (error: Error | null) => void
+  /** 「정의 제안」 줄의 수를 다시 센다 — 제안을 철회한 뒤에 부른다. */
+  recountProposals: () => void
 }
 
 export function useOntology(): OntologyContext {
   return useOutletContext<OntologyContext>()
 }
 
-/** 두 번째 사이드바의 줄. **묶음이 먼저다** — 타입은 묶음 안에 들어간다. */
-const SECTIONS = [
-  {
-    to: 'groups',
-    label: '사이드바 묶음',
-    icon: Boxes,
-    count: (schema: OntologySchema | null) => schema?.groups.length,
-  },
-  {
-    to: 'types',
-    label: '타입',
-    icon: LayoutList,
-    count: (schema: OntologySchema | null) => schema?.types.length,
-  },
-  {
-    // 타입 다음이다 — **여러 타입이 따르는 공통 모양**(ADR 0006). 따를 타입이 먼저 있다.
-    to: 'interfaces',
-    label: '인터페이스',
-    icon: Shapes,
-    count: (schema: OntologySchema | null) => schema?.interfaces?.length,
-  },
-  {
-    // 타입 다음이다 — **관계는 타입과 타입을 잇는다.** 이을 것이 없으면 먼저
-    // 만들 것이 타입이다.
-    to: 'relations',
-    label: '관계 종류',
-    icon: Share2,
-    count: (schema: OntologySchema | null) => schema?.relation_types.length,
-  },
-  {
-    // **기계가 정의를 만드는 자리.** 사람이 한 칸씩 만드는 길과 나란히 둔다.
-    to: 'import',
-    label: '가져오기·이력',
-    icon: Upload,
-    count: () => undefined,
-  },
-  {
-    // **외부로 나가는 자료.** 무엇을 공개했는지 확인할 자리가 없으면 공개 사실이 잊힌다.
-    to: 'core',
-    label: '코어 (외부 공개)',
-    icon: Radio,
-    count: (schema: OntologySchema | null) =>
-      schema?.types.filter((one) => one.core).length || undefined,
-  },
-  {
-    // **정한 부서만 보는 것**(ADR 0112) — 타입 전부 · 값이 맞는 객체 · 칸. 코어(밖으로 나가는 것)
-    // 다음에 둔다 — 둘 다 「누가 보나」 를 정하는 자리다.
-    to: 'restrictions',
-    label: '열람 제한',
-    icon: EyeOff,
-    count: () => undefined,
-  },
-  {
-    // **정리할 것을 찾는 자리**(ADR 0092) — 아무것도 바꾸지 않고 후보만 센다. 맨 뒤다.
-    to: 'check',
-    label: '정의 점검',
-    icon: ListChecks,
-    count: () => undefined,
-  },
-  {
-    // **적용 대신 쌓인 정의**(ADR 0096) — 계획 전부를 읽는 자리. 적용 · 거절은 검토함에서.
-    to: 'proposals',
-    label: '정의 제안',
-    icon: Inbox,
-    count: () => undefined,
-  },
-]
+/** 두 번째 사이드바의 줄마다 그림과 수 — 이름 · 차례는 `shared/layout/places.ts` 가 정본이다. */
+const ICONS: Record<OntologySection, LucideIcon> = {
+  groups: Boxes,
+  types: LayoutList,
+  interfaces: Shapes,
+  relations: Share2,
+  import: Upload,
+  core: Radio,
+  restrictions: EyeOff,
+  search: SearchIcon,
+  check: ListChecks,
+  proposals: Inbox,
+}
+
+/** 비어 있는 자리를 눌러 보고 알게 하지 않는다 — 셀 수 있는 것은 줄에 수를 적는다. */
+function countsOf(
+  schema: OntologySchema | null,
+  openProposals: number | undefined,
+): Partial<Record<OntologySection, number | undefined>> {
+  return {
+    groups: schema?.groups.length,
+    types: schema?.types.length,
+    interfaces: schema?.interfaces?.length,
+    relations: schema?.relation_types.length,
+    core: schema?.types.filter((one) => one.core).length || undefined,
+    // **기다리는 제안**(사람이 판단할 일)만 센다. 없으면 적지 않는다 — 0 은 할 일이 아니다.
+    proposals: openProposals || undefined,
+  }
+}
 
 export default function OntologyLayout() {
   const resource = useResource(() => ontologyApi.schema(), [])
   const [error, setError] = useState<Error | null>(null)
+  // 줄을 옮길 때마다 다시 센다 — 검토함에서 적용하고 돌아온 사람이 옛 수를 보지 않게.
+  const { pathname } = useLocation()
+  const proposals = useResource(() => ontologyApi.openProposals(), [pathname])
+  const counts = countsOf(resource.data, proposals.data?.open)
 
   const context: OntologyContext = {
     schema: resource.data,
@@ -125,6 +97,7 @@ export default function OntologyLayout() {
       navChanged()
     },
     setError,
+    recountProposals: proposals.reload,
   }
 
   return (
@@ -134,12 +107,13 @@ export default function OntologyLayout() {
     <div className="flex h-full gap-6 overflow-hidden">
       <aside className="w-48 shrink-0 overflow-y-auto border-r pr-3">
         <nav className="space-y-0.5">
-          {SECTIONS.map((section) => {
-            const count = section.count(resource.data)
+          {ONTOLOGY_SECTIONS.map((section) => {
+            const count = counts[section.path]
+            const Icon = ICONS[section.path]
             return (
               <NavLink
-                key={section.to}
-                to={section.to}
+                key={section.path}
+                to={section.path}
                 className={({ isActive }) =>
                   cn(
                     'flex items-center gap-2 rounded-md px-2.5 py-2 text-sm',
@@ -149,9 +123,8 @@ export default function OntologyLayout() {
                   )
                 }
               >
-                <section.icon className="size-4 shrink-0" />
+                <Icon className="size-4 shrink-0" />
                 <span className="flex-1">{section.label}</span>
-                {/* **숫자를 함께 둔다.** 비어 있는 자리를 눌러 보고 알게 하지 않는다. */}
                 {count !== undefined && (
                   <span className="text-muted-foreground text-xs tabular-nums">{count}</span>
                 )}

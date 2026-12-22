@@ -18,7 +18,12 @@ from app.database import get_db
 from app.modules.accounts.models import User
 from app.modules.ontology import proposals
 from app.modules.ontology.models import OntologyProposal
-from app.modules.ontology.schemas import ImportPlanOut, ProposalOut, ProposalRequest
+from app.modules.ontology.schemas import (
+    ImportPlanOut,
+    ProposalCountOut,
+    ProposalOut,
+    ProposalRequest,
+)
 from app.shared.auth import current_user
 from app.shared.request_context import get_actor_token
 
@@ -120,6 +125,16 @@ def list_proposals(
     rows = list(db.scalars(stmt.limit(LIST_LIMIT)))
     people = _people(db, rows)
     return [to_out(row, people) for row in rows]
+
+
+@router.get("/count", response_model=ProposalCountOut)
+def count_open(
+    user: User = Depends(current_user), db: Session = Depends(get_db)
+) -> ProposalCountOut:
+    """처리를 기다리는 제안의 수 — 목록과 같은 범위(시스템 관리자는 전부, 그 밖은 자기 것).
+    목록은 제안마다 계획을 통째로 실어 무거우므로, 수만 적을 자리는 이것을 부른다."""
+    mine = None if user.is_system_admin else user.id
+    return ProposalCountOut(open=proposals.open_count(db, proposed_by=mine))
 
 
 def _visible(db: Session, user: User, proposal_id: uuid.UUID) -> OntologyProposal:

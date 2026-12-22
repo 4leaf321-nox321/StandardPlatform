@@ -244,6 +244,7 @@ ELSEWHERE: dict[str, str] = {
 
 #: 이름이 찾기 같지만 객체를 고르지 않는 길 — 까닭과 함께.
 NOT_OBJECTS: dict[str, str] = {
+    "GET /api/accounts": "계정 목록 — 시스템 관리자가 아이디 · 이름으로 찾는다",
     "GET /api/board/posts": "게시판 글",
     "GET /api/call-examples": "AI 호출 예시(ADR 0111) — 사람이 적은 글",
     "GET /api/ext/jajuverify/meetings": "확장의 회의 기록",

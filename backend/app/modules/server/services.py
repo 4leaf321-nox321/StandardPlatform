@@ -301,7 +301,7 @@ def maintenance(db: Session, viewer: User) -> list[extensions.MaintenanceItem]:
                 + (f" 외 {len(reasons) - 3}" if len(reasons) > 3 else "")
             ),
             count=len(reasons),
-            link="/admin/server",
+            link="/admin/server?tab=ai#platform-profile",
         )
     ]
 

@@ -4,7 +4,7 @@
     object_mentions  객체 하나의 「이 객체를 언급한 문서」(링크 + 연결한 이름)와 확인 전
     decide_row       연결 · 아님 · 되돌리기 — 문서나 가리킨 객체를 수정할 수 있는 사람
     scan_now         문서 하나를 지금 찾는 작업을 넣는다(그 문서를 수정할 수 있는 사람)
-    target_states    서버 화면 — 축 타입마다 켬 · 이름 · 수
+    target_states    온톨로지 › 찾기 설정 — 축 타입마다 켬 · 이름 · 수
     set_targets      켬 · 이름을 바꾼다(시스템 관리자)
     move_on_merge    병합 — 진 객체를 가리킨 줄과 진 객체 문서의 판단을 이긴 객체로(ADR 0106)
 
@@ -332,8 +332,8 @@ def scan_now(db: Session, user: User, object_id: uuid.UUID, key: str) -> Any:
     if not scan.targets(db):
         raise Conflict(
             code("MENTIONS", 3),
-            "이름을 찾을 타입이 없습니다 — 시스템 관리자가 서버 화면의 「문서 속 이름 찾기」 "
-            "에서 타입을 선택합니다.",
+            "이름을 찾을 타입이 없습니다 — 시스템 관리자가 온톨로지 › 찾기 설정의 「문서 속 "
+            "이름 찾기」 에서 타입을 선택합니다.",
         )
     if db.get(ObjectDocument, (owner.id, key)) is None or not _defined(db, owner, key):
         return None
@@ -732,8 +732,7 @@ def question(document: str, row: DocumentNameLink, type_label: str, target: str)
     )
 
 
-# --- 서버 화면
-# ----------------------------------------------------------------------------------
+# --- 온톨로지 › 찾기 설정 -----------------------------------------------------------
 
 
 def scan_job(job: Any) -> ScanJobOut | None:
@@ -777,7 +776,7 @@ def target_states(db: Session) -> TargetsOut:
     }
     # 줄 수 · 문서 수는 다른 곳(문서 칸 · 언급 · 검토함)에 서는 문서의 것만 센다 — 문서를 가진
     # 객체를 지웠거나 그 문서 속성을 지운 문서는 찾지도 보이지도 않는데(I2), 여기서만 세던 때는
-    # 서버 화면의 수가 어디에도 없는 줄 · 문서를 말했다(2026-12-19).
+    # 설정 화면의 수가 어디에도 없는 줄 · 문서를 말했다(2026-12-19).
     source = aliased(ObjectInstance)
     counts: dict[tuple[uuid.UUID, str], int] = {
         (type_id, status): int(total)

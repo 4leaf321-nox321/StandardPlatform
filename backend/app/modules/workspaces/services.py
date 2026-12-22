@@ -1081,7 +1081,7 @@ def remove_member(
     if member.role == "manager" and manager_count(db, workspace.id) <= 1:
         raise Conflict(
             code("WORKSPACES", 12),
-            "부서의 마지막 관리자입니다. 다른 사람을 관리자로 올린 뒤에 빼세요.",
+            "부서의 마지막 관리자입니다. 다른 사람을 관리자로 지정한 뒤에 제외하세요.",
         )
     _record_member(
         db,

@@ -169,6 +169,8 @@ export interface Notification {
 export interface AuditEntry {
   id: string
   action: string
+  /** 그 일의 이름 — 「코어 조회」. 이름을 모르는 일(지금 번들에 없는 확장)은 코드 그대로다. */
+  action_label: string
   /** **그때의 이름이다.** 계정이 지워져도 누가 했는지는 남아야 한다. */
   actor_label: string
   actor_client: string | null
@@ -182,6 +184,15 @@ export interface AuditEntry {
   /** 접근 로그·파일 로그와 잇는 끈. */
   request_id: string | null
   created_at: string
+  /** 열람 제한으로 `changes` 에서 뺀 칸의 키 — 「안 바뀌었다」 가 아니라 「볼 수 없다」 다. */
+  hidden_properties?: string[]
+}
+
+/** 변경 이력의 「한 일」 한 묶음 — 거르는 자리가 이 모양 그대로 그린다. */
+export interface AuditActionGroup {
+  key: string
+  label: string
+  actions: { action: string; label: string }[]
 }
 
 export interface AccessLog {

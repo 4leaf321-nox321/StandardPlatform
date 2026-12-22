@@ -6,6 +6,7 @@
  */
 
 import { useState } from 'react'
+import type { FormEvent } from 'react'
 import { Plus } from 'lucide-react'
 import { useSearchParams } from 'react-router-dom'
 
@@ -56,22 +57,22 @@ export default function AccountsAdminPage() {
   const [params, setParams] = useSearchParams()
   const raw = params.get('status')
   const status = STATUS_FILTERS.some((one) => one.value === raw) ? raw : null
+  // 찾는 말도 주소가 든다 — 한 사람을 찾아 고치고 돌아왔을 때(뒤로 가기) 그대로 있게.
+  const q = params.get('q')?.trim() ?? ''
   // 쪽 위치는 **그 거르기의 것**이다 — 알림 링크로 거르기가 바뀌면 3쪽에 남지 않고 첫 쪽으로.
-  const [paging, setPaging] = useState<{ status: string | null; offset: number }>({
-    status,
-    offset: 0,
-  })
-  const offset = paging.status === status ? paging.offset : 0
+  const narrowed = `${status ?? ''}|${q}`
+  const [paging, setPaging] = useState({ narrowed, offset: 0 })
+  const offset = paging.narrowed === narrowed ? paging.offset : 0
   const list = useResource(
-    () => accountApi.list({ status, limit: PER_PAGE, offset }),
-    [status, offset],
+    () => accountApi.list({ status, q, limit: PER_PAGE, offset }),
+    [status, q, offset],
   )
   const rows = list.data?.items ?? []
 
-  function chooseStatus(value: string | null) {
+  function narrow(name: 'status' | 'q', value: string | null) {
     const next = new URLSearchParams(params)
-    if (value) next.set('status', value)
-    else next.delete('status')
+    if (value) next.set(name, value)
+    else next.delete(name)
     setParams(next, { replace: true })
   }
   const summary = useResource(() => accountApi.summary(), [])
@@ -86,6 +87,11 @@ export default function AccountsAdminPage() {
   // **시스템 관리자 지정은 한 번 누르면 끝나는 일이 아니다.** 그 계정은 전 부서의 자료와
   // 계정 · 서버 설정을 다루게 된다 — 잘못 누른 것을 알아채는 자리가 어디에도 없다.
   const [promoting, setPromoting] = useState<Account | null>(null)
+  // **초기화와 정지도 그렇다**(ADR 0125) — 단추 다섯이 나란해 옆 것을 누르기 쉬운데, 누르는 순간 그
+  // 사람의 열린 로그인이 모두 끊기고 옛 비밀번호는 돌아오지 않는다. 「활성화」 는 풀어 주는 일이라
+  // 묻지 않는다.
+  const [resetting, setResetting] = useState<Account | null>(null)
+  const [suspending, setSuspending] = useState<Account | null>(null)
   const [note, setNote] = useState('')
   // **희망 부서가 없는 신청**(HWAX 포털로 들어온 신청 · 신청한 부서가 없어진 것) — 그대로
   // 승인하면 서버가 「부서를 골라 주세요」 로 거절하는데 고를 자리가 없었다. 승인할 때 묻는다.
@@ -114,7 +120,12 @@ export default function AccountsAdminPage() {
       const found: Account[] = []
       let total = Infinity
       while (found.length < total) {
-        const page = await accountApi.list({ status, limit: GATHER_PAGE, offset: found.length })
+        const page = await accountApi.list({
+          status,
+          q,
+          limit: GATHER_PAGE,
+          offset: found.length,
+        })
         total = page.total
         if (page.items.length === 0) break
         found.push(...page.items)
@@ -241,30 +252,47 @@ export default function AccountsAdminPage() {
 
       <ErrorNotice error={error ?? list.error} />
 
-      <div className="flex flex-wrap gap-1" role="group" aria-label="상태">
-        {STATUS_FILTERS.map((one) => (
-          <Button
-            key={one.label}
-            size="sm"
-            variant={status === one.value ? 'default' : 'outline'}
-            aria-pressed={status === one.value}
-            onClick={() => chooseStatus(one.value)}
-          >
-            {one.label}
-          </Button>
-        ))}
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="flex flex-wrap gap-1" role="group" aria-label="상태">
+          {STATUS_FILTERS.map((one) => (
+            <Button
+              key={one.label}
+              size="sm"
+              variant={status === one.value ? 'default' : 'outline'}
+              aria-pressed={status === one.value}
+              onClick={() => narrow('status', one.value)}
+            >
+              {one.label}
+            </Button>
+          ))}
+        </div>
+        {/* 주소가 바뀌면(뒤로 가기 · 알림 링크) 칸도 그 말로 다시 선다. */}
+        <AccountSearch key={q} q={q} onSearch={(value) => narrow('q', value)} />
       </div>
 
       {list.data && list.data.total > 0 && (
         <MailCopyBar ids={[...picked.values()]} onClear={() => setPicked(new Map())}>
           <Button size="sm" variant="outline" disabled={gathering} onClick={() => void pickAll()}>
-            {gathering ? '고르는 중…' : `「${filterLabel}」 ${list.data.total}명 모두 고르기`}
+            {gathering
+              ? '고르는 중…'
+              : q
+                ? `「${q}」 검색 결과 ${list.data.total}명 모두 고르기`
+                : `「${filterLabel}」 ${list.data.total}명 모두 고르기`}
           </Button>
         </MailCopyBar>
       )}
 
       {list.data && rows.length === 0 ? (
-        status ? (
+        q ? (
+          <EmptyState
+            title={`「${q}」 이(가) 든 계정이 없습니다`}
+            hint={
+              status
+                ? `「${filterLabel}」 안에서 찾았습니다 — 상태를 「전체」 로 바꾸거나 이름의 일부만 입력해 보세요.`
+                : '아이디나 이름의 일부만 입력해 보세요.'
+            }
+          />
+        ) : status ? (
           <EmptyState
             title={`${STATUS_FILTERS.find((one) => one.value === status)?.label} 계정이 없습니다`}
             hint="상태 거르기를 「전체」 로 바꾸면 다른 계정이 보입니다."
@@ -361,16 +389,7 @@ export default function AccountsAdminPage() {
                     </>
                   ) : (
                     <>
-                      <Button
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                          act(async () => {
-                            const body = await accountApi.resetPassword(one.id)
-                            setIssued({ email: one.email, password: body.temporary_password })
-                          })
-                        }
-                      >
+                      <Button size="sm" variant="outline" onClick={() => setResetting(one)}>
                         비밀번호 초기화
                       </Button>
                       <Button size="sm" variant="outline" onClick={() => setEditing(one)}>
@@ -389,13 +408,10 @@ export default function AccountsAdminPage() {
                       <Button
                         size="sm"
                         variant="outline"
-                        onClick={() =>
-                          act(() =>
-                            one.status === 'active'
-                              ? accountApi.suspend(one.id)
-                              : accountApi.activate(one.id),
-                          )
-                        }
+                        onClick={() => {
+                          if (one.status === 'active') setSuspending(one)
+                          else void act(() => accountApi.activate(one.id))
+                        }}
                       >
                         {one.status === 'active' ? '정지' : '활성화'}
                       </Button>
@@ -416,7 +432,7 @@ export default function AccountsAdminPage() {
           limit={list.data.limit}
           offset={list.data.offset}
           unit="명"
-          onChange={(next) => setPaging({ status, offset: next })}
+          onChange={(next) => setPaging({ narrowed, offset: next })}
         />
       )}
 
@@ -467,6 +483,51 @@ export default function AccountsAdminPage() {
           setPromoting(null)
         }}
         onClose={() => setPromoting(null)}
+      />
+
+      <ConfirmDialog
+        open={resetting !== null}
+        title={`${resetting?.display_name}(${resetting?.email}) 의 비밀번호를 초기화합니다`}
+        description={
+          <>
+            지금 비밀번호는 더 이상 통하지 않고, 이 계정으로 <b>열려 있는 로그인이 모두 끊깁니다</b>
+            . 새 임시 비밀번호는 <b>한 번만</b> 표시되니 그 자리에서 전달하세요 — 그 비밀번호로
+            로그인하면 먼저 새 비밀번호로 변경해야 합니다. 액세스 토큰은 그대로 통하므로, 연동도
+            끊으려면 「토큰」 에서 폐기합니다.
+          </>
+        }
+        confirmLabel="초기화"
+        destructive
+        onConfirm={async () => {
+          if (!resetting) return
+          const body = await accountApi.resetPassword(resetting.id)
+          setIssued({ email: resetting.email, password: body.temporary_password })
+          list.reload()
+          summary.reload()
+        }}
+        onClose={() => setResetting(null)}
+      />
+
+      <ConfirmDialog
+        open={suspending !== null}
+        title={`${suspending?.display_name}(${suspending?.email}) 계정을 정지합니다`}
+        description={
+          <>
+            열려 있는 로그인이 모두 끊기고, 정지된 동안에는 로그인할 수 없습니다. 이 사람의{' '}
+            <b>액세스 토큰도 함께 막혀</b> 그 토큰을 쓰는 연동이 멈춥니다. 자료와 소속은 그대로이고,
+            「활성화」 하면 토큰까지 다시 통합니다. 마지막 시스템 관리자는 정지되지 않습니다 —
+            서버가 막습니다.
+          </>
+        }
+        confirmLabel="정지"
+        destructive
+        onConfirm={async () => {
+          if (!suspending) return
+          await accountApi.suspend(suspending.id)
+          list.reload()
+          summary.reload()
+        }}
+        onClose={() => setSuspending(null)}
       />
 
       <ConfirmDialog
@@ -535,5 +596,35 @@ export default function AccountsAdminPage() {
         onClose={() => setRejecting(null)}
       />
     </div>
+  )
+}
+
+/** 아이디 · 이름으로 찾기 — Enter 나 「검색」 에서만 서버를 부른다(글자마다 부르지 않는다). */
+function AccountSearch({ q, onSearch }: { q: string; onSearch: (value: string) => void }) {
+  const [draft, setDraft] = useState(q)
+  function submit(event: FormEvent) {
+    event.preventDefault()
+    onSearch(draft.trim())
+  }
+  return (
+    <form onSubmit={submit} className="flex items-center gap-2" role="search">
+      <Input
+        value={draft}
+        onChange={(event) => setDraft(event.target.value)}
+        placeholder="아이디 · 이름으로 검색"
+        aria-label="아이디 · 이름"
+        // 서버가 받는 길이(`accounts/routes.py` 의 q).
+        maxLength={100}
+        className="h-8 w-56"
+      />
+      <Button type="submit" size="sm" variant="outline">
+        검색
+      </Button>
+      {q && (
+        <Button type="button" size="sm" variant="ghost" onClick={() => onSearch('')}>
+          검색 해제
+        </Button>
+      )}
+    </form>
   )
 }

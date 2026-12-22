@@ -315,7 +315,9 @@ def test_사람이_쓴_뒤_타입이_생기면_낡았다고_알리고_다시_쓰
         for one in client.get("/api/server/maintenance", headers=admin.headers).json()
         if one["key"] == "platform_profile"
     )
-    assert "새 기록" in item["label"] and item["link"] == "/admin/server"
+    # 서버 화면이 탭으로 나뉜 뒤에도 자기소개 칸까지 곧바로 데려간다(ADR 0125).
+    assert "새 기록" in item["label"]
+    assert item["link"] == "/admin/server?tab=ai#platform-profile"
 
     # 글을 안 바꾸고 저장만 해도 「지금 것을 보고 썼다」 — 낡음이 비워진다.
     client.put(PATH, json={"summary": "해석 기록"}, headers=admin.headers)

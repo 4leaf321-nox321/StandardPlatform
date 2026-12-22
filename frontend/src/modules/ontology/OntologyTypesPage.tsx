@@ -6,20 +6,22 @@
  *
  * 「속성」 · 「객체」 는 **창으로 뜬다.** 예전에는 표 아래에 붙어, 타입이 많으면 누른 뒤 화면을 한참
  * 내려야 보였고 어느 타입의 것인지 표와 멀어졌다.
+ *
+ * 데이터 규칙 · 상태 흐름 · 행동은 **수를 표에 적는다**(ADR 0125) — 속성 창 맨 아래에만 있던 때는
+ * 있는 줄을 몰랐다. 누르면 같은 창의 그 탭이 열린다(`TypeDefinitionDialog`).
  */
 
 import { useState } from 'react'
-import { Eye, Settings2 } from 'lucide-react'
+import { Eye, Search, Settings2 } from 'lucide-react'
 
-import { PropertyEditor } from '@/modules/ontology/PropertyEditor'
+import { TypeDefinitionDialog } from '@/modules/ontology/TypeDefinitionDialog'
+import type { DefinitionTab } from '@/modules/ontology/TypeDefinitionDialog'
 import { TypeEditDialog } from '@/modules/ontology/TypeEditDialog'
 import { TypeExamples } from '@/modules/ontology/TypeExamples'
-import { TypeActions } from '@/modules/actions/TypeActions'
-import { TypeFlows } from '@/modules/flows/TypeFlows'
-import { TypeRules } from '@/modules/rules/TypeRules'
 import { ManagedBadge } from '@/modules/ontology/ManagedBadge'
 import { useOntology } from '@/modules/ontology/OntologyLayout'
 import { ontologyApi } from '@/modules/ontology/api'
+import type { NavGroupRow, OntologySchema } from '@/modules/ontology/api'
 import { EmptyState } from '@/shared/components/EmptyState'
 import { IconPickerButton } from '@/shared/components/IconPicker'
 import { TypeIcon } from '@/shared/components/TypeIcon'
@@ -55,18 +57,52 @@ const KIND_LABELS: Record<string, string> = {
   system: '투영',
 }
 
+/**
+ * 묶음의 **이름** — 상위 묶음이 있으면 함께(「기준정보 › 제품」). slug(`dev_quality`)는 주소지 이름이
+ * 아니다: 사이드바에서 「개발 품질」 로 읽던 사람이 여기서 같은 묶음을 못 알아봤다. 이름을 못 찾으면
+ * slug 라도 보인다.
+ */
+function groupName(groups: NavGroupRow[], slug: string | null | undefined): string | null {
+  if (!slug) return null
+  const own = groups.find((one) => one.slug === slug)
+  if (!own) return slug
+  const above = groups.find((one) => one.slug === own.parent_slug)
+  return above ? `${above.label} › ${own.label}` : own.label
+}
+
+/** 그 타입에 둔 약속 — 있는 것만 수와 함께. 하나도 없으면 여는 단추 하나(`count` 가 null). */
+function promisesOf(
+  type: OntologySchema['types'][number],
+): { tab: DefinitionTab; label: string; count: number | null }[] {
+  const all: { tab: DefinitionTab; label: string; count: number }[] = [
+    { tab: 'rules', label: '규칙', count: type.rules?.length ?? 0 },
+    { tab: 'flows', label: '흐름', count: type.flows?.length ?? 0 },
+    { tab: 'actions', label: '행동', count: type.actions?.length ?? 0 },
+  ]
+  const kept = all.filter((one) => one.count > 0)
+  return kept.length > 0 ? kept : [{ tab: 'rules', label: '없음', count: null }]
+}
+
 export default function OntologyTypesPage() {
   const { schema, reload, setError } = useOntology()
   const [editing, setEditing] = useState<string | null>(null)
-  const [openProperties, setOpenProperties] = useState<string | null>(null)
+  const [defining, setDefining] = useState<{ slug: string; tab: DefinitionTab } | null>(null)
   // 「객체 N」 을 누르면 그 타입의 예시가 창으로 뜬다 — 정의만으로는 칸의 뜻이 안 잡힌다.
   const [openExamples, setOpenExamples] = useState<string | null>(null)
+  const [query, setQuery] = useState('')
 
   const types = schema?.types ?? []
   const groups = schema?.groups ?? []
   const target = types.find((row) => row.slug === editing) ?? null
-  const propertyTarget = types.find((row) => row.slug === openProperties) ?? null
+  const definingTarget = types.find((row) => row.slug === defining?.slug) ?? null
   const exampleTarget = types.find((row) => row.slug === openExamples) ?? null
+  const needle = query.trim().toLowerCase()
+  const listed = types.filter((row) =>
+    [row.label, row.slug, groupName(groups, row.nav_group_slug) ?? '', row.nav_group_slug ?? '']
+      .join(' ')
+      .toLowerCase()
+      .includes(needle),
+  )
 
   async function create(body: Record<string, unknown>) {
     setError(null)
@@ -91,7 +127,7 @@ export default function OntologyTypesPage() {
         />
       )}
 
-      <NewTypeForm groups={groups.map((group) => group.slug)} onSubmit={create} />
+      <NewTypeForm groups={groups} onSubmit={create} />
 
       {types.length === 0 ? (
         <EmptyState
@@ -100,6 +136,21 @@ export default function OntologyTypesPage() {
         />
       ) : (
         <>
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="relative w-full max-w-sm">
+              <Search className="text-muted-foreground absolute top-2.5 left-2 size-4" />
+              <Input
+                value={query}
+                onChange={(event) => setQuery(event.target.value)}
+                placeholder="이름 · slug · 묶음으로 검색"
+                className="pl-8"
+                aria-label="타입 검색"
+              />
+            </div>
+            <span className="text-muted-foreground text-sm tabular-nums">
+              {needle ? `타입 ${types.length}개 중 ${listed.length}개` : `타입 ${types.length}개`}
+            </span>
+          </div>
           <div className="rounded-md border">
             <Table>
               <TableHeader>
@@ -112,10 +163,18 @@ export default function OntologyTypesPage() {
                   {/* **열 이름이 「누르세요」 라고 말한다.** 숫자만 있으면 읽을 것으로
                       보이지 눌러 볼 것으로는 안 보인다. */}
                   <TableHead className="text-right">속성 정의</TableHead>
+                  <TableHead>규칙 · 흐름 · 행동</TableHead>
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {types.map((row) => (
+                {listed.length === 0 && (
+                  <TableRow>
+                    <TableCell colSpan={7} className="text-muted-foreground py-6 text-center">
+                      「{query.trim()}」 이(가) 이름 · slug · 묶음에 든 타입이 없습니다.
+                    </TableCell>
+                  </TableRow>
+                )}
+                {listed.map((row) => (
                   <TableRow
                     key={row.slug}
                     className={row.managed_by ? undefined : 'cursor-pointer'}
@@ -156,10 +215,13 @@ export default function OntologyTypesPage() {
                     </TableCell>
                     <TableCell className="font-mono text-xs">{row.slug}</TableCell>
                     <TableCell>{KIND_LABELS[row.kind_class] ?? row.kind_class}</TableCell>
-                    <TableCell className="text-muted-foreground">
+                    <TableCell
+                      className="text-muted-foreground"
+                      title={row.nav_group_slug ?? undefined}
+                    >
                       {/* **안 걸린 것은 사이드바에 안 선다.** 빈 칸으로 두면
                           「빠뜨렸나」 를 물을 자리가 없다. */}
-                      {row.nav_group_slug ?? '사이드바에 없음'}
+                      {groupName(groups, row.nav_group_slug) ?? '사이드바에 없음'}
                     </TableCell>
                     <TableCell className="text-right tabular-nums">
                       <Button
@@ -186,12 +248,30 @@ export default function OntologyTypesPage() {
                         aria-haspopup="dialog"
                         onClick={(event) => {
                           event.stopPropagation()
-                          setOpenProperties(row.slug)
+                          setDefining({ slug: row.slug, tab: 'properties' })
                         }}
                       >
                         <Settings2 className="mr-1 size-3.5" />
                         속성 {row.properties.length}
                       </Button>
+                    </TableCell>
+                    <TableCell className="space-x-1">
+                      {promisesOf(row).map((one) => (
+                        <Button
+                          key={one.tab}
+                          variant={one.count === null ? 'ghost' : 'outline'}
+                          size="sm"
+                          className={one.count === null ? 'text-muted-foreground' : undefined}
+                          aria-haspopup="dialog"
+                          onClick={(event) => {
+                            event.stopPropagation()
+                            setDefining({ slug: row.slug, tab: one.tab })
+                          }}
+                        >
+                          {one.label}
+                          {one.count !== null && ` ${one.count}`}
+                        </Button>
+                      ))}
                     </TableCell>
                   </TableRow>
                 ))}
@@ -200,8 +280,8 @@ export default function OntologyTypesPage() {
           </div>
           <p className="text-muted-foreground text-xs">
             <b>행</b>을 클릭하면 묶음·분류·식별자 정책을 수정하거나 삭제합니다. <b>「객체」 수</b>를
-            클릭하면 그 타입의 예시 객체가, <b>「속성 정의」 단추</b>를 클릭하면 그 타입이 포함하는
-            값의 모양이 창으로 열립니다.
+            클릭하면 그 타입의 예시 객체가, <b>「속성」</b> 과 <b>「규칙 · 흐름 · 행동」</b> 을
+            클릭하면 그 정의가 창으로 열립니다. 규칙 · 행동은 활성인 것만 셉니다.
           </p>
         </>
       )}
@@ -225,49 +305,15 @@ export default function OntologyTypesPage() {
         </Dialog>
       )}
 
-      {propertyTarget && (
-        <Dialog open onOpenChange={(open) => !open && setOpenProperties(null)}>
-          <DialogContent className="max-h-[85vh] overflow-y-auto sm:max-w-5xl">
-            <DialogHeader>
-              <DialogTitle>{propertyTarget.label} 의 속성</DialogTitle>
-              <DialogDescription>
-                {propertyTarget.managed_by
-                  ? `${propertyTarget.managed_by} 가 관리하는 타입이라 여기서는 볼 수만 있습니다.`
-                  : '이 타입이 담는 값의 모양 — 속성을 추가 · 수정 · 삭제합니다.'}
-              </DialogDescription>
-            </DialogHeader>
-            {/* 오류는 이 창 안에 선다 — 화면 맨 위로 올리면 창을 보고 있던 사람 눈에 안
-                들어온다. */}
-            <PropertyEditor
-              key={propertyTarget.slug}
-              owner={{ kind: 'type', row: propertyTarget }}
-              properties={propertyTarget.properties}
-              types={types}
-              interfaces={schema?.interfaces ?? []}
-              onChanged={reload}
-              readOnly={Boolean(propertyTarget.managed_by)}
-            />
-            <TypeRules key={`rules-${propertyTarget.slug}`} typeSlug={propertyTarget.slug} />
-            <TypeFlows
-              key={`flows-${propertyTarget.slug}`}
-              typeSlug={propertyTarget.slug}
-              typeLabel={propertyTarget.label}
-              properties={propertyTarget.properties}
-              readOnly={Boolean(propertyTarget.managed_by)}
-              onChanged={reload}
-            />
-            <TypeActions
-              key={`actions-${propertyTarget.slug}`}
-              typeSlug={propertyTarget.slug}
-              typeLabel={propertyTarget.label}
-              properties={propertyTarget.properties}
-              relationTypes={schema?.relation_types ?? []}
-              types={types}
-              readOnly={Boolean(propertyTarget.managed_by)}
-              onChanged={reload}
-            />
-          </DialogContent>
-        </Dialog>
+      {schema && defining && definingTarget && (
+        <TypeDefinitionDialog
+          type={definingTarget}
+          schema={schema}
+          tab={defining.tab}
+          onTab={(tab) => setDefining({ slug: defining.slug, tab })}
+          onClose={() => setDefining(null)}
+          onChanged={reload}
+        />
       )}
 
       {target && (
@@ -290,7 +336,7 @@ function NewTypeForm({
   groups,
   onSubmit,
 }: {
-  groups: string[]
+  groups: NavGroupRow[]
   onSubmit: (body: Record<string, unknown>) => void
 }) {
   const [slug, setSlug] = useState('')
@@ -336,8 +382,8 @@ function NewTypeForm({
           </SelectTrigger>
           <SelectContent>
             {groups.map((one) => (
-              <SelectItem key={one} value={one}>
-                {one}
+              <SelectItem key={one.slug} value={one.slug}>
+                {groupName(groups, one.slug)}
               </SelectItem>
             ))}
           </SelectContent>

@@ -13,9 +13,8 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter, useLocation } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-vi.mock('@/shared/auth/AuthContext', () => ({
-  useAuth: () => ({ user: { is_system_admin: false, memberships: [] } }),
-}))
+const auth = vi.hoisted(() => ({ user: { is_system_admin: false, memberships: [] } }))
+vi.mock('@/shared/auth/AuthContext', () => ({ useAuth: () => auth }))
 const systemApi = vi.hoisted(() => ({ health: vi.fn() }))
 vi.mock('@/shared/api/system', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/shared/api/system')>()),
@@ -28,7 +27,8 @@ const OPENED = 'standardplatform.sidebar.opened'
 
 /** 지금 주소 — Enter 로 옮겼는지 본다. */
 function Where() {
-  return <output aria-label="지금 주소">{useLocation().pathname}</output>
+  const { pathname, search, hash } = useLocation()
+  return <output aria-label="지금 주소">{pathname + search + hash}</output>
 }
 
 async function mount(path = '/w/hq', nav: unknown[] = []) {
@@ -177,6 +177,46 @@ describe('메뉴 찾기', () => {
     await userEvent.type(box, '작업{Escape}')
     expect(box).toHaveValue('')
     expect(screen.getByRole('status', { name: '지금 주소' })).toHaveTextContent('/jobs')
+  })
+
+  // 사람이 찾는 것은 대개 화면 이름이 아니라 그 안의 것이다 — 「자동 파이프라인」 을 쳐도 「맞는 메뉴가
+  // 없습니다」 였다(ADR 0125).
+  it('화면 안쪽의 것도 찾아 그 자리로 곧바로 간다', async () => {
+    auth.user.is_system_admin = true
+    try {
+      await mount()
+      const box = screen.getByRole('searchbox', { name: '메뉴 찾기' })
+      await userEvent.type(box, '자동 파이프')
+      const line = within(screen.getByRole('list', { name: '찾은 메뉴' })).getByRole('link', {
+        name: /자동 파이프라인/,
+      })
+      // 어디 있는 것인지 함께 — 다음에는 찾지 않고 가게.
+      expect(line).toHaveTextContent('서버')
+      expect(line).toHaveTextContent('포털 연결')
+      await userEvent.type(box, '{Enter}')
+      expect(screen.getByRole('status', { name: '지금 주소' })).toHaveTextContent(
+        '/admin/server?tab=portal#autopipe',
+      )
+
+      await userEvent.type(box, '열람 제한')
+      expect(screen.getByRole('link', { name: /열람 제한/ })).toHaveAttribute(
+        'href',
+        '/admin/ontology/restrictions',
+      )
+      await userEvent.clear(box)
+
+      // 달리 부르는 말로도 찾고, 왜 나왔는지 그 말을 보인다.
+      await userEvent.type(box, '감사 기록')
+      expect(screen.getByRole('link', { name: /변경 이력/ })).toHaveTextContent('감사 기록')
+    } finally {
+      auth.user.is_system_admin = false
+    }
+  })
+
+  it('볼 수 없는 화면의 안쪽은 찾아 주지 않는다', async () => {
+    await mount()
+    await userEvent.type(screen.getByRole('searchbox', { name: '메뉴 찾기' }), '자동 파이프라인')
+    expect(screen.getByText('맞는 메뉴가 없습니다.')).toBeInTheDocument()
   })
 
   it('맞는 것이 없으면 그렇게 말한다', async () => {

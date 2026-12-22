@@ -18,7 +18,7 @@
   `objects:write` 라, 그대로 두면 `ontology:write` 없는 토큰이 정의를 바꾼다(0.4.104 의 구멍).
 - 보는 사람: 시스템 관리자. 정의는 전역이라 부서로 거르면 없다(전역은 전부).
 - 「무시」 는 없다 — 제안은 적용하거나 거절한다(무시하면 낸 쪽은 영영 기다린다).
-- 되돌리기: 거절 → 다시 엶. 적용은 스냅샷 복원으로(관리 › 온톨로지 › 가져오기의 스냅샷).
+- 되돌리기: 거절 → 다시 엶. 적용은 스냅샷 복원으로(온톨로지 › 가져오기·이력의 스냅샷).
 """
 
 from __future__ import annotations
@@ -347,7 +347,7 @@ def apply(db: Session, user: User, item: Item, value: str, _in_job: bool) -> App
 def undo(db: Session, user: User, data: dict[str, object], apply: bool) -> tuple[bool, str]:
     op = data.get("op")
     if op == "accept":
-        return False, "적용한 정의는 스냅샷 복원으로 되돌립니다(관리 › 온톨로지 › 가져오기)."
+        return False, "적용한 정의는 스냅샷 복원으로 되돌립니다(온톨로지 › 가져오기·이력)."
     if op == "replan":
         return False, "다시 셈은 되돌릴 것이 없습니다."
     if op != "reject":

@@ -26,6 +26,7 @@
 | --- | --- |
 | 홈의 「남은 일」 | `extensions.register_maintenance` |
 | 서버 화면의 「쌓인 것」 | `extensions.register_stats` |
+| 변경 이력의 「한 일」 이름(ADR 0125) | 코어는 `modules/audit/labels.py`, 확장은 `extensions.register_audit_actions` |
 | 부서 삭제 확인 | `extensions.register_workspace_reference` |
 | 기계 자격의 쓰기 경로 | `scopes.register_write_scope` |
 | 위험한 쓰기는 토큰이면 시스템 관리자만(AUTH-0109) | `scopes.register_token_admin_only` |
@@ -206,6 +207,9 @@
 - **사이드바(`shared/layout/navigation.ts`)가 화면 목록의 정본이다.** 아직 없는
   화면은 `pending` 으로 두면 라우터가 stub 을 만든다 — 제목·단계·설명을 두 곳에
   적지 않는다. `routes/router.test.tsx` 가 어긋남을 잡는다.
+- **화면 안쪽의 탭 · 칸은 `shared/layout/places.ts` 에 적는다**(서버의 탭 · 온톨로지의 줄 · 품질의 절). 화면이
+  그것으로 탭을 그리고 「메뉴 찾기」 가 그것까지 뒤진다 — 안 적으면 화면에 있어도 사람이 못 찾는다(자동
+  파이프라인이 그랬다, ADR 0125). `#자리` 가 화면에 실제로 있는지는 `places.test.ts` 가 본다.
 - **역할 판정은 `shared/auth/roles.ts` 한 곳에서** 한다. 갈라지면 어떤 화면은
   단추를 보이고 어떤 화면은 안 보이는 상태가 되고, 그 차이는 아무도 설명할 수 없다.
   이것은 **표시일 뿐 권한이 아니다** — 권한은 서버가 판정한다.

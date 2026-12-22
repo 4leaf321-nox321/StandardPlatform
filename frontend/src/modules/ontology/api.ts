@@ -356,13 +356,31 @@ export interface TypeFlow {
   steps: FlowStep[]
 }
 
+/**
+ * 타입의 활성 데이터 규칙 하나(ADR 0120) — 스키마에 실린다. 그 사람이 못 보는 칸을 쓰는 규칙은
+ * 빠진다. 비활성까지의 전체와 위반 수는 `ruleApi.list`.
+ */
+export interface TypeRule {
+  name: string
+  /** 조건을 사람의 말로. */
+  summary: string
+  basis: string
+  severity: string
+  /** 있으면 그 부서가 가진 객체만 보는 규칙. */
+  workspace_slug: string | null
+}
+
 export interface OntologySchema {
   groups: NavGroupRow[]
   /** 여러 타입이 따르는 공통 모양 — 구현 타입은 `types[].interface_slugs`. */
   interfaces?: (ObjectInterface & { properties: PropertyDef[] })[]
-  /** `flows` 는 상태 흐름, `actions` 는 행동(ADR 0121) — 시험 자료에는 없을 수 있다. */
+  /**
+   * `rules` 는 데이터 규칙(ADR 0120), `flows` 는 상태 흐름, `actions` 는 행동(ADR 0121) — 규칙 ·
+   * 행동은 **활성인 것만** 온다. 시험 자료에는 없을 수 있다.
+   */
   types: (ObjectType & {
     properties: PropertyDef[]
+    rules?: TypeRule[]
     flows?: TypeFlow[]
     actions?: TypeAction[]
   })[]
@@ -920,6 +938,8 @@ export const ontologyApi = {
     api.post<MoveOut>(`/ontology/types/${slug}/move`, body),
   proposals: (status: OntologyProposal['status'] | 'all' = 'proposed') =>
     api.get<OntologyProposal[]>(`/ontology/proposals?status=${status}`),
+  /** 처리를 기다리는 제안의 수 — 온톨로지 화면의 「정의 제안」 줄이 적는다. */
+  openProposals: () => api.get<{ open: number }>('/ontology/proposals/count'),
   replanProposal: (id: string) => api.post<OntologyProposal>(`/ontology/proposals/${id}/replan`),
   withdrawProposal: (id: string) =>
     api.post<OntologyProposal>(`/ontology/proposals/${id}/withdraw`),

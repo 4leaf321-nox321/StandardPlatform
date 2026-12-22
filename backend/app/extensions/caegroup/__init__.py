@@ -19,6 +19,22 @@ from app.shared import scopes
 #: 에이전트는 「caegroup」 이라는 이름만으로는 무엇을 하는 곳인지 모른다.
 DESCRIPTION = "디지털 트윈 역량 — 개발모델 · 해석의 연계 · 평가 · 인력 · 인프라"
 
+AUDIT_ACTIONS = extension_points.AuditActions(
+    "caegroup",
+    "디지털 트윈 역량",
+    {
+        "caegroup.dt.setup": "기준 정보 설정",
+        "caegroup.dt.catalog.save": "기준 정보 저장",
+        "caegroup.dt.pair.create": "연계 등록",
+        "caegroup.dt.pair.move": "연계의 부서 변경",
+        "caegroup.dt.pair.delete": "연계 해제",
+        "caegroup.dt.assessment.save": "연계 평가 저장",
+        "caegroup.dt.staff.save": "인력 저장",
+        "caegroup.dt.staff.delete": "인력 삭제",
+        "caegroup.dt.capacity.save": "인프라 저장",
+    },
+)
+
 
 def register(api: APIRouter) -> None:
     """코어가 부르는 유일한 자리 — 라우터 · 확장 지점 · PAT 범위를 여기서 연다."""
@@ -34,6 +50,8 @@ def register(api: APIRouter) -> None:
     # 라, 등록하지 않으면 부서 삭제 확인은 「지워도 잃는 자료가 없습니다」 를 말하고 DB 가
     # 거절한다.
     extension_points.register_workspace_reference(services.workspace_reference)
+    # 변경 이력이 `caegroup.dt.pair.move` 대신 사람이 읽는 말로 보이게(ADR 0125).
+    extension_points.register_audit_actions(AUDIT_ACTIONS)
     # **기계 자격(PAT)으로 고치려면 이 범위가 있어야 한다.** 등록하지 않으면 어떤 토큰으로도
     # 못 고친다(모르는 것은 막는다) — 읽기는 `read` 로 된다. 토큰을 만들 때 고르는 값이라,
     # 평범한 읽기 토큰은 이 확장을 못 고친다. MCP 도 이 길로 붙는다.

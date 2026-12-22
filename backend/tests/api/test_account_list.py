@@ -74,3 +74,55 @@ def test_상태로_거르면_전체_수도_그_상태만_센다(
     assert all(one["status"] == "pending" for one in pending["items"])
     assert mine <= {one["email"] for one in pending["items"]}
     assert 2 <= pending["total"] < everyone["total"]
+
+
+def test_이름과_아이디로_찾고_전체_수도_찾은_것만_센다(
+    client: TestClient, admin: Signed, workspace: Workspace
+) -> None:
+    """계정이 몇백이면 「홍길동의 비밀번호를 초기화해 달라」 는 말에 쪽을 넘겨 찾아야 했다
+    (ADR 0125)."""
+    first, second = _signup(client, workspace), _signup(client, workspace)
+
+    def found(q: str, **params: str) -> dict[str, Any]:
+        got = client.get(
+            "/api/accounts", params={"q": q, "limit": 100, **params}, headers=admin.headers
+        )
+        assert got.status_code == 200, got.text
+        return dict(got.json())
+
+    by_email = found(first)
+    assert [one["email"] for one in by_email["items"]] == [first]
+    assert by_email["total"] == 1
+    # 일부만 · 대문자로 · 앞뒤 빈칸이 있어도.
+    assert found(f"  {first.split('@')[0].upper()} ")["total"] == 1
+    # 이름으로도 — 신청한 둘은 이름이 「대기」 다.
+    by_name = found("대기")
+    assert {first, second} <= {one["email"] for one in by_name["items"]}
+    assert all(
+        "대기" in one["display_name"] or "대기" in one["email"] for one in by_name["items"]
+    )
+    # 상태와 함께 주면 둘 다 맞는 것만.
+    assert found(first, status="active")["total"] == 0
+    assert found("없는-사람-이름")["items"] == []
+
+
+def test_찾는_말의_기호는_글자_그대로다(
+    client: TestClient, admin: Signed, workspace: Workspace
+) -> None:
+    """아이디에는 `_` 가 흔하다 — 「아무 글자」 로 읽히면 엉뚱한 사람이 섞이고, 그 줄에서
+    「비밀번호 초기화」 를 누르게 된다."""
+    _signup(client, workspace)
+    for symbol in ("%", "_"):
+        got = client.get(
+            "/api/accounts", params={"q": symbol, "limit": 100}, headers=admin.headers
+        )
+        assert got.status_code == 200, got.text
+        assert all(
+            symbol in one["email"] or symbol in one["display_name"]
+            for one in got.json()["items"]
+        )
+    # 빈칸만 친 것은 안 친 것과 같다.
+    assert (
+        _page(client, admin, "q=%20%20&limit=1")["total"]
+        == (_page(client, admin, "limit=1")["total"])
+    )

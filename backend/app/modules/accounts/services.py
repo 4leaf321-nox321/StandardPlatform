@@ -10,7 +10,7 @@ import uuid
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import and_, func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -119,26 +119,37 @@ def _check_role(role: str) -> None:
         )
 
 
-def _listed(status: str | None) -> list[Any]:
+def _listed(status: str | None, q: str | None) -> list[Any]:
     """목록과 그 수가 **같은 거르기**를 쓴다 — 갈리면 「120명 중 1-50」 이 실제 쪽과 안 맞는다.
-    지운 계정은 빼고, 상태를 주면 그것만."""
+    지운 계정은 빼고, 상태를 주면 그것만, 찾는 말을 주면 아이디나 이름에 든 것만."""
     where: list[Any] = [User.deleted_at.is_(None)]
     if status is not None:
         where.append(User.status == status)
+    needle = (q or "").strip()
+    if needle:
+        where.append(
+            or_(
+                User.email.icontains(needle, autoescape=True),
+                User.display_name.icontains(needle, autoescape=True),
+            )
+        )
     return where
 
 
-def count_accounts(db: Session, *, status: str | None) -> int:
-    return int(db.scalar(select(func.count()).select_from(User).where(*_listed(status))) or 0)
+def count_accounts(db: Session, *, status: str | None, q: str | None = None) -> int:
+    where = _listed(status, q)
+    return int(db.scalar(select(func.count()).select_from(User).where(*where)) or 0)
 
 
-def list_accounts(db: Session, *, status: str | None, limit: int, offset: int) -> list[User]:
-    query = select(User).where(*_listed(status))
+def list_accounts(
+    db: Session, *, status: str | None, q: str | None = None, limit: int, offset: int
+) -> list[User]:
+    query = select(User).where(*_listed(status, q))
     # 승인 대기가 먼저 온다. **관리자가 할 일이 목록 맨 위에 있어야 한다** —
     # 이름순으로 두면 대기 하나를 찾으려고 세 쪽을 넘겨야 한다.
     return list(
         db.scalars(
-            query.order_by((User.status != "pending"), User.created_at.desc())
+            query.order_by((User.status != "pending"), User.created_at.desc(), User.id)
             .limit(limit)
             .offset(offset)
         )
@@ -526,7 +537,7 @@ def set_memberships(
             raise Conflict(
                 code("ACCOUNTS", 8),
                 f"{leaving.name if leaving else '그 부서'}의 마지막 관리자입니다. "
-                "다른 사람을 관리자로 올린 뒤에 빼세요.",
+                "다른 사람을 관리자로 지정한 뒤에 제외하세요.",
             )
 
     for workspace_id, member in current.items():

@@ -375,15 +375,26 @@ describe('정의 › 타입의 상태 흐름', () => {
     ])
     unmount()
 
-    // 원천이 관리하는 타입은 볼 수만 있다 — 흐름도 없으면 아무것도.
+    // 원천이 관리하는 타입은 볼 수만 있다 — 흐름도 없으면 추가 단추 없이 그 까닭을 적는다.
     flowApi.list.mockResolvedValue([])
-    const { container } = render(
+    const managed = render(
       <MemoryRouter>
         <TypeFlows typeSlug="bolt" typeLabel="볼트" properties={properties} readOnly />
       </MemoryRouter>,
     )
-    await waitFor(() => expect(flowApi.list).toHaveBeenCalledWith('bolt'))
-    expect(container).toBeEmptyDOMElement()
+    expect(await screen.findByText(/원천이 관리하는 타입이라/)).toBeInTheDocument()
+    expect(flowApi.list).toHaveBeenCalledWith('bolt')
+    expect(screen.queryByRole('button', { name: '상태 흐름 추가…' })).toBeNull()
+    managed.unmount()
+
+    // 둘 수 있는 속성이 없으면 무엇이 있어야 하는지 — 탭이 비어 있으면 고장으로 읽힌다.
+    render(
+      <MemoryRouter>
+        <TypeFlows typeSlug="nut" typeLabel="너트" properties={[]} />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText(/값 하나를 고르는 「선택」 속성/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '상태 흐름 추가…' })).toBeNull()
   })
 })
 

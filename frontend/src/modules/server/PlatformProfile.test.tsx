@@ -6,6 +6,7 @@
 
 import { render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
+import { MemoryRouter } from 'react-router-dom'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
 const client = vi.hoisted(() => ({ get: vi.fn(), put: vi.fn() }))
@@ -39,9 +40,14 @@ describe('플랫폼 자기소개', () => {
       .mockResolvedValueOnce(live({ stale: ['생김: 타입 「보고서」'] }))
       .mockResolvedValueOnce(live())
     client.put.mockResolvedValue({})
-    render(<PlatformProfile />)
+    render(<PlatformProfile />, { wrapper: MemoryRouter })
     expect(await screen.findByText('생김: 타입 「보고서」')).toBeInTheDocument()
     expect(screen.getByText(/기록 — 보고서 1.2만/)).toBeInTheDocument()
+    // 「관리 › 감사 기록」 이라는 메뉴는 없다 — 걸러진 변경 이력으로 곧바로 간다(ADR 0125).
+    expect(screen.getByRole('link', { name: '변경 이력' })).toHaveAttribute(
+      'href',
+      '/audit?action=server.profile',
+    )
 
     const summary = screen.getByLabelText(/담는 것/)
     await userEvent.clear(summary)
@@ -56,7 +62,7 @@ describe('플랫폼 자기소개', () => {
 
   it('아직 소개가 없으면 그렇게 말하고, 너무 길면 저장할 수 없다', async () => {
     client.get.mockResolvedValue(live({ summary: '', stale: ['자기소개를 아직 안 적었다'] }))
-    render(<PlatformProfile />)
+    render(<PlatformProfile />, { wrapper: MemoryRouter })
     expect(await screen.findByText(/아직 소개가 없습니다/)).toBeInTheDocument()
     // 「낡음」 목록이 아니라 「없음」 으로 — 같은 줄을 두 번 말하지 않는다.
     expect(screen.queryByText('자기소개를 아직 안 적었다')).toBeNull()

@@ -10,7 +10,7 @@
  *   문서의 상한에 닿았으면 서버의 안내를 표시한다.
  * - 객체 상세 — 링크와 연결한 이름(「이름」 표시)을 한 목록에, 확인 전은 따로. 둘 다 없으면 안 선다.
  *   언급한 문서가 한 쪽을 넘으면 쪽을 넘긴다. 정하기가 실패해도 다시 읽는다.
- * - 서버 화면 — 바꾼 타입만 저장하고, 선택한 타입에 찾을 이름이 없으면 저장하지 않는다.
+ * - 온톨로지 › 찾기 설정 — 바꾼 타입만 저장하고, 선택한 타입에 찾을 이름이 없으면 저장하지 않는다.
  */
 
 import { render, screen, waitFor, within } from '@testing-library/react'
@@ -336,7 +336,11 @@ describe('본문에서 찾은 이름', () => {
 
     auth.user = { is_system_admin: true }
     showNames()
-    expect(await screen.findByText(/서버 화면의 「문서 속 이름 찾기」/)).toBeInTheDocument()
+    // 옮긴 자리로 곧바로 간다(ADR 0125) — 「서버 화면」 이라고 하면 이제 거기 없다.
+    expect(await screen.findByRole('link', { name: '온톨로지 › 찾기 설정' })).toHaveAttribute(
+      'href',
+      '/admin/ontology/search#mentions',
+    )
   })
 })
 
@@ -503,7 +507,7 @@ describe('이 객체를 언급한 문서', () => {
   })
 })
 
-describe('문서 속 이름 찾기(서버 화면)', () => {
+describe('문서 속 이름 찾기(온톨로지 › 찾기 설정)', () => {
   function state(over: Partial<TargetsState> = {}): TargetsState {
     return {
       types: [

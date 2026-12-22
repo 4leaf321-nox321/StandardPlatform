@@ -21,6 +21,28 @@ DESCRIPTION = (
     "자주검증 회의 표 — 심사회 · 포스트모텀 · 설명회(항목 · 문제점 · 개선대책 · 일정 · 비고)"
 )
 
+AUDIT_ACTIONS = extension_points.AuditActions(
+    "jajuverify",
+    "자주검증",
+    {
+        "jajuverify.meeting.create": "회의 생성",
+        "jajuverify.meeting.update": "회의 수정",
+        "jajuverify.meeting.delete": "회의 삭제",
+        "jajuverify.meeting.confirm": "회의 확정",
+        "jajuverify.meeting.unconfirm": "회의 확정 해제",
+        "jajuverify.row.create": "줄 추가",
+        "jajuverify.row.update": "줄 수정",
+        "jajuverify.row.delete": "줄 삭제",
+        "jajuverify.row.done": "줄 작성 완료 변경",
+        "jajuverify.group.create": "줄 묶음 추가",
+        "jajuverify.group.update": "줄 묶음 수정",
+        "jajuverify.group.delete": "줄 묶음 삭제",
+        "jajuverify.move": "줄 · 묶음 이동",
+        "jajuverify.photo.add": "사진 추가",
+        "jajuverify.photo.remove": "사진 삭제",
+    },
+)
+
 
 def register(api: APIRouter) -> None:
     """코어가 부르는 유일한 자리 — 라우터 · 첨부 자리 · 공통 화면 · PAT 범위를 여기서 연다."""
@@ -36,6 +58,8 @@ def register(api: APIRouter) -> None:
     # (FK 가 RESTRICT 라 DB 가 거절해 500), 통폐합이 회의를 못 옮긴다.
     extension_points.register_workspace_reference(services.workspace_reference)
     extension_points.register_workspace_content(services.workspace_content)
+    # 변경 이력이 `jajuverify.row.done` 대신 사람이 읽는 말로 보이게(ADR 0125).
+    extension_points.register_audit_actions(AUDIT_ACTIONS)
     # 기계 자격(PAT)으로 고치려면 이 범위가 있어야 한다 — 읽기는 `read` 로 된다.
     scopes.register_write_scope("/api/ext/jajuverify", "jajuverify:write")
     # **폴링 경로는 접근 로그에서 뺀다** — 한 장을 연 사람마다 10~15초에 한 번(바뀌었나)과

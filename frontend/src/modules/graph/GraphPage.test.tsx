@@ -177,6 +177,12 @@ const graphApi = vi.hoisted(() => ({
 vi.mock('@/modules/graph/api', () => ({ graphApi }))
 /** 지도 시험이 카메라를 움직인 척할 때 알릴 보이는 범위. */
 const camera = vi.hoisted(() => ({ view: { x0: 0, y0: 0, x1: 1, y1: 1 } }))
+/**
+ * 가짜 그림판이 단추로 내는 점의 수 — 시험이 누르는 것은 이름을 아는 앞의 몇 개다. 1.2만 점을 모두
+ * 내던 때는 단추가 2.5만 개라, 단추를 이름으로 찾을 때마다 그것을 다 훑어 시험 하나가 19초였다 —
+ * 제한 시간(20초)에 걸려 PC 가 바쁘면 떨어졌다(2026-12-23). 받은 점의 수는 `data-placed` 가 말한다.
+ */
+const DRAWN = vi.hoisted(() => 200)
 
 // 정적 그리기 — sigma(WebGL)는 happy-dom 에서 안 돈다. 그리는 쪽을 경계에서 바꿔, 무엇을 받았는지
 // (이름 · 자리 수 · 그림 위의 말)만 본다. 배치 작업자도 여기서 바꾼다(작업자가 없다).
@@ -224,12 +230,12 @@ vi.mock('@/modules/graph/WholeCanvas', () => ({
               선 범례 {item.label}
             </button>
           ))}
-      {labels.map((label, at) => (
+      {labels.slice(0, DRAWN).map((label, at) => (
         <button key={label} type="button" onClick={() => onSelect(at)}>
           그림 노드 {label}
         </button>
       ))}
-      {labels.map((label, at) => (
+      {labels.slice(0, DRAWN).map((label, at) => (
         <button key={`open:${label}`} type="button" onClick={() => onOpen?.(at)}>
           두 번 클릭 {label}
         </button>

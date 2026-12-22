@@ -8,13 +8,15 @@
  * 설치 전체를 세므로 시스템 관리자에게만 자리를 띄운다 — 서버도 시스템 관리자만 받고, 그래도 403
  * 이면 내용을 안 띄운다(오류로 읽히지 않게).
  *
- * **접힌 채로 시작하고 펼칠 때 부른다** — 감사 기록 반년치를 세는 무거운 요청이라, 데이터 품질을
- * 열 때마다 부르면 그때마다 서버가 그것을 셌다(2026-12-19 점검 L4). 서버는 센 수를 한 시간
+ * **접힌 채로 시작하고 펼칠 때 부른다** — 감사 기록 반년치를 세는 무거운 요청이라, 화면을 열
+ * 때마다 부르면 그때마다 서버가 그것을 셌다(2026-12-19 점검 L4). 서버는 센 수를 한 시간
  * 기억하므로 언제 센 수인지 함께 적는다.
+ *
+ * 「데이터 품질」 가운데 있던 것을 서버 › AI 활용으로 옮겼다(ADR 0125) — 데이터를 손보러 온 부서
+ * 사람에게는 안 보이고, 시스템 관리자에게는 손볼 것이 없는 표다.
  */
 
 import { useState } from 'react'
-import { Bot } from 'lucide-react'
 
 import { qualityApi } from '@/modules/objects/api'
 import type { AiUsage as AiUsageReport, AiUsageCorrected } from '@/modules/objects/api'
@@ -122,12 +124,9 @@ export function AiUsage() {
   if (!isSystemAdmin(auth?.user)) return null
 
   return (
-    <section id="ai_usage" className="scroll-mt-4 space-y-3">
+    <section id="ai-usage" className="scroll-mt-4 space-y-3">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="flex items-center gap-2 text-base font-medium">
-          <Bot className="text-muted-foreground size-4" />
-          AI 활용 현황
-        </h2>
+        <h2 className="text-base font-semibold">AI 활용 현황</h2>
         <Button
           size="sm"
           variant="outline"

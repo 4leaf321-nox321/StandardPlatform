@@ -616,9 +616,8 @@ def _fields_gone(defs: list[PropertyDef], fields: list[str] | None) -> str:
     if any(key in readable for key in fields):
         return ""
     return (
-        f"고른 칸({', '.join(fields)})이 모두 없거나 글이 아닌 종류입니다 — 서버 › 뜻으로 "
-        "찾기에서 "
-        "칸을 다시 고르세요(그때까지 있던 조각은 그대로 둡니다)"
+        f"고른 칸({', '.join(fields)})이 모두 없거나 글이 아닌 종류입니다 — 온톨로지 › "
+        "찾기 설정에서 칸을 다시 고르세요(그때까지 있던 조각은 그대로 둡니다)"
     )
 
 

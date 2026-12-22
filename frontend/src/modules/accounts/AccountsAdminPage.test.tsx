@@ -74,18 +74,73 @@ describe('계정 관리 · 쪽 넘김과 상태 거르기', () => {
   it('50명이 넘으면 쪽을 넘긴다 — 처음 50명이 전부로 보이지 않는다', async () => {
     // 맨 리스트로 받던 때는 limit/offset 없이 한 번 부르고 끝이었다(2026-10-08).
     await open(ACCOUNT, { total: 120 })
-    expect(accountApi.list).toHaveBeenLastCalledWith({ status: null, limit: 50, offset: 0 })
+    expect(accountApi.list).toHaveBeenLastCalledWith({
+      status: null,
+      q: '',
+      limit: 50,
+      offset: 0,
+    })
     expect(screen.getByText(/120명 중 1–50/)).toBeInTheDocument()
 
     await userEvent.click(screen.getByRole('button', { name: /다음/ }))
     await waitFor(() =>
-      expect(accountApi.list).toHaveBeenLastCalledWith({ status: null, limit: 50, offset: 50 }),
+      expect(accountApi.list).toHaveBeenLastCalledWith({
+        status: null,
+        q: '',
+        limit: 50,
+        offset: 50,
+      }),
     )
+  })
+
+  it('아이디 · 이름으로 찾는다 — 상태 거르기와 함께 걸리고, 해제하면 돌아온다', async () => {
+    // 50명씩 넘기는 길뿐이면, 사람이 늘수록 한 명을 찾아 비밀번호를 초기화해 주기가 어렵다.
+    await open(ACCOUNT, { url: '/admin/accounts?status=active', total: 120 })
+    await userEvent.click(screen.getByRole('button', { name: /다음/ }))
+    await userEvent.type(screen.getByRole('textbox', { name: '아이디 · 이름' }), ' 길동 {Enter}')
+    // 3쪽을 보던 중에 찾아도 첫 쪽부터다 — 결과가 한 쪽뿐이면 빈 목록이 열린다.
+    await waitFor(() =>
+      expect(accountApi.list).toHaveBeenLastCalledWith({
+        status: 'active',
+        q: '길동',
+        limit: 50,
+        offset: 0,
+      }),
+    )
+    // 해제하면 찾기 전에 보던 쪽으로 돌아온다 — 쪽 위치는 그 거르기의 것이다.
+    await userEvent.click(await screen.findByRole('button', { name: '검색 해제' }))
+    await waitFor(() =>
+      expect(accountApi.list).toHaveBeenLastCalledWith({
+        status: 'active',
+        q: '',
+        limit: 50,
+        offset: 50,
+      }),
+    )
+  })
+
+  it('찾는 말에 맞는 계정이 없으면 그 말을 적는다 — 「계정이 없습니다」 가 아니다', async () => {
+    accountApi.list.mockResolvedValue({ items: [], total: 0, limit: 50, offset: 0 })
+    accountApi.summary.mockResolvedValue({ pending: 0, active: 1, suspended: 0 })
+    workspaceApi.options.mockResolvedValue([])
+    const { default: AccountsAdminPage } = await import('@/modules/accounts/AccountsAdminPage')
+    render(
+      <MemoryRouter initialEntries={['/admin/accounts?status=suspended&q=없는사람']}>
+        <AccountsAdminPage />
+      </MemoryRouter>,
+    )
+    expect(await screen.findByText('「없는사람」 이(가) 든 계정이 없습니다')).toBeInTheDocument()
+    expect(screen.getByText(/「정지」 안에서 찾았습니다/)).toBeInTheDocument()
   })
 
   it('알림 링크의 ?status=pending 을 읽어 그 상태만 보인다', async () => {
     await open({ ...ACCOUNT, status: 'pending' }, { url: '/admin/accounts?status=pending' })
-    expect(accountApi.list).toHaveBeenLastCalledWith({ status: 'pending', limit: 50, offset: 0 })
+    expect(accountApi.list).toHaveBeenLastCalledWith({
+      status: 'pending',
+      q: '',
+      limit: 50,
+      offset: 0,
+    })
     expect(screen.getByRole('button', { name: '승인 대기' })).toHaveAttribute(
       'aria-pressed',
       'true',
@@ -93,7 +148,12 @@ describe('계정 관리 · 쪽 넘김과 상태 거르기', () => {
 
     await userEvent.click(screen.getByRole('button', { name: '전체' }))
     await waitFor(() =>
-      expect(accountApi.list).toHaveBeenLastCalledWith({ status: null, limit: 50, offset: 0 }),
+      expect(accountApi.list).toHaveBeenLastCalledWith({
+        status: null,
+        q: '',
+        limit: 50,
+        offset: 0,
+      }),
     )
   })
 })
@@ -127,12 +187,70 @@ describe('계정 관리 · 여러 계정에 메일 쓰기', () => {
     }))
     await userEvent.click(screen.getByRole('button', { name: /「전체」 150명 모두 고르기/ }))
     await screen.findByText('고른 계정 150명')
-    expect(accountApi.list).toHaveBeenCalledWith({ status: null, limit: 100, offset: 0 })
-    expect(accountApi.list).toHaveBeenCalledWith({ status: null, limit: 100, offset: 100 })
+    expect(accountApi.list).toHaveBeenCalledWith({
+      status: null,
+      q: '',
+      limit: 100,
+      offset: 0,
+    })
+    expect(accountApi.list).toHaveBeenCalledWith({
+      status: null,
+      q: '',
+      limit: 100,
+      offset: 100,
+    })
     await userEvent.click(screen.getByRole('button', { name: /메일 주소 복사/ }))
     const copied = String(clipboard.copyText.mock.calls[0]?.[0])
     expect(copied.split('; ')).toHaveLength(150)
     expect(copied.startsWith('user0@corp.example; user1@corp.example')).toBe(true)
+  })
+})
+
+describe('계정 관리 · 비밀번호 초기화와 정지', () => {
+  beforeEach(() => vi.clearAllMocks())
+
+  // 단추 다섯이 나란해 옆 것을 누르기 쉽다 — 누르는 순간 그 사람의 로그인이 모두 끊기고, 옛
+  // 비밀번호는 돌아오지 않는다(ADR 0125).
+  it('초기화는 무엇이 끊기는지 말하고, 확인한 뒤에만 한다', async () => {
+    accountApi.resetPassword.mockResolvedValue({ temporary_password: 'temp-pw-1' })
+    await open()
+    await userEvent.click(screen.getByRole('button', { name: '비밀번호 초기화' }))
+    const dialog = screen.getByRole('dialog', { name: '홍길동(hong) 의 비밀번호를 초기화합니다' })
+    expect(within(dialog).getByText(/열려 있는 로그인이 모두 끊깁니다/)).toBeInTheDocument()
+    await userEvent.click(within(dialog).getByRole('button', { name: '취소' }))
+    expect(accountApi.resetPassword).not.toHaveBeenCalled()
+
+    await userEvent.click(screen.getByRole('button', { name: '비밀번호 초기화' }))
+    await userEvent.click(
+      within(screen.getByRole('dialog')).getByRole('button', { name: '초기화' }),
+    )
+    // 임시 비밀번호는 한 번만 나온다 — 창이 닫혀도 화면이 붙들고 있다.
+    expect(await screen.findByText('temp-pw-1')).toBeInTheDocument()
+    expect(accountApi.resetPassword).toHaveBeenCalledWith('acc-1')
+    await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  })
+
+  it('정지는 연동 토큰까지 막힌다고 말하고, 서버가 막으면 그 말을 창 안에 보인다', async () => {
+    accountApi.suspend.mockRejectedValue(new Error('마지막 시스템 관리자입니다'))
+    await open()
+    // 위의 상태 거르기에도 「정지」 가 있다 — 그 사람의 줄에 있는 것을 누른다.
+    const row = screen.getByRole('row', { name: /홍길동/ })
+    await userEvent.click(within(row).getByRole('button', { name: '정지' }))
+    const dialog = screen.getByRole('dialog', { name: '홍길동(hong) 계정을 정지합니다' })
+    expect(within(dialog).getByText(/액세스 토큰도 함께 막혀/)).toBeInTheDocument()
+    expect(accountApi.suspend).not.toHaveBeenCalled()
+
+    await userEvent.click(within(dialog).getByRole('button', { name: '정지' }))
+    expect(await within(dialog).findByText(/마지막 시스템 관리자입니다/)).toBeInTheDocument()
+    expect(accountApi.suspend).toHaveBeenCalledWith('acc-1')
+  })
+
+  it('활성화는 풀어 주는 일이라 묻지 않는다', async () => {
+    accountApi.activate.mockResolvedValue(ACCOUNT)
+    await open({ ...ACCOUNT, status: 'suspended' })
+    await userEvent.click(screen.getByRole('button', { name: '활성화' }))
+    await waitFor(() => expect(accountApi.activate).toHaveBeenCalledWith('acc-1'))
+    expect(screen.queryByRole('dialog')).toBeNull()
   })
 })
 

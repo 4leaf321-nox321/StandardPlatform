@@ -101,8 +101,11 @@ export function DocumentNames({
     if (!isSystemAdmin(auth?.user)) return null
     return (
       <p className="text-muted-foreground text-xs">
-        본문에 링크 없이 적힌 객체 이름은 찾지 않습니다 — 서버 화면의 「문서 속 이름 찾기」 에서
-        타입을 선택하면 찾습니다.
+        본문에 링크 없이 적힌 객체 이름은 찾지 않습니다 —{' '}
+        <Link to="/admin/ontology/search#mentions" className="underline">
+          온톨로지 › 찾기 설정
+        </Link>
+        의 「문서 속 이름 찾기」 에서 타입을 선택하면 찾습니다.
       </p>
     )
   }

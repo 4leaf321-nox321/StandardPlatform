@@ -275,7 +275,7 @@ export function MigrationApplyView({ result }: { result: MigrationApplyResult })
       )}
       {result.snapshotId && (
         <p className="text-muted-foreground text-xs">
-          적용 직전의 정의를 「온톨로지 › 가져오기」 의 정의 이력에 남겼습니다.
+          적용 직전의 정의를 「온톨로지 › 가져오기·이력」 의 정의 이력에 남겼습니다.
         </p>
       )}
     </div>

@@ -514,3 +514,34 @@ def test_확정_전_제안은_안내문에도_찾기에도_안_실린다(
     finally:
         db.query(PlatformProfile).delete()
         db.commit()
+
+
+def test_기다리는_제안의_수는_목록과_같은_범위다(
+    client: TestClient, admin: Signed, member: Signed, manager: Signed
+) -> None:
+    """온톨로지 메뉴의 「정의 제안」 옆 숫자(ADR 0125) — 목록은 제안마다 계획을 통째로 실어,
+    수를 적자고 부르기에는 무겁다."""
+
+    def count(who: Signed) -> int:
+        got = client.get("/api/ontology/proposals/count", headers=who.headers)
+        assert got.status_code == 200, got.text
+        assert set(got.json()) == {"open"}
+        return int(got.json()["open"])
+
+    everyone = count(admin)
+    assert (count(member), count(manager)) == (0, 0)
+
+    made = [_propose(client, member, {"schema": _schema(f"vendor_{_hex()}")}) for _ in "ab"]
+    assert [one.status_code for one in made] == [201, 201]
+    assert count(admin) == everyone + 2
+    # 시스템 관리자가 아니면 자기가 낸 것만 — 남이 몇 건을 냈는지 말하지 않는다.
+    assert (count(member), count(manager)) == (2, 0)
+
+    # 처리된 것은 세지 않는다.
+    gone = client.post(
+        f"/api/ontology/proposals/{made[0].json()['id']}/withdraw", headers=member.headers
+    )
+    assert gone.status_code == 200, gone.text
+    assert (count(admin), count(member)) == (everyone + 1, 1)
+
+    assert client.get("/api/ontology/proposals/count").status_code == 401

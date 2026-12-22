@@ -16,14 +16,16 @@ export const accountApi = {
   summary: () => api.get<AccountSummary>('/accounts/summary'),
   /**
    * 한 쪽씩 — **전체 수(`total`)와 함께 온다.** 맨 리스트로 받던 때는 처음 50명만 그리고
-   * 끝이었다(서버 상한, 2026-10-08). `status` 를 주면 그 상태만 세고 읽는다.
+   * 끝이었다(서버 상한, 2026-10-08). `status` 를 주면 그 상태만, `q` 를 주면 아이디 · 이름에 그
+   * 말이 든 것만 세고 읽는다.
    */
-  list: (query: { status?: string | null; limit: number; offset: number }) => {
+  list: (query: { status?: string | null; q?: string; limit: number; offset: number }) => {
     const params = new URLSearchParams({
       limit: String(query.limit),
       offset: String(query.offset),
     })
     if (query.status) params.set('status', query.status)
+    if (query.q) params.set('q', query.q)
     return api.get<Page<Account>>(`/accounts?${params}`)
   },
   create: (body: Record<string, unknown>) => api.post<TemporaryPassword>('/accounts', body),

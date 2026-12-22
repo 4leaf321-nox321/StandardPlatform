@@ -5,20 +5,27 @@
  * 아래쪽에만 있으면 찾지 못한다. 못 찾은 사람은 화면을 손으로 옮겨 적는다 — 그 옮겨
  * 적기가 이 기능이 없애려던 일이다. 그래서 제목 줄에 둔다.
  *
- * ## 네 갈래 — 「구조만」 과 「데이터까지」, 각각 엑셀과 JSON
+ * ## 갈래 — 「구조만」 · 「데이터까지」 · 「RDF/OWL」
  *
  *   구조만      정의가 어떻게 생겼나. 작아서 **그 자리에서** 온다
  *   데이터까지  그 안에 무엇이 들어 있나. 타입 수만큼 행을 읽으므로 **작업**이 된다 —
  *               넣고 나서 워커가 만든 파일을 받는다
+ *   RDF/OWL     다른 온톨로지 도구(Protégé · GraphDB · Jena)로 — 정본은 이 플랫폼이고 RDF 는
+ *               사본이다. 「추론 결과」 는 OWL-RL 이 상속 · 역관계 · 이행 관계를 풀어 **새로 생긴
+ *               사실만** 이다(저장된 것과 추론된 것을 가른다)
  *
  * 엑셀은 사람이 읽는 것이고 JSON 은 다시 넣을 수 있는 것이다. 무엇이 다른지 **고르는
  * 자리에 적는다** — 고른 뒤에 알게 되면 파일을 두 번 받는다.
+ *
+ * RDF/OWL 은 「가져오기·이력」 화면 맨 아래에 따로 있었다 — 받으러 온 사람이 가져오기 화면을 열 까닭이
+ * 없어 이리로 옮겼다(ADR 0125).
  */
 
 import { useState } from 'react'
 import { Download, Loader2 } from 'lucide-react'
 
 import { ontologyApi } from '@/modules/ontology/api'
+import { downloadFile } from '@/shared/api/client'
 import { Button } from '@/shared/components/ui/button'
 import {
   DropdownMenu,
@@ -28,6 +35,17 @@ import {
   DropdownMenuSeparator,
   DropdownMenuTrigger,
 } from '@/shared/components/ui/dropdown-menu'
+
+/** RDF 의 세 가지 — 이름 · 주소 · 파일 이름. */
+const RDF_KINDS = [
+  { label: '정의 (OWL)', path: '/rdf/schema', file: 'schema' },
+  { label: '데이터 (객체 · 값 · 관계)', path: '/rdf/data', file: 'data' },
+  { label: '추론 결과 (새로 생긴 사실만)', path: '/rdf/inferred', file: 'inferred' },
+]
+const RDF_FORMATS = [
+  { label: 'Turtle', format: 'ttl' },
+  { label: 'JSON-LD', format: 'jsonld' },
+]
 
 interface Props {
   /** 오류는 화면이 이미 가진 한 자리에 세운다 — 단추 옆에 또 만들지 않는다. */
@@ -94,6 +112,25 @@ export function OntologyExportButton({ onError }: Props) {
         >
           JSON — 정의 · 객체 · 관계 묶음
         </DropdownMenuItem>
+
+        <DropdownMenuSeparator />
+        <DropdownMenuLabel className="text-muted-foreground text-xs font-normal">
+          RDF/OWL — Protégé · GraphDB · Jena 에서 여는 사본
+        </DropdownMenuLabel>
+        {RDF_KINDS.flatMap((kind) =>
+          RDF_FORMATS.map((one) => (
+            <DropdownMenuItem
+              key={`${kind.path}.${one.format}`}
+              onSelect={() =>
+                void run(() =>
+                  downloadFile(`${kind.path}?format=${one.format}`, `${kind.file}.${one.format}`),
+                )
+              }
+            >
+              {one.label} — {kind.label}
+            </DropdownMenuItem>
+          )),
+        )}
       </DropdownMenuContent>
     </DropdownMenu>
   )

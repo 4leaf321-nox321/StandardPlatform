@@ -39,6 +39,9 @@ from app.shared.request_context import (
     get_request_id,
 )
 
+SYSTEM_LABEL = "시스템"
+"""사람이 없는 일(워커 · 스크립트)의 「누가」 — 변경 이력이 이 말로 그것만 거른다."""
+
 # --- 공통 틀이 남기는 일 -----------------------------------------------------
 #
 # **과거형으로 적는다** — 일어난 일의 기록이지 명령이 아니다.
@@ -270,7 +273,7 @@ def _values(
         "actor_id": actor.id if actor else None,
         # **그때의 이름을 박는다.** 계정이 지워지면 누가 했는지 모르게 되는데,
         # 그건 감사 로그가 존재하는 이유와 정면으로 어긋난다.
-        "actor_label": (actor.display_name or actor.email) if actor else "시스템",
+        "actor_label": (actor.display_name or actor.email) if actor else SYSTEM_LABEL,
         # **사람과 통로를 함께 남긴다.** 소유자만 남기면 사람이 넣은 것과 스크립트가
         # 넣은 것이 구별되지 않는다 — 그리고 그 구별이 필요해지는 날은 반드시 온다.
         "actor_client": get_actor_client(),
@@ -385,7 +388,7 @@ def record_rows(
     if not rows or db.info.get(_QUIET):
         return
     actor_id = actor.id if actor else None
-    actor_label = (actor.display_name or actor.email) if actor else "시스템"
+    actor_label = (actor.display_name or actor.email) if actor else SYSTEM_LABEL
     client, token, request_id = get_actor_client(), get_actor_token(), get_request_id()
     db.execute(
         insert(AuditEntry),
@@ -463,7 +466,8 @@ def record_select(
                 fixed("action", action),
                 fixed("actor_id", actor.id if actor else None),
                 fixed(
-                    "actor_label", (actor.display_name or actor.email) if actor else "시스템"
+                    "actor_label",
+                    (actor.display_name or actor.email) if actor else SYSTEM_LABEL,
                 ),
                 fixed("actor_client", get_actor_client()),
                 fixed("actor_token", get_actor_token()),

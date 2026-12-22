@@ -4050,7 +4050,7 @@ def _property_deletion(
     ):
         found.warnings.append(
             "뜻으로 찾기가 이 칸의 글을 읽습니다 — 지우면 그 칸 없이 읽고, 고른 칸이 모두 "
-            "없어지면 그 타입은 뜻으로 찾기에서 멈춥니다(서버 › 뜻으로 찾기에서 칸을 다시 "
+            "없어지면 그 타입은 뜻으로 찾기에서 멈춥니다(온톨로지 › 찾기 설정에서 칸을 다시 "
             "고르세요)."
         )
     flow = flow_services.of_property(db, row.id)

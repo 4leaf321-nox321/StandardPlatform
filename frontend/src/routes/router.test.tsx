@@ -14,6 +14,7 @@ import { describe, expect, it } from 'vitest'
 
 import { router } from '@/routes/router'
 import { NAV_GROUPS } from '@/shared/layout/navigation'
+import { ONTOLOGY_SECTIONS } from '@/shared/layout/places'
 
 interface RouteLike {
   path?: string
@@ -81,10 +82,10 @@ describe('라우터', () => {
     // **줄은 있는데 화면이 없으면 눌렀을 때 「없는 페이지」 로 떨어진다** —
     // 그것은 권한 문제와 구별되지 않는다.
     expect(known).toContain('/admin/ontology')
-    expect(known).toContain('/admin/ontology/groups')
-    expect(known).toContain('/admin/ontology/types')
-    expect(known).toContain('/admin/ontology/interfaces')
-    expect(known).toContain('/admin/ontology/relations')
-    expect(known).toContain('/admin/ontology/import')
+    for (const section of ONTOLOGY_SECTIONS) {
+      expect(known, `${section.label} 의 화면이 없습니다`).toContain(
+        `/admin/ontology/${section.path}`,
+      )
+    }
   })
 })

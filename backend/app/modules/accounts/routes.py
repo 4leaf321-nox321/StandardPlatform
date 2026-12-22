@@ -68,6 +68,7 @@ def account_summary(
 @router.get("", response_model=Page[AccountOut])
 def list_accounts(
     status: str | None = Query(default=None, pattern="^(pending|active|suspended)$"),
+    q: str | None = Query(default=None, max_length=100, description="아이디 · 이름의 일부"),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
     _: User = Depends(require_system_admin),
@@ -79,10 +80,10 @@ def list_accounts(
     없어서다. 그리고 목록은 잘렸다는 말을 안 하므로 관리자는 그것이 전부라고 읽었다
     (2026-10-08).
     """
-    users = services.list_accounts(db, status=status, limit=limit, offset=offset)
+    users = services.list_accounts(db, status=status, q=q, limit=limit, offset=offset)
     return Page[AccountOut](
         items=[services.account_out(db, user) for user in users],
-        total=services.count_accounts(db, status=status),
+        total=services.count_accounts(db, status=status, q=q),
         limit=limit,
         offset=offset,
     )

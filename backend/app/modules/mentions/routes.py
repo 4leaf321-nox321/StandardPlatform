@@ -98,7 +98,8 @@ def decide(
 def get_targets(
     _: User = Depends(require_system_admin), db: Session = Depends(get_db)
 ) -> TargetsOut:
-    """서버 화면의 「문서 속 이름 찾기」 — 축 타입마다 켬 · 이름 · 수, 지난 차례."""
+    """온톨로지 › 찾기 설정의 「문서 속 이름 찾기」 — 축 타입마다 켬 · 이름 · 수, 지난
+    차례."""
     return services.target_states(db)
 
 

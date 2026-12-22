@@ -6,31 +6,39 @@
  * 셋을 따로 두면 아무도 다 보지 않는다. 그리고 문제가 났을 때 첫 물음은 언제나
  * "지금 서버 버전이 뭐냐" 와 "어느 DB 를 보고 있냐" 다.
  *
- * 넷째 물음 **「어디가 느린가」** 는 탭으로 둔다(ADR 0026) — 기간을 묶어 세는 집계라 열 때만
- * 부른다. 홈의 「남은 일」 이 `?tab=performance` 로 바로 연다.
+ * 그 셋이 「상태」 탭이다. 넷째 물음 **「어디가 느린가」** 는 따로 둔다(ADR 0026) — 기간을 묶어 세는
+ * 집계라 열 때만 부른다. 홈의 「남은 일」 이 `?tab=performance` 로 바로 연다.
  *
- * 「AI 호출 예시」(ADR 0111)도 탭이다 — 사람이 맞다고 한 「질문 → 호출」 을 보고
- * 삭제한다(`?tab=examples`).
+ * ## 설정은 상태와 섞지 않는다(ADR 0125)
+ *
+ * 설정 일곱 가지가 상태 아래 한 줄로 쌓이던 때는 화면이 다섯 장 길이였고, 「자동 파이프라인」 은 네 장을
+ * 내려가야 나왔다(2026-12-22). 그래서 **누가 왜 여는가**로 가른다.
+ *
+ *   포털 연결   포털 담당과 맞추는 것 — 로그인 · 게이트웨이 위임 · 자동 파이프라인
+ *   AI 활용     AI 가 이 설치를 어떻게 쓰는가 — 자기소개 · 호출 예시 · 활용 현황
+ *
+ * 타입마다 정하는 것(뜻으로 찾기 · 문서 속 이름 찾기)은 서버의 일이 아니라 정의의 일이라 「온톨로지 ›
+ * 찾기 설정」 에 있다. 탭의 이름은 `shared/layout/places.ts` 가 정본이다 — 「메뉴 찾기」 가 같은 것을 쓴다.
  */
 
-import { useState } from 'react'
-import { useSearchParams } from 'react-router-dom'
+import { useRef, useState } from 'react'
+import { Link, Navigate, useLocation, useSearchParams } from 'react-router-dom'
 
 import { api } from '@/shared/api/client'
 import type { ExtensionState, ServerStatus } from '@/shared/api/types'
 import { missingExtensions, useEnabledExtensions, useExtensionsReload } from '@/extensions'
-import { useAuth } from '@/shared/auth/AuthContext'
-import { isSystemAdmin } from '@/shared/auth/roles'
 import { APP_NAME } from '@/shared/branding'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { PageHeader } from '@/shared/components/PageHeader'
 import { Button } from '@/shared/components/ui/button'
+import { useHashScroll } from '@/shared/hooks/useHashScroll'
 import { useResource } from '@/shared/hooks/useResource'
+import { SERVER_TABS, isServerTab, serverTabOf } from '@/shared/layout/places'
+import type { ServerTab } from '@/shared/layout/places'
 import { shownDateTime } from '@/shared/lib/datetime'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/shared/components/ui/tabs'
+import { AiUsage } from '@/modules/objects/AiUsage'
 import { CallExamples } from '@/modules/aiexamples/CallExamples'
-import { SemanticPanel } from '@/modules/semantic/SemanticPanel'
-import { MentionTargetsPanel } from '@/modules/mentions/MentionTargetsPanel'
 import { AutopipePanel } from '@/modules/autopipe/AutopipePanel'
 import { PlatformProfile } from '@/modules/server/PlatformProfile'
 import { PortalLogin } from '@/modules/server/PortalLogin'
@@ -72,12 +80,15 @@ function Extensions() {
   }
 
   return (
-    <section className="space-y-3">
+    <section id="extensions" className="scroll-mt-4 space-y-3">
       <h2 className="text-base font-semibold">확장 모듈</h2>
       <p className="text-muted-foreground text-sm">
         이 번들에 들어 있는 확장입니다. 비활성화하면 그 확장의 <b>메뉴 그룹 · 화면 · API 가 바로</b>{' '}
-        사라지고 <b>자료는 남습니다</b> — 다시 활성화하면 그대로입니다. 활성화 · 비활성화 기록은
-        관리 › 감사 기록에서 <code>extension.toggle</code> 로 조회합니다.
+        사라지고 <b>자료는 남습니다</b> — 다시 활성화하면 그대로입니다. 누가 언제 바꿨는지는{' '}
+        <Link to="/audit?action=extension.toggle" className="underline underline-offset-4">
+          변경 이력
+        </Link>
+        에 남습니다.
       </p>
       <ErrorNotice error={failed ?? list.error} />
       {list.data?.length === 0 ? (
@@ -116,12 +127,19 @@ function Extensions() {
 
 export default function ServerPage() {
   const [params, setParams] = useSearchParams()
+  const { hash } = useLocation()
+  const body = useRef<HTMLDivElement>(null)
+  useHashScroll(body)
+
   const asked = params.get('tab')
-  const tab = asked === 'performance' || asked === 'examples' ? asked : 'status'
+  // 「AI 호출 예시」 가 제 탭이던 때의 주소 — 문서와 사람의 즐겨찾기에 남아 있다.
+  if (asked === 'examples') return <Navigate to="?tab=ai#call-examples" replace />
+  // 탭이 빠진 주소라도 `#자리` 가 있으면 그것이 든 탭을 연다 — 없는 칸으로 내려가려다 만다.
+  const tab: ServerTab = isServerTab(asked) ? asked : (serverTabOf(hash) ?? 'status')
 
   return (
-    <div className="space-y-6">
-      <PageHeader title="서버" description="이 설치의 상태입니다." />
+    <div className="space-y-6" ref={body}>
+      <PageHeader title="서버" description="이 설치의 상태와, 포털 · AI 와의 연결입니다." />
       <Tabs
         value={tab}
         onValueChange={(next) =>
@@ -129,9 +147,11 @@ export default function ServerPage() {
         }
       >
         <TabsList>
-          <TabsTrigger value="status">상태</TabsTrigger>
-          <TabsTrigger value="performance">느린 요청 · 큰 응답</TabsTrigger>
-          <TabsTrigger value="examples">AI 호출 예시</TabsTrigger>
+          {Object.entries(SERVER_TABS).map(([value, label]) => (
+            <TabsTrigger key={value} value={value}>
+              {label}
+            </TabsTrigger>
+          ))}
         </TabsList>
         <TabsContent value="status" className="pt-4">
           <ServerStatusTab />
@@ -142,8 +162,23 @@ export default function ServerPage() {
             initialSort={sortOf(params.get('sort'))}
           />
         </TabsContent>
-        <TabsContent value="examples" className="pt-4">
-          <CallExamples />
+        <TabsContent value="portal" className="space-y-8 pt-4">
+          <div id="portal-login" className="scroll-mt-4">
+            <PortalLogin />
+          </div>
+          {/* 자동 파이프라인(ADR 0124) — 포털의 엔진이 해석 결과를 적는 설정. */}
+          <div id="autopipe" className="scroll-mt-4">
+            <AutopipePanel />
+          </div>
+        </TabsContent>
+        <TabsContent value="ai" className="space-y-8 pt-4">
+          {/* AI 가 먼저 읽는 것부터 — 자기소개로 「여기 물을까」 를 정하고, 예시로 부르는 법을
+              배우고, 그 결과가 활용 현황이다. */}
+          <PlatformProfile />
+          <div id="call-examples" className="scroll-mt-4">
+            <CallExamples />
+          </div>
+          <AiUsage />
         </TabsContent>
       </Tabs>
     </div>
@@ -151,7 +186,6 @@ export default function ServerPage() {
 }
 
 function ServerStatusTab() {
-  const { user } = useAuth()
   const enabled = useEnabledExtensions()
   const status = useResource(() => api.get<ServerStatus>('/server/status'), [])
 
@@ -326,23 +360,20 @@ function ServerStatusTab() {
         )}
       </dl>
 
-      {isSystemAdmin(user) && <PlatformProfile />}
+      {/* 「뜻으로 찾기」 가 준비됐는지는 위의 상태가 말하고, 무엇을 찾을지는 여기서 정하지 않는다. */}
+      <p className="text-muted-foreground text-sm">
+        뜻으로 찾을 타입과 문서에서 이름을 찾을 타입은{' '}
+        <Link to="/admin/ontology/search" className="underline underline-offset-4">
+          온톨로지 › 찾기 설정
+        </Link>
+        에서 선택합니다.
+      </p>
 
-      {isSystemAdmin(user) && <SemanticPanel />}
+      <OrphanFiles />
 
-      {/* 문서 속 이름 찾기(ADR 0122) — 어느 축 타입의 어느 이름을 문서에서 찾을지. */}
-      {isSystemAdmin(user) && <MentionTargetsPanel />}
+      <Extensions />
 
-      {isSystemAdmin(user) && <OrphanFiles />}
-
-      {isSystemAdmin(user) && <Extensions />}
-
-      {isSystemAdmin(user) && <PortalLogin />}
-
-      {/* 자동 파이프라인(ADR 0124) — 포털의 엔진이 해석 결과를 적는 설정. */}
-      {isSystemAdmin(user) && <AutopipePanel />}
-
-      <section className="space-y-3">
+      <section id="stats" className="scroll-mt-4 space-y-3">
         <h2 className="text-base font-semibold">쌓인 것</h2>
         {/* 도메인이 `shared/extensions.py` 에 등록한 만큼 늘어난다 — 이 화면은
             무엇이 올지 모르고, 몰라도 된다. */}
@@ -381,7 +412,7 @@ function OrphanFiles() {
   }
 
   return (
-    <section className="space-y-2">
+    <section id="file-store" className="scroll-mt-4 space-y-2">
       <h2 className="text-base font-semibold">첨부 저장소</h2>
       <p className="text-muted-foreground text-sm">
         첨부를 삭제하면 기록만 삭제하고 파일은 남깁니다(같은 파일을 다른 첨부가 사용할 수 있습니다).

@@ -41,6 +41,8 @@ import {
 import type { LucideIcon } from 'lucide-react'
 
 import { iconOf } from '@/shared/icons'
+import { ONTOLOGY_PLACES, QUALITY_PLACES, SERVER_PLACES } from '@/shared/layout/places'
+import type { NavPlace } from '@/shared/layout/places'
 
 /** 소속 부서를 아직 모를 때 쓰는 임시 slug. 설치 스크립트가 만드는 뿌리 부서다. */
 export const DEFAULT_WORKSPACE = 'hq'
@@ -76,6 +78,10 @@ export interface NavItem {
   summary?: string
   /** 이름 옆의 작은 표 — 기록 타입이면 「기록」(ADR 0011). */
   badge?: string
+  /** 달리 부르는 말 — 사이드바에는 안 서고 「메뉴 찾기」 가 이 말로도 찾는다. */
+  keywords?: string[]
+  /** 화면 안쪽의 자리(탭 · 칸) — 역시 「메뉴 찾기」 만 본다(`places.ts`). */
+  places?: NavPlace[]
 }
 
 /** 서버가 주는 동적 묶음 (`modules/ontology/api` 의 NavGroupNode 와 짝). */
@@ -140,8 +146,13 @@ export const NAV_GROUPS: NavGroup[] = [
       { label: '알림', icon: Bell, to: '/notifications' },
       // **뒤에서 도는 일이 어디까지 됐나.** 일괄 입력는 올린 순간 작업이 되고, 대화상자를
       // 닫아도 계속된다 — 그 진행과 실패 이유를 볼 자리가 없으면 「대기」 가 영영 대기다.
-      { label: '작업', icon: ListChecks, to: '/jobs' },
-      { label: '내 정보', icon: UserCog, to: '/me' },
+      { label: '작업', icon: ListChecks, to: '/jobs', keywords: ['진행 상황', '적용 대기'] },
+      {
+        label: '내 정보',
+        icon: UserCog,
+        to: '/me',
+        keywords: ['액세스 토큰', 'PAT', 'MCP 연결'],
+      },
     ],
   },
   {
@@ -182,10 +193,13 @@ export const NAV_GROUPS: NavGroup[] = [
       {
         // **기록만 쌓이고 볼 자리가 없으면 자산이 아니다.** 여기에는 생성·
         // 수정·삭제가 없다 — 고칠 수 있으면 감사가 아니다.
+        //
+        // **「관리」 로 옮기지 않는다**(ADR 0125) — 부서 관리자도 자기 부서의 기록을 본다.
         label: '변경 이력',
         icon: ScrollText,
         to: '/audit',
         audience: 'manager',
+        keywords: ['감사 기록', '감사 로그', '누가 바꿨나'],
       },
       {
         // **나빠지고 있으면 어딘가에 떠야 한다.** 검증은 넣을 때만 걸리고, 그 뒤에
@@ -195,6 +209,8 @@ export const NAV_GROUPS: NavGroup[] = [
         icon: ShieldCheck,
         to: '/quality',
         audience: 'manager',
+        keywords: ['중복', '필수값'],
+        places: QUALITY_PLACES,
       },
       {
         // **사람이 판단할 일을 한 곳에서, 한꺼번에**(ADR 0027). 별칭 후보 · 검수 대기 별칭 ·
@@ -204,6 +220,7 @@ export const NAV_GROUPS: NavGroup[] = [
         icon: Inbox,
         to: '/review',
         audience: 'manager',
+        keywords: ['별칭 후보', '병합 후보', '제안된 관계', '정의 제안'],
       },
     ],
   },
@@ -211,16 +228,30 @@ export const NAV_GROUPS: NavGroup[] = [
     title: '관리',
     audience: 'system_admin',
     items: [
-      { label: '계정', icon: UserCog, to: '/admin/accounts', audience: 'system_admin' },
+      {
+        label: '계정',
+        icon: UserCog,
+        to: '/admin/accounts',
+        audience: 'system_admin',
+        keywords: ['가입 승인', '비밀번호 초기화', '시스템 관리자 지정', '토큰 폐기'],
+      },
       // **전사 부서 목록이다.** 위 '내 부서' 와 헷갈리지 않게 이름을 가른다 —
       // 이쪽은 부서를 만들고 고치는 자리고, 저쪽은 내 부서의 일이다.
-      { label: '부서 정보', icon: Building2, to: '/admin/workspaces', audience: 'system_admin' },
+      {
+        label: '부서 정보',
+        icon: Building2,
+        to: '/admin/workspaces',
+        audience: 'system_admin',
+        keywords: ['조직도', '자료 이동'],
+      },
       // **도메인을 정의하는 자리.** 타입을 만들면 위 묶음과 화면이 여기서 생긴다.
       {
         label: '온톨로지',
         icon: Boxes,
         to: '/admin/ontology',
         audience: 'system_admin',
+        keywords: ['정의 내보내기', 'RDF', 'OWL'],
+        places: ONTOLOGY_PLACES,
       },
       // **조직의 정형 배치.** 틀은 시스템 관리자가, 장표는 누구나(ADR 0037).
       {
@@ -229,23 +260,22 @@ export const NAV_GROUPS: NavGroup[] = [
         to: '/admin/slide-templates',
         audience: 'system_admin',
       },
-      { label: '서버', icon: Server, to: '/admin/server', audience: 'system_admin' },
-      // **이 설치가 그릴 수 있는 그림 전부.** 없으면 도메인을 얹는 사람이 차트
-      // 라이브러리를 제 손으로 부르게 되고, 그때부터 축 색과 범례 규칙이 갈린다.
       {
-        label: '차트 보기',
-        icon: ChartColumn,
-        to: '/admin/charts',
+        label: '서버',
+        icon: Server,
+        to: '/admin/server',
         audience: 'system_admin',
+        places: SERVER_PLACES,
       },
       // 바뀐 것을 바깥에 알리는 자리 — 감사 기록에 남는 변경이 곧 이벤트다.
       { label: '웹훅', icon: Webhook, to: '/admin/webhooks', audience: 'system_admin' },
-      // 바깥 시스템(OData)에서 읽어 채우는 자리 — 웹훅의 반대 방향.
+      // 바깥 시스템에서 읽어 채우는 자리 — 웹훅의 반대 방향.
       {
         label: '데이터 소스',
         icon: DatabaseZap,
         to: '/admin/datasources',
         audience: 'system_admin',
+        keywords: ['코어 구독', '동기화', 'OData', 'REST'],
       },
       // 데이터만 다른 인스턴스로 옮기는 자리 — 꾸러미 하나로 내보내고, 받는 쪽이 미리 보고 적용한다
       // (ADR 0104). DB 통째(덤프 · 복구)도, 계속 따라가는 길(코어 구독)도 아니다.
@@ -253,6 +283,16 @@ export const NAV_GROUPS: NavGroup[] = [
         label: '데이터 이관',
         icon: PackageOpen,
         to: '/admin/migration',
+        audience: 'system_admin',
+        keywords: ['이관 꾸러미'],
+      },
+      // **이 설치가 그릴 수 있는 그림 전부.** 없으면 도메인을 얹는 사람이 차트
+      // 라이브러리를 제 손으로 부르게 되고, 그때부터 축 색과 범례 규칙이 갈린다. 코드 예시가 실린
+      // 개발자의 문서라 맨 뒤다 — 운영하는 사람이 날마다 보는 것이 앞선다.
+      {
+        label: '차트 보기',
+        icon: ChartColumn,
+        to: '/admin/charts',
         audience: 'system_admin',
       },
     ],

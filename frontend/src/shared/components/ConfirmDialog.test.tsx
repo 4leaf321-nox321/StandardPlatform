@@ -36,4 +36,30 @@ describe('확인 창', () => {
     expect(screen.getByRole('heading', { name: 'B 삭제' })).toBeInTheDocument()
     expect(screen.queryByText('A 는 쓰이고 있어 삭제할 수 없습니다')).toBeNull()
   })
+
+  it('사라지는 동안에도 열려 있던 말을 보인다 — 부르는 쪽은 대상을 비우며 닫는다', () => {
+    // 창은 닫히는 애니메이션이 끝날 때까지 남아 있다. jsdom 에는 애니메이션이 없어 그 이름만 흉내 낸다 —
+    // 브라우저처럼 **읽을 때마다** 지금의 것을 답한다(창은 열릴 때 받은 스타일을 닫힐 때 다시 읽는다).
+    const real = window.getComputedStyle.bind(window)
+    const styles = vi.spyOn(window, 'getComputedStyle').mockImplementation(
+      (node, pseudo) =>
+        new Proxy(real(node, pseudo), {
+          get: (target, key) =>
+            key === 'animationName'
+              ? node.getAttribute('data-state') === 'closed'
+                ? 'exit'
+                : 'enter'
+              : Reflect.get(target, key, target),
+        }),
+    )
+    try {
+      const nobody = undefined as { name: string } | undefined
+      const { rerender } = render(dialog(true, '홍길동 을(를) 제외합니다', vi.fn()))
+      rerender(dialog(false, `${nobody?.name} 을(를) 제외합니다`, vi.fn()))
+      expect(screen.getByText('홍길동 을(를) 제외합니다')).toBeInTheDocument()
+      expect(screen.queryByText(/undefined/)).toBeNull()
+    } finally {
+      styles.mockRestore()
+    }
+  })
 })

@@ -156,8 +156,11 @@ export default function OntologyCorePage() {
             </Table>
           )}
           <p className="text-muted-foreground text-sm">
-            공개 · 해제 기록은 관리 › 감사 기록에서 <code>ontology.type.core</code> 로 조회합니다 —
-            <b>언제 누가 공개했는지</b>는 이 목록이 아니라 그 기록이 답합니다.
+            <b>언제 누가 공개했는지</b>는 이 목록이 아니라{' '}
+            <Link to="/audit?action=ontology.type.core" className="underline underline-offset-4">
+              변경 이력의 「코어 공개 변경」
+            </Link>
+            이 답합니다.
           </p>
         </TabsContent>
 
@@ -166,8 +169,12 @@ export default function OntologyCorePage() {
             코어를 조회할 수 있는 <b>유효한 토큰</b>입니다. <b>전체 읽기</b>로 표시된 토큰은 범위가{' '}
             <code>read</code> 라 코어 외 자료도 조회합니다 — 외부 시스템에는 <code>core:read</code>{' '}
             범위로 발급하십시오. 연동을 중단하려면 해당 토큰을 <b>폐기</b>합니다 — 계정은 그대로 두고
-            해당 토큰만 사용할 수 없게 되며, 사유는 감사 기록(<code>account.token_revoked</code>)과
-            토큰 주인의 알림에 표시됩니다. 계정별 토큰 전체는 관리 › 계정의 「토큰」 에서 확인합니다.
+            해당 토큰만 사용할 수 없게 되며, 사유는{' '}
+            <Link to="/audit?action=account.token_revoked" className="underline underline-offset-4">
+              변경 이력
+            </Link>
+            과 토큰 주인의 알림에 표시됩니다. 계정별 토큰 전체는 관리 › 계정의 「토큰」 에서
+            확인합니다.
           </p>
           {data.consumers.length === 0 ? (
             <EmptyState
@@ -248,8 +255,11 @@ export default function OntologyCorePage() {
         <TabsContent value="recent" className="space-y-2 pt-4">
           <p className="text-muted-foreground text-sm">
             변경분이 <b>없는 조회는 기록하지 않습니다</b> — 야간 조회마다 기록하면 이 목록은 곧
-            확인되지 않습니다. 전체 이력은 관리 › 감사 기록에서 <code>core.pull</code> 로
-            조회합니다.
+            확인되지 않습니다. 여기는 최근 것만이고, 전체는{' '}
+            <Link to="/audit?action=core.pull" className="underline underline-offset-4">
+              변경 이력의 「코어 조회」
+            </Link>
+            에 있습니다.
           </p>
           {data.recent.length === 0 ? (
             <EmptyState

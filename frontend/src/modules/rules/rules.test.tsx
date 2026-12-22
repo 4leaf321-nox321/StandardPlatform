@@ -369,7 +369,7 @@ describe('객체 상세의 위반 띠', () => {
 })
 
 describe('정의 › 타입의 데이터 규칙', () => {
-  it('그 타입의 규칙을 수와 함께, 없으면 아무것도', async () => {
+  it('그 타입의 규칙을 수와 함께, 없으면 추가하는 길을', async () => {
     const { TypeRules } = await import('@/modules/rules/TypeRules')
     ruleApi.list.mockResolvedValue({ rules: [rule()], can_create: true })
     const { unmount } = render(
@@ -382,13 +382,15 @@ describe('정의 › 타입의 데이터 규칙', () => {
     expect(ruleApi.list).toHaveBeenCalledWith('part')
     unmount()
 
+    // 탭 하나를 차지하므로 비워 두면 고장으로 읽힌다 — 규칙은 여기가 아니라 목록에서 만든다.
     ruleApi.list.mockResolvedValue({ rules: [], can_create: true })
-    const { container } = render(
+    render(
       <MemoryRouter>
         <TypeRules typeSlug="bolt" />
       </MemoryRouter>,
     )
-    await waitFor(() => expect(ruleApi.list).toHaveBeenCalledWith('bolt'))
-    expect(container).toBeEmptyDOMElement()
+    expect(await screen.findByText(/이 타입에는 데이터 규칙이 없습니다/)).toBeInTheDocument()
+    expect(screen.getByRole('link', { name: '이 타입의 목록' })).toHaveAttribute('href', '/o/bolt')
+    expect(ruleApi.list).toHaveBeenCalledWith('bolt')
   })
 })

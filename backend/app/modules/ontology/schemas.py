@@ -1086,6 +1086,11 @@ class ProposalRequest(BaseModel):
     """근거 문서 · 대화 — 파일 이름 · 주소."""
 
 
+class ProposalCountOut(BaseModel):
+    open: int
+    """처리(적용 · 거절)를 기다리는 제안의 수."""
+
+
 class ProposalOut(BaseModel):
     id: uuid.UUID
     status: str

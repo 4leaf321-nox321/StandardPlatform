@@ -11,6 +11,7 @@
     첨부 올리기 · 떼기   -> attachment_owner 그 자리가 있나 · 고칠 수 있나 · 무엇만 받나
     첨부 목록 · 내려받기 -> attachment_reader 그 자료를 지금 볼 수 있나
     변경 이력(감사) 목록 -> audit_view      보는 사람이 못 볼 것(가린 칸 · 못 보는 객체의 이름)
+    변경 이력의 「한 일」 -> audit_actions   이 모듈이 남기는 일의 이름(코드 → 사람이 읽는 말)
     객체 병합           -> object_merge     진 쪽을 가리키던 이 모듈의 행을 이긴 쪽으로
 
 ## 왜 레지스트리인가
@@ -251,6 +252,20 @@ class AuditView:
 #: (db, 보는 사람, 감사 기록들) -> 기록 id → 보일 모양. **손댈 것이 있는 기록만** 싣는다.
 AuditViewProvider = Callable[[Session, User, Sequence[Any]], dict[uuid.UUID, AuditView]]
 
+
+@dataclass(frozen=True)
+class AuditActions:
+    """변경 이력의 「한 일」 이름 한 묶음(ADR 0125) — `object.create` 같은 코드를 사람이 읽는
+    말로. 코어의 것은 `modules/audit/labels.py` 에 있고, 확장은 자기 것을 등록한다(코어는
+    확장이 남기는 일을 모른다)."""
+
+    key: str
+    """거르기에 쓰는 이름 — `/audit/entries?group=<key>`."""
+    label: str
+    actions: Mapping[str, str]
+    """일 코드 → 이름. **지금은 안 남기는 옛 코드도 지우지 않는다** — 기록은 남아 있다."""
+
+
 _maintenance: list[MaintenanceProvider] = []
 _stats: list[StatProvider] = []
 _references: list[ReferenceProvider] = []
@@ -259,6 +274,7 @@ _temporal: list[TemporalProvider] = []
 _attachment_owners: dict[str, AttachmentOwnerProvider] = {}
 _attachment_readers: dict[str, AttachmentReaderProvider] = {}
 _audit_views: list[AuditViewProvider] = []
+_audit_actions: dict[str, AuditActions] = {}
 _profile: list[Callable[[Session], list[ProfileFact]]] = []
 #: 확장이 코드 · 설정에서 slug · 키를 글자로 쓰는 타입 — slug → 까닭(ADR 0093).
 _type_guards: list[Callable[[Session], dict[str, str]]] = []
@@ -457,6 +473,16 @@ def audit_views(db: Session, viewer: User, rows: Sequence[Any]) -> dict[uuid.UUI
     for provider in _audit_views:
         out.update(provider(db, viewer, rows))
     return out
+
+
+def register_audit_actions(group: AuditActions) -> None:
+    """확장이 남기는 일의 이름 — 등록하지 않으면 변경 이력이 코드(`<확장>.row.update`)를
+    그대로 보여 준다."""
+    _audit_actions[group.key] = group
+
+
+def audit_actions() -> list[AuditActions]:
+    return list(_audit_actions.values())
 
 
 def has_temporal_source() -> bool:

@@ -59,7 +59,8 @@ class DocumentNamesOut(BaseModel):
     """찾아 본 판 — 지금 판과 다르면 다음 차례(1분 안)에 다시 찾는다."""
     scanned_at: datetime | None
     enabled: bool
-    """이름을 찾을 타입이 하나라도 있나 — 없으면 시스템 관리자가 서버 화면에서 선택한다."""
+    """이름을 찾을 타입이 하나라도 있나 — 없으면 시스템 관리자가 온톨로지 › 찾기 설정에서
+    선택한다."""
     can_scan: bool
     """「지금 찾기」 를 할 수 있나 — 이 문서를 수정할 수 있는 사람."""
     rows: list[NameLinkOut]
@@ -173,7 +174,7 @@ class DocumentScanOut(DocumentNamesOut):
 
 
 class TargetsOut(BaseModel):
-    """서버 화면의 「문서 속 이름 찾기」."""
+    """온톨로지 › 찾기 설정의 「문서 속 이름 찾기」."""
 
     types: list[TargetStateOut]
     documents: int

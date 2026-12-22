@@ -2,8 +2,8 @@
  * 정의 › 타입의 「상태 흐름」(ADR 0121) — 그 타입의 선택 속성에 둔 흐름(AI 스키마의 `flows` 와 같은
  * 것)과 「상태 흐름 추가…」.
  *
- * 값 하나를 고르는 선택 속성이 없으면 아무것도 그리지 않는다 — 곁가지라 창의 본일을 가리지 않는다.
- * 원천이 관리하는 타입(허브 · 확장)에서는 볼 수만 있다.
+ * 원천이 관리하는 타입(허브 · 확장)에서는 볼 수만 있다. 둘 수 있는 속성이 없으면 무엇이 있어야
+ * 하는지 적는다 — 탭 하나를 차지하므로 아무것도 안 그리면 고장으로 읽힌다(ADR 0125).
  */
 
 import { useState } from 'react'
@@ -48,10 +48,20 @@ export function TypeFlows({
   )
   const free = candidates.filter((one) => !taken.has(one.key))
   if (found.error) return <ErrorNotice error={found.error} />
-  if (flows.length === 0 && (readOnly || free.length === 0)) return null
+  if (!found.data) return null
+  if (flows.length === 0 && (readOnly || free.length === 0)) {
+    return (
+      <p className="text-muted-foreground text-sm">
+        이 타입에는 상태 흐름이 없습니다.{' '}
+        {readOnly
+          ? '원천이 관리하는 타입이라 여기서는 추가하지 않습니다.'
+          : '흐름은 값 하나를 고르는 「선택」 속성(고를 값 둘 이상)에 둡니다 — 「속성」 탭에서 그런 속성을 먼저 추가하세요.'}
+      </p>
+    )
+  }
 
   return (
-    <section className="space-y-2 border-t pt-3">
+    <section className="space-y-2">
       <div className="flex items-center justify-between gap-2">
         <h3 className="text-sm font-medium">상태 흐름 {flows.length > 0 && `${flows.length}개`}</h3>
         {!readOnly && free.length > 0 && (

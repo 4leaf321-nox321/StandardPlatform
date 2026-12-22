@@ -49,6 +49,9 @@
 }
 
 :root {
+    /* 브라우저가 그리는 것(스크롤 막대 · 날짜 칸의 달력 그림 · 고르는 목록)의 밝기. 안 적으면 어두운
+       화면에서도 밝은 것이 온다 — 스크롤 막대가 하얗고, 달력 그림은 검은 바탕에 검게 묻힌다. */
+    color-scheme: light;
     --background: oklch(1 0 0);
     --foreground: oklch(0.145 0 0);
     --card: oklch(1 0 0);
@@ -84,6 +87,7 @@
 }
 
 .dark {
+    color-scheme: dark;
     --background: oklch(0.145 0 0);
     --foreground: oklch(0.985 0 0);
     --card: oklch(0.205 0 0);

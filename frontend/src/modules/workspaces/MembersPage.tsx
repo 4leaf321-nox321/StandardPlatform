@@ -9,9 +9,11 @@ import { useState } from 'react'
 import { useParams } from 'react-router-dom'
 
 import { workspaceApi } from '@/modules/workspaces/api'
+import type { Member } from '@/modules/workspaces/api'
 import { ApiError } from '@/shared/api/client'
 import { useAuth } from '@/shared/auth/AuthContext'
 import { isManagerOf } from '@/shared/auth/roles'
+import { ConfirmDialog } from '@/shared/components/ConfirmDialog'
 import { EmptyState } from '@/shared/components/EmptyState'
 import { ErrorNotice } from '@/shared/components/ErrorNotice'
 import { PageHeader } from '@/shared/components/PageHeader'
@@ -38,7 +40,7 @@ import { shownDate } from '@/shared/lib/datetime'
 
 /**
  * **부서마다 화면을 새로 세운다.** 헤더의 부서 고르개는 `/w/A/members` → `/w/B/members` 로 같은 화면을
- * 다시 쓰는데, 그러면 B 의 응답이 오기 전까지 A 의 멤버 줄에 B 의 권한이 붙어 역할 바꾸기 · 빼기가
+ * 다시 쓰는데, 그러면 B 의 응답이 오기 전까지 A 의 멤버 줄에 B 의 권한이 붙어 역할 바꾸기 · 제외가
  * B 로 나갔다(두 부서에 다 든 사람이면 B 에서 실제로 빠진다).
  */
 export default function MembersPage() {
@@ -52,6 +54,9 @@ function Members() {
   const list = useResource(() => workspaceApi.members(slug), [slug])
   const [email, setEmail] = useState('')
   const [error, setError] = useState<ApiError | Error | null>(null)
+  // **누르자마자 빠지지 않는다**(ADR 0125) — 그 사람은 그 순간부터 부서의 자료를 고치지 못하는데,
+  // 줄이 사라질 뿐이라 잘못 누른 사람은 누구를 뺐는지도 모른다.
+  const [removing, setRemoving] = useState<Member | null>(null)
 
   // **고칠 수 없는 사람에게 단추를 보이지 않는다.** 판정은 서버가 하지만, 눌러
   // 보고 403 을 아는 화면은 "할 수 있는 일" 을 알려 주지 못한다.
@@ -147,12 +152,8 @@ function Members() {
                 <TableCell>{shownDate(one.joined_at)}</TableCell>
                 <TableCell className="text-right">
                   {canEdit && (
-                    <Button
-                      variant="ghost"
-                      size="sm"
-                      onClick={() => act(() => workspaceApi.removeMember(slug, one.user_id))}
-                    >
-                      빼기
+                    <Button variant="ghost" size="sm" onClick={() => setRemoving(one)}>
+                      제외
                     </Button>
                   )}
                 </TableCell>
@@ -161,6 +162,30 @@ function Members() {
           </TableBody>
         </Table>
       )}
+
+      <ConfirmDialog
+        open={removing !== null}
+        title={`${removing?.display_name}(${removing?.email}) 을(를) 이 부서에서 제외합니다`}
+        description={
+          <>
+            {removing?.role === 'manager'
+              ? '이 부서의 자료와 멤버를 더 이상 수정할 수 없고, '
+              : '이 부서의 이름으로 기록을 추가할 수 없고, '}
+            이 부서만 볼 수 있게 한 자료도 보지 못하게 됩니다. 계정과 그 사람이 만든 자료는
+            그대로이며, 아이디로 다시 추가할 수 있습니다.
+            {removing?.role === 'manager' &&
+              ' 부서의 마지막 관리자는 제외되지 않습니다 — 다른 사람을 먼저 관리자로 지정하세요.'}
+          </>
+        }
+        confirmLabel="제외"
+        destructive
+        onConfirm={async () => {
+          if (!removing) return
+          await workspaceApi.removeMember(slug, removing.user_id)
+          list.reload()
+        }}
+        onClose={() => setRemoving(null)}
+      />
     </div>
   )
 }

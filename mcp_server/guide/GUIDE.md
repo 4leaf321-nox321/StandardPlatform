@@ -63,7 +63,7 @@ GUIDE_VERSION: 2026-12-19a
 | **비슷한 과거 사례** — 「이 이슈와 비슷한 보고」 「이 부품 · 메커니즘 조합을 다룬 것」 | `objects_similar(type_slug, object_id=)` 또는 `tags={참조 칸: [id]}` | 축 태그가 겹친 것 — 드문 태그가 겹칠수록 위. `shared`(왜 비슷한가)를 함께 말하고, 본문 비교는 `object_get` 으로 읽어서 |
 | 언제 누가 무엇을 바꿨나 — 이 객체 | `object_history` | 되돌리기는 `object_restore(entry_id)` — **시점은 사람이 정한다** |
 | **이 값은 어디서 왔나** — 「이 개발사 값의 출처」 「근거 문서 · 쪽」 | `object_get(evidence=True)` · 기록마다는 `object_history` 의 `evidence` | 칸마다 그 칸을 마지막으로 바꾼 줄의 근거(파일 · 시트 · 행 · 쪽 · 인용 · 확신도, ADR 0110). 값을 옮길 때 근거를 함께 말한다. `evidence` 가 null 이면 **근거 없이 바뀐 값**(화면 · MCP 로 수정) — 사유는 `object_history` 의 `reason` |
-| 어제 무슨 일이 있었나 — 전체 | `audit_recent` | **부서 관리자 이상.** 시간 · 사람으로는 못 거른다 — 최근 것부터 받아 본다 |
+| 어제 무슨 일이 있었나 — 전체 · 「지난주에 정의를 누가 바꿨나」 | `audit_recent(group=, actor=, since=, until=)` | **부서 관리자 이상.** 일의 묶음 · 사람 · 날짜로 거르고, 사람에게는 `action_label` 로 전한다. 대상의 이름으로는 못 거른다 — 객체 하나면 `object_history` |
 | 계층(트리)을 한 단계씩 | `object_tree(parent=)` | **깊이 전부**는 `objects_list(conditions=[{"field": "id", "op": "under", "value": <id>}])` — 그 객체와 그 아래 전부 |
 | **그 날짜의 구성** — 「3월 기준 BOM」 「예전에 들어 있던 부품」 「다음 달부터 바뀌는 것」 | 트리 · 목록 · 통계 · 롤업 · 그래프 · 길 도구의 `as_of="YYYY-MM-DD"` · `object_get(all_periods=True)` | **기본은 오늘**이라 유효 기간이 지난 선은 안 보인다 — 「없다」 로 답하기 전에 그때의 날짜로 다시 묻는다. 답에 「○월 ○일 기준」 을 붙인다(`relations` 주제) |
 | **이것과 이어진 것들**(한 걸음 너머) | `graph_neighbors(object_id, depth=, relations=, types=, direction=)` | 화면의 지식 그래프와 같은 길. `direction="in"` 이면 나를 가리키는 쪽만. **`truncated` 면 잘린 것** — 좁혀서 다시 |
@@ -1608,7 +1608,7 @@ v0.4.107 전에는 토큰의 `POST` 가 막혔다). 사본에만 묻고(없으�
   - `[RDF-0009]` 추론에서만 값이 생기는 술어를 추론 없이 부름 — `….inverse`(`^` 로 뒤집는다) · 공통
     속성 `sp:<인터페이스>.<키>`(구현 타입의 칸으로, 또는 위의 `rdfs:subPropertyOf` 꼴) ·
     `prov:wasDerivedFrom`(계보 관계 `sp:rel.<계보>` 로). `details.infer_only[].instead` 대로 고친다.
-- 0건 · 오류로 끝난 질의는 **값을 가린 모양**으로 「끊긴 질문」(서버 › 성능)에 남는다 — 관리자가 AI 가
+- 0건 · 오류로 끝난 질의는 **값을 가린 모양**으로 「끊긴 질문」(서버 › 느린 요청 · 큰 응답)에 남는다 — 관리자가 AI 가
   어디서 헛도는지 본다. 이름 · 식별자 · 수치는 남지 않는다.
 - 쓰기(INSERT · DELETE)와 바깥 호출(SERVICE)은 막혀 있다. 고치는 것은 `object_update` 등으로.
 - 사람에게 옮길 때는 IRI 가 아니라 **이름**으로 말한다 — `rdfs:label` 을 함께 SELECT 한다.
@@ -1872,7 +1872,7 @@ Standard Platform 으로 띄운 플랫폼(허브 · 쌍둥이 · 그룹마다의
    쓴다.
 3. `platform_profile_update(summary=, notes=)` 미리 보기(다른 에이전트가 볼 안내문 첫머리까지)를
    사람에게 보이고, 확인을 받아 `apply=true`. 글을 안 바꾸고 저장만 해도 「지금 것을 보고 썼다」 가
-   남아 `stale` 이 비워진다. 서버 화면(서버 › 플랫폼 자기소개)에서도 고친다.
+   남아 `stale` 이 비워진다. 화면에서는 서버 › AI 활용 › 플랫폼 자기소개에서 고친다.
    미리 보기의 `warnings` 는 **지시처럼 읽히는 자리**다 — 쓰는 도구 이름 · `apply=true` · 주소.
    자기소개는 모든 에이전트의 안내문 첫머리에 실리므로, 그런 말은 빼고 뜻만 남긴다.
 

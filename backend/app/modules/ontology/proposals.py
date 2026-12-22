@@ -440,12 +440,13 @@ def reopen(db: Session, user: User, row: OntologyProposal, *, apply: bool) -> tu
     return True, "거절을 거두고 다시 제안으로"
 
 
-def open_count(db: Session) -> int:
-    return int(
-        db.scalar(
-            select(func.count())
-            .select_from(OntologyProposal)
-            .where(OntologyProposal.status == "proposed")
-        )
-        or 0
+def open_count(db: Session, *, proposed_by: uuid.UUID | None = None) -> int:
+    """처리를 기다리는 제안의 수 — `proposed_by` 를 주면 그 사람이 낸 것만."""
+    stmt = (
+        select(func.count())
+        .select_from(OntologyProposal)
+        .where(OntologyProposal.status == "proposed")
     )
+    if proposed_by is not None:
+        stmt = stmt.where(OntologyProposal.proposed_by_id == proposed_by)
+    return int(db.scalar(stmt) or 0)

@@ -7,10 +7,11 @@
  */
 
 import { useState } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useOutletContext } from 'react-router-dom'
 import { Inbox, RefreshCw } from 'lucide-react'
 
 import { ImportPlanView } from '@/modules/ontology/ImportPlanView'
+import type { OntologyContext } from '@/modules/ontology/OntologyLayout'
 import { ontologyApi } from '@/modules/ontology/api'
 import type { OntologyProposal } from '@/modules/ontology/api'
 import { ConfirmDialog } from '@/shared/components/ConfirmDialog'
@@ -32,6 +33,7 @@ const STATUS_FILTERS: { value: OntologyProposal['status'] | 'all'; label: string
 ]
 
 export default function OntologyProposalsPage() {
+  const outlet = useOutletContext<OntologyContext | undefined>()
   const [status, setStatus] = useState<OntologyProposal['status'] | 'all'>('proposed')
   const found = useResource(() => ontologyApi.proposals(status), [status])
   const [busy, setBusy] = useState<string | null>(null)
@@ -189,6 +191,7 @@ export default function OntologyProposalsPage() {
           await ontologyApi.withdrawProposal(withdrawing.id)
           setWithdrawing(null)
           found.reload()
+          outlet?.recountProposals()
         }}
         onClose={() => setWithdrawing(null)}
       />

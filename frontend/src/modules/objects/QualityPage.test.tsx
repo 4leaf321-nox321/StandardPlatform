@@ -7,13 +7,11 @@ import userEvent from '@testing-library/user-event'
 import { MemoryRouter } from 'react-router-dom'
 import { describe, expect, it, vi } from 'vitest'
 
-import { ApiError } from '@/shared/api/client'
-
-const qualityApi = vi.hoisted(() => ({ report: vi.fn(), aiUsage: vi.fn() }))
-// AI 활용 현황은 따로 시험한다(`AiUsage.test`) — 여기서는 시스템 관리자가 아닌 사람(403).
-qualityApi.aiUsage.mockRejectedValue(
-  new ApiError(403, { error: { code: 'AUTH-0003', message: '시스템 관리자만' } }),
-)
+const qualityApi = vi.hoisted(() => ({ report: vi.fn() }))
+// 시스템 관리자로 연다 — 그 사람에게만 뜨던 「AI 활용 현황」 이 여기서 빠졌는지도 본다(ADR 0125).
+vi.mock('@/shared/auth/AuthContext', () => ({
+  useOptionalAuth: () => ({ user: { is_system_admin: true, memberships: [] } }),
+}))
 const aliasReviewApi = vi.hoisted(() => ({ pending: vi.fn(), review: vi.fn() }))
 // 채울 곳 · 별칭 후보는 따로 시험한다(`FillPriorities.test` · `AliasCandidatesDialog.test`).
 const fillApi = vi.hoisted(() => ({
@@ -51,6 +49,8 @@ describe('데이터 품질', () => {
       </MemoryRouter>,
     )
     await waitFor(() => expect(screen.getByText('해당 항목이 없습니다')).toBeInTheDocument())
+    // 손볼 것이 없는 표라 서버 › AI 활용으로 옮겼다 — 시스템 관리자에게도 여기서는 안 뜬다.
+    expect(screen.queryByText('AI 활용 현황')).toBeNull()
   })
 
   it('종류·타입으로 묶고, 상한을 넘으면 잘렸다고 적고, 줄은 객체로 간다', async () => {

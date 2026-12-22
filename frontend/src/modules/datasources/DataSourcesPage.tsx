@@ -1,8 +1,9 @@
 /**
- * 데이터 소스 — **바깥 시스템(OData)에서 읽어 온톨로지를 채운다.**
+ * 데이터 소스 — **바깥 시스템에서 읽어 온톨로지를 채운다**(OData · REST · 파일 · 형제 코어 · RA
+ * 보고서).
  *
  * 규칙은 일괄 입력과 같다: 계획 먼저, 전부 아니면 무, 같은 객체면 고침, 빈 칸은 안 건드림.
- * 다른 것은 행이 어디서 오는가(OData)와 같은 객체를 어떻게 다시 찾는가(바깥 식별자를
+ * 다른 것은 행이 어디서 오는가와 같은 객체를 어떻게 다시 찾는가(바깥 식별자를
  * 별칭으로 남김)뿐이다. 「미리 보기」 로 칸 대응을 맞추고, 「동기화」 는 계획을 보여 준 뒤
  * 적용한다.
  */
@@ -122,7 +123,7 @@ export default function DataSourcesPage() {
     <div className="mx-auto max-w-5xl space-y-6">
       <PageHeader
         title="데이터 소스"
-        description="바깥 시스템(OData)에서 읽어 온톨로지를 채웁니다. 규칙은 일괄 입력과 같습니다 — 계획 먼저, 전부 아니면 무."
+        description="바깥 시스템의 데이터를 정기적으로 읽어 온톨로지를 채웁니다 — OData · REST · 파일(CSV · Excel · JSON), 형제 Standard Platform 의 코어, ReportArchive 보고서. 규칙은 일괄 입력과 같습니다 — 계획 먼저, 전부 아니면 무."
         actions={
           <div className="flex gap-2">
             <Button
@@ -160,7 +161,7 @@ export default function DataSourcesPage() {
       {list.data && sources.length === 0 ? (
         <EmptyState
           title="데이터 소스가 없습니다"
-          hint="OData 서비스 주소·엔티티 셋·칸 대응을 적으면, 그 표의 행이 한 타입의 객체로 들어옵니다. ENOVIA·Teamcenter·ERP 가 이런 표를 냅니다."
+          hint="「생성」 에서 종류(OData · REST · 파일 …)와 주소를 정하고 열을 속성에 맞추면, 그 표의 행이 한 타입의 객체로 들어옵니다. ENOVIA · Teamcenter · ERP 는 이런 표를 OData 로 냅니다."
         />
       ) : (
         <ul className="divide-y rounded-md border">
@@ -813,8 +814,9 @@ function EditDialog({
         <DialogHeader>
           <DialogTitle>{source ? '데이터 소스 수정' : '데이터 소스 생성'}</DialogTitle>
           <DialogDescription>
-            OData 서비스의 한 엔티티 셋을 한 타입으로. 「미리 보기」 로 열 이름을 받아 칸 대응을
-            맞추고, 목록에서 「동기화」 로 계획을 본 뒤 적용합니다.
+            바깥의 표 하나(OData 의 엔티티 셋 · REST 의 목록 · 파일 한 장)를 한 타입으로. 「미리
+            보기」 로 열 이름을 받아 칸 대응을 맞추고, 목록에서 「동기화」 로 계획을 본 뒤
+            적용합니다.
           </DialogDescription>
         </DialogHeader>
         <div className="space-y-4">
@@ -1237,7 +1239,7 @@ function EditDialog({
                 <p className="text-sm font-medium">선 대응</p>
                 {relationTypes.length === 0 && (
                   <p className="text-muted-foreground text-xs">
-                    관계 종류가 없습니다. 관리 › 온톨로지 › 관계에서 먼저 만드세요.
+                    관계 종류가 없습니다. 관리 › 온톨로지 › 관계 종류에서 먼저 만드세요.
                   </p>
                 )}
                 <div className="flex flex-wrap items-end gap-3">
