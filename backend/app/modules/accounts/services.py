@@ -532,13 +532,15 @@ def set_memberships(
     for workspace_id, member in current.items():
         if workspace_id in seen or member.role != "manager":
             continue
-        if workspaces_services.manager_count(db, workspace_id) <= 1:
-            leaving = db.get(Workspace, workspace_id)
-            raise Conflict(
-                code("ACCOUNTS", 8),
-                f"{leaving.name if leaving else '그 부서'}의 마지막 관리자입니다. "
-                "다른 사람을 관리자로 지정한 뒤에 제외하세요.",
-            )
+        leaving = db.get(Workspace, workspace_id)
+        workspaces_services.guard_last_manager(
+            db,
+            workspace_id=workspace_id,
+            user_id=user.id,
+            what="제외하",
+            error=code("ACCOUNTS", 8),
+            name=leaving.name if leaving else "그 부서",
+        )
 
     for workspace_id, member in current.items():
         if workspace_id not in seen:
